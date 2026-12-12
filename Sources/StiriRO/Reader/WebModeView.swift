@@ -1,0 +1,67 @@
+import StiriCore
+import SwiftUI
+import WebKit
+
+/// Waits for the compiled blocker, then shows the page in a hardened WKWebView.
+struct WebModeContainer: View {
+    let url: URL
+    // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
+    // is declared with the `State` property-wrapper type directly (see README).
+    private let rulesState = State<WKContentRuleList?>(initialValue: nil)
+    private var rules: WKContentRuleList? {
+        get { rulesState.wrappedValue }
+        nonmutating set { rulesState.wrappedValue = newValue }
+    }
+    private let readyState = State<Bool>(initialValue: false)
+    private var ready: Bool {
+        get { readyState.wrappedValue }
+        nonmutating set { readyState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        ZStack {
+            if ready {
+                WebModeView(url: url, rules: rules)
+            } else {
+                ProgressView("Se pregătește modul web…")
+            }
+        }
+        .task {
+            rules = await ContentBlocker.ruleList()
+            ready = true
+        }
+    }
+}
+
+/// A non-persistent, ad-blocked web view. When this view leaves the hierarchy the
+/// WKWebView is torn down so no WebKit process lingers in memory.
+struct WebModeView: NSViewRepresentable {
+    let url: URL
+    let rules: WKContentRuleList?
+
+    func makeNSView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        if let rules {
+            configuration.userContentController.add(rules)
+        }
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.customUserAgent = HTTPClient.userAgent
+        webView.allowsBackForwardNavigationGestures = true
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {}
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: ()) {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.configuration.userContentController.removeAllContentRuleLists()
+        webView.configuration.userContentController.removeAllUserScripts()
+        webView.loadHTMLString("", baseURL: nil)
+        webView.removeFromSuperview()
+    }
+}

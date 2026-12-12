@@ -1,0 +1,119 @@
+import Foundation
+import SQLite3
+
+/// Minimal SQLite wrapper. Not thread-safe on its own; always owned by an actor.
+final class SQLiteDatabase {
+    enum DatabaseError: Error, LocalizedError {
+        case open(String)
+        case statement(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .open(let message), .statement(let message): message
+            }
+        }
+    }
+
+    enum Value {
+        case text(String)
+        case double(Double)
+        case blob(Data)
+        case null
+    }
+
+    private let handle: OpaquePointer
+
+    init(path: String) throws {
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK, let db else {
+            let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "sqlite open failed"
+            sqlite3_close(db)
+            throw DatabaseError.open(message)
+        }
+        handle = db
+        try execute("PRAGMA journal_mode=WAL")
+        try execute("PRAGMA synchronous=NORMAL")
+        // Keep SQLite's page cache small: ~1 MB.
+        try execute("PRAGMA cache_size=-1024")
+    }
+
+    deinit {
+        sqlite3_close(handle)
+    }
+
+    func execute(_ sql: String, _ values: [Value] = []) throws {
+        let statement = try prepare(sql, values)
+        defer { sqlite3_finalize(statement) }
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_DONE || result == SQLITE_ROW else {
+            throw DatabaseError.statement(String(cString: sqlite3_errmsg(handle)))
+        }
+    }
+
+    /// Runs a query and maps each row with `transform`.
+    func query<T>(_ sql: String, _ values: [Value] = [], _ transform: (Row) -> T?) throws -> [T] {
+        let statement = try prepare(sql, values)
+        defer { sqlite3_finalize(statement) }
+        var output: [T] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let item = transform(Row(statement: statement)) { output.append(item) }
+        }
+        return output
+    }
+
+    func transaction(_ body: () throws -> Void) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try body()
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    private func prepare(_ sql: String, _ values: [Value]) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw DatabaseError.statement(String(cString: sqlite3_errmsg(handle)))
+        }
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            switch value {
+            case .text(let text):
+                sqlite3_bind_text(statement, index, text, -1, Self.transient)
+            case .double(let number):
+                sqlite3_bind_double(statement, index, number)
+            case .blob(let data):
+                _ = data.withUnsafeBytes { buffer in
+                    sqlite3_bind_blob(statement, index, buffer.baseAddress, Int32(buffer.count), Self.transient)
+                }
+            case .null:
+                sqlite3_bind_null(statement, index)
+            }
+        }
+        return statement
+    }
+
+    private static var transient: sqlite3_destructor_type {
+        unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    }
+
+    struct Row {
+        let statement: OpaquePointer
+
+        func text(_ column: Int32) -> String? {
+            sqlite3_column_text(statement, column).map { String(cString: $0) }
+        }
+
+        func double(_ column: Int32) -> Double {
+            sqlite3_column_double(statement, column)
+        }
+
+        func blob(_ column: Int32) -> Data? {
+            guard let pointer = sqlite3_column_blob(statement, column) else { return nil }
+            return Data(bytes: pointer, count: Int(sqlite3_column_bytes(statement, column)))
+        }
+    }
+}

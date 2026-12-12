@@ -1,0 +1,40 @@
+import StiriCore
+import SwiftUI
+
+/// Vertical card: 16:10 photo on top, wordmark, bold headline, footer.
+struct HeroCard: View {
+    let story: RankedStory
+    var headlineSize: Double = 19
+    var showsSummary = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            StoryThumbnail(article: story.lead)
+                .aspectRatio(16 / 10, contentMode: .fit)
+
+            VStack(alignment: .leading, spacing: 8) {
+                SourceWordmark(source: story.lead.source)
+                Text(story.lead.title)
+                    .displayFont(size: headlineSize, weight: .bold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if showsSummary, !story.lead.summary.isEmpty {
+                    Text(story.lead.summary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+                Spacer(minLength: 6)
+                CardFooter(story: story)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .storyCard(story.lead)
+    }
+}

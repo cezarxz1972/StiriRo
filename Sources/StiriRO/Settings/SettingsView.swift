@@ -1,0 +1,62 @@
+import StiriCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
+    // is declared with the `State` property-wrapper type directly (see README).
+    private let diskBytesState = State<Int>(initialValue: 0)
+    private var diskBytes: Int {
+        get { diskBytesState.wrappedValue }
+        nonmutating set { diskBytesState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Actualizare") {
+                Picker("Reîmprospătare automată", selection: $model.refreshInterval) {
+                    ForEach(RefreshInterval.allCases) { interval in
+                        Text(interval.label).tag(interval)
+                    }
+                }
+                Text("Nu se face nicio actualizare în fundal când fereastra e ascunsă, minimizată sau în modul Economie energie.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Conținut") {
+                Toggle("Ascunde advertoriale, horoscop și articole promoționale", isOn: $model.hideNoise)
+                LabeledContent("Text cititor") {
+                    HStack {
+                        Button("A−", action: model.decreaseFont)
+                        Text("\(Int((model.readerFontScale * 100).rounded()))%")
+                            .monospacedDigit()
+                            .frame(width: 44)
+                        Button("A+", action: model.increaseFont)
+                    }
+                }
+            }
+
+            Section("Spațiu local") {
+                LabeledContent("Imagini în cache", value: diskBytes.formatted(.byteCount(style: .file)))
+                HStack {
+                    Button("Golește cache-ul de imagini") {
+                        Task {
+                            await model.clearCaches()
+                            diskBytes = await ImagePipeline.shared.diskBytes()
+                        }
+                    }
+                    Button("Șterge istoricul", role: .destructive, action: model.clearHistory)
+                }
+                Text("Articolele mai vechi de 7 zile sunt șterse automat. Articolele salvate se păstrează.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520)
+        .fixedSize(horizontal: false, vertical: true)
+        .task { diskBytes = await ImagePipeline.shared.diskBytes() }
+    }
+}

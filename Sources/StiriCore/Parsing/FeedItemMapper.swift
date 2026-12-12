@@ -1,0 +1,42 @@
+import Foundation
+
+/// Converts raw RSS items from one outlet into clean `Article` values.
+public enum FeedItemMapper {
+    public static func articles(from items: [RSSItem], source: NewsSource, now: Date = .now) -> [Article] {
+        let dates = RSSDateParser()
+        var seen = Set<String>()
+        var result: [Article] = []
+        result.reserveCapacity(items.count)
+
+        for item in items {
+            let link = item.link.isEmpty ? item.guid : item.link
+            guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  url.scheme?.hasPrefix("http") == true else { continue }
+            let id = URLCanonicalizer.canonical(url)
+            guard seen.insert(id).inserted else { continue }
+
+            let title = HTMLText.plainText(item.title)
+            guard !title.isEmpty else { continue }
+            let rawSummary = item.description.isEmpty ? item.contentEncoded : item.description
+            let summary = HTMLText.plainText(rawSummary)
+            let raw = item.category.isEmpty ? nil : HTMLText.plainText(item.category)
+            let imageURL = item.imageURL.flatMap { URL(string: $0.replacing("&amp;", with: "&")) }
+            // Clamp future dates (timezone mistakes) to now.
+            let published = min(dates.date(from: item.pubDate) ?? now, now)
+
+            result.append(Article(
+                id: id,
+                source: source,
+                title: title,
+                summary: summary,
+                url: url,
+                imageURL: imageURL,
+                publishedAt: published,
+                category: CategoryClassifier.classify(source: source, rawCategory: raw, url: url),
+                rawCategory: raw,
+                isNoise: NoiseFilter.isNoise(title: title, rawCategory: raw, url: url)
+            ))
+        }
+        return result
+    }
+}

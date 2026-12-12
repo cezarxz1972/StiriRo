@@ -1,0 +1,30 @@
+import StiriCore
+import SwiftUI
+
+/// Small row card used for "Ultimele ore": thumbnail left, wordmark and headline right.
+struct CompactCard: View {
+    let story: RankedStory
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                SourceWordmark(source: story.lead.source, size: 11)
+                Text(story.lead.title)
+                    .displayFont(size: 15, weight: .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
+                CardFooter(story: story, showsCoverage: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            StoryThumbnail(article: story.lead, badgeSize: .small)
+                .frame(width: 120, height: 90)
+                .clipShape(.rect(cornerRadius: 9))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)
+        .storyCard(story.lead)
+    }
+}

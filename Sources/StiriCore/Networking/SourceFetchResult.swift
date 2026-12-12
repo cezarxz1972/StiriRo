@@ -1,0 +1,26 @@
+import Foundation
+
+/// Outcome of refreshing one outlet's feed.
+public enum SourceFetchResult: Sendable {
+    case fresh([Article])
+    /// The server confirmed nothing changed since the last fetch (HTTP 304).
+    case notModified
+    case failed(String)
+}
+
+/// Everything one refresh produced.
+public struct FeedSnapshot: Sendable {
+    public var results: [NewsSource: SourceFetchResult]
+    public var homepageSlugs: [NewsSource: [String]]
+    public var validators: [NewsSource: HTTPValidators]
+
+    public init(
+        results: [NewsSource: SourceFetchResult] = [:],
+        homepageSlugs: [NewsSource: [String]] = [:],
+        validators: [NewsSource: HTTPValidators] = [:]
+    ) {
+        self.results = results
+        self.homepageSlugs = homepageSlugs
+        self.validators = validators
+    }
+}

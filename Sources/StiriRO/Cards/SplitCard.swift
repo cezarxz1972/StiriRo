@@ -1,0 +1,36 @@
+import StiriCore
+import SwiftUI
+
+/// Horizontal card: full-bleed photo on the left half, text on the right half.
+struct SplitCard: View {
+    let story: RankedStory
+    var height: Double = 300
+
+    var body: some View {
+        HStack(spacing: 0) {
+            StoryThumbnail(article: story.lead)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(alignment: .leading, spacing: 8) {
+                SourceWordmark(source: story.lead.source)
+                Text(story.lead.title)
+                    .displayFont(size: 17, weight: .bold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !story.lead.summary.isEmpty {
+                    Text(story.lead.summary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                }
+                Spacer(minLength: 6)
+                CardFooter(story: story)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(height: height)
+        .storyCard(story.lead)
+    }
+}

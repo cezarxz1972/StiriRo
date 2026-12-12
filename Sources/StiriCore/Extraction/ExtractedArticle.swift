@@ -1,0 +1,47 @@
+import Foundation
+
+/// Full, ad-free article content extracted from the outlet's page.
+public struct ExtractedArticle: Hashable, Codable, Sendable {
+    public var title: String
+    public var author: String?
+    public var publishedAt: Date?
+    public var leadImageURL: URL?
+    public var blocks: [ArticleBlock]
+    public var gallery: [URL]
+    /// Main video, if the page has one (decoded as nil from caches written before video support).
+    public var video: ArticleVideo?
+    /// Which strategy produced the body (useful for diagnostics and tests).
+    public var method: ExtractionMethod
+
+    public init(
+        title: String,
+        author: String? = nil,
+        publishedAt: Date? = nil,
+        leadImageURL: URL? = nil,
+        blocks: [ArticleBlock],
+        gallery: [URL] = [],
+        video: ArticleVideo? = nil,
+        method: ExtractionMethod
+    ) {
+        self.title = title
+        self.author = author
+        self.publishedAt = publishedAt
+        self.leadImageURL = leadImageURL
+        self.blocks = blocks
+        self.gallery = gallery
+        self.video = video
+        self.method = method
+    }
+
+    public var wordCount: Int { blocks.reduce(0) { $0 + $1.wordCount } }
+
+    /// Reading time at ~200 words per minute, at least one minute.
+    public var readingMinutes: Int { max(1, Int((Double(wordCount) / 200).rounded())) }
+}
+
+public enum ExtractionMethod: String, Codable, Sendable {
+    case sourceRules
+    case structuredData
+    case readability
+    case feedSummary
+}

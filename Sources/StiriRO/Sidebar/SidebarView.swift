@@ -1,0 +1,144 @@
+import StiriCore
+import SwiftUI
+
+/// Translucent sidebar: search, Astăzi, top stories, library, sources and categories.
+struct SidebarView: View {
+    @Environment(AppModel.self) private var model
+    // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
+    // is declared with the `State` property-wrapper type directly (see README).
+    private let libraryExpandedState = State<Bool>(initialValue: true)
+    private var libraryExpanded: Bool {
+        get { libraryExpandedState.wrappedValue }
+        nonmutating set { libraryExpandedState.wrappedValue = newValue }
+    }
+    private let sourcesExpandedState = State<Bool>(initialValue: true)
+    private var sourcesExpanded: Bool {
+        get { sourcesExpandedState.wrappedValue }
+        nonmutating set { sourcesExpandedState.wrappedValue = newValue }
+    }
+    private let categoriesExpandedState = State<Bool>(initialValue: true)
+    private var categoriesExpanded: Bool {
+        get { categoriesExpandedState.wrappedValue }
+        nonmutating set { categoriesExpandedState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        List(selection: $model.selection) {
+            Section {
+                SidebarRow(title: "Astăzi", symbol: "newspaper.fill", tint: Theme.accent)
+                    .tag(SidebarItem.today)
+                SidebarRow(title: "Cele mai importante", symbol: "flame.fill", tint: Theme.accent)
+                    .tag(SidebarItem.top)
+            }
+
+            Section("Bibliotecă", isExpanded: libraryExpandedState.projectedValue) {
+                SidebarRow(title: "Articole salvate", symbol: "bookmark.fill", tint: Theme.accent, count: model.saved.count)
+                    .tag(SidebarItem.saved)
+                SidebarRow(title: "Istoric", symbol: "clock.fill", tint: Theme.accent)
+                    .tag(SidebarItem.history)
+            }
+
+            Section("Surse", isExpanded: sourcesExpandedState.projectedValue) {
+                ForEach(NewsSource.allCases) { source in
+                    SourceSidebarRow(source: source, status: model.sourceStatus[source] ?? .unknown)
+                        .tag(SidebarItem.source(source))
+                }
+            }
+
+            Section("Categorii", isExpanded: categoriesExpandedState.projectedValue) {
+                ForEach(NewsCategory.sidebarCategories) { category in
+                    CategorySidebarRow(category: category)
+                        .tag(SidebarItem.category(category))
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .tint(Theme.accent)
+        .navigationSplitViewColumnWidth(min: 210, ideal: 235, max: 320)
+        .safeAreaInset(edge: .bottom) {
+            SidebarFooter()
+        }
+    }
+}
+
+struct SidebarRow: View {
+    let title: String
+    let symbol: String
+    var tint: Color = .secondary
+    var count: Int = 0
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            // White on the crimson selection, crimson otherwise (as in Apple News).
+            Image(systemName: symbol)
+                .foregroundStyle(prominence == .increased ? .white : tint)
+        }
+        .badge(count > 0 ? count : 0)
+    }
+}
+
+/// Outlet row with its real brand mark and a subtle offline indicator.
+struct SourceSidebarRow: View {
+    let source: NewsSource
+    let status: SourceStatus
+
+    var body: some View {
+        Label {
+            HStack {
+                Text(source.displayName)
+                Spacer()
+                if case .offline(let message, _) = status {
+                    Image(systemName: "exclamationmark.icloud")
+                        .foregroundStyle(.secondary)
+                        .help("Nu s-a putut actualiza: \(message)")
+                        .accessibilityLabel("Offline")
+                }
+            }
+        } icon: {
+            SourceMark(source: source, size: 20)
+        }
+    }
+}
+
+/// White rounded-square category icon, like Apple News "Sections".
+struct CategorySidebarRow: View {
+    let category: NewsCategory
+
+    var body: some View {
+        Label {
+            Text(category.displayName)
+        } icon: {
+            Image(systemName: category.symbolName)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.black)
+                .frame(width: 20, height: 20)
+                .background(.white, in: .rect(cornerRadius: 5))
+        }
+    }
+}
+
+/// Last update time at the bottom of the sidebar.
+struct SidebarFooter: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.isRefreshing {
+                ProgressView().controlSize(.mini)
+                Text("Se actualizează…")
+            } else if let last = model.lastRefresh {
+                Image(systemName: "checkmark.circle")
+                Text("Actualizat \(last.formatted(.dateTime.hour().minute().locale(RomanianDate.locale)))")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+}
