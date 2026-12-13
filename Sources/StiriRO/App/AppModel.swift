@@ -476,7 +476,7 @@ final class AppModel {
         let generation = enrichmentGeneration
         enrichmentTask = Task { [weak self, enrichment] in
             while true {
-                await enrichment.drain { found in await self?.applyAuthors(found) }
+                await enrichment.drain { [weak self] found in await self?.applyAuthors(found) }
                 guard !Task.isCancelled else { return }
                 // A paused drain may still be unwinding; give it a moment, then pick up what is left.
                 try? await Task.sleep(for: .milliseconds(250))
