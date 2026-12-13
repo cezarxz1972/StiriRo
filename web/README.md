@@ -1,0 +1,39 @@
+# NewsRo for iPhone (web app)
+
+The NewsRo Mac app as a home-screen web app for iPhone: an Apple News–style feed from Digi24, Știrile ProTV,
+Observator, Agerpres, Kanal D and HotNews, ranked by cross-source importance, with an ad-free reader, video,
+full-archive search, the Latest wire, authors, saved articles and history. It works in light and dark mode
+and keeps the last feed for offline reading.
+
+The parsing, ranking and extraction logic is a JavaScript port of `Sources/StiriCore` (same verified endpoints,
+outlet URL patterns, CSS rules and ranking weights), checked against the same saved pages as the Swift tests.
+
+## How it is built
+
+- `public/`: the app (plain HTML, CSS and JavaScript, no build step), manifest, service worker, icons and outlet logos.
+- `api/`: four serverless functions. The news sites block cross-origin requests from the browser, so the server fetches them.
+  - `GET /api/feed`: all feeds and homepages, deduplicated, clustered and ranked (cached at the edge for 2 minutes).
+  - `GET /api/article?url=`: the clean article (text, images, author, video). Only URLs on the six outlets are fetched.
+  - `GET /api/latest`: RSS plus each outlet's listing page, newest first, to the second when the outlet gives seconds.
+  - `GET /api/search?q=&page=&sources=`: each outlet's archive search, with no date limit.
+- `lib/`: the port of StiriCore (`text`, `dates`, `parse`, `ranking`, `extract`, `services`).
+
+## Deploy (Vercel, free)
+
+1. On vercel.com, choose **Add New → Project** and import `cezarxz1972/stiriro`.
+2. Set **Root Directory** to `web`. Leave the framework as **Other** and the build settings empty.
+3. Deploy. Functions run in Frankfurt (`fra1`, set in `vercel.json`), close to the outlets.
+
+## Install on iPhone
+
+Open the site in Safari, tap **Share**, then **Add to Home Screen**, then **Add**. NewsRo opens full screen with the crimson icon.
+
+## Develop and test
+
+```sh
+cd web
+npm install
+npm test                    # parsing, ranking, extraction and dates against Tests/StiriCoreTests/Fixtures
+npm run dev                 # http://localhost:3000 with live sites
+FIXTURES=1 npm run dev      # serves the saved fixture pages instead of the live sites
+```
