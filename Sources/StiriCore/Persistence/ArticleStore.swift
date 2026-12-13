@@ -1,7 +1,7 @@
 import Foundation
 
 /// Local persistence: offline feed cache, saved stories, reading history, read/unread state,
-/// alert rules and sent-alert log, extracted article cache and HTTP validators. Everything
+/// alert rules and sent-alert log, headline revisions, extracted article cache and HTTP validators. Everything
 /// older than `retention` is pruned.
 public actor ArticleStore {
     public static let retention: TimeInterval = 7 * 24 * 3600
@@ -10,7 +10,12 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 1
+    static let schemaVersion = 2
+    /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
+    public static let revisionLimit = 6000
+    /// Distinct headline / summary variants remembered per URL, so outlets that alternate
+    /// between two versions (RSS vs listing page) never flag an update twice.
+    static let variantLimit = 6
 
     private let db: SQLiteDatabase
     private let encoder = JSONEncoder()
@@ -48,6 +53,20 @@ public actor ArticleStore {
                 try db.execute("INSERT OR IGNORE INTO reads (id, read) SELECT id, date FROM history")
             }
         }
+        if version < 2 {
+            // v2: headline / summary revision tracking per canonical URL. Additive only:
+            // feeds, saved items, read history and alert rules are untouched.
+            try db.transaction {
+                try db.execute("""
+                    CREATE TABLE IF NOT EXISTS revisions (
+                        id TEXT PRIMARY KEY, published REAL NOT NULL,
+                        title TEXT NOT NULL, summary TEXT NOT NULL,
+                        title_keys TEXT NOT NULL, summary_keys TEXT NOT NULL,
+                        previous_title TEXT, previous_summary TEXT, updated REAL)
+                    """)
+                try db.execute("CREATE INDEX IF NOT EXISTS revisions_published ON revisions(published)")
+            }
+        }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
         }
@@ -65,12 +84,127 @@ public actor ArticleStore {
 
     // MARK: Feed cache
 
-    public func cachedArticles() -> [Article] {
-        let cutoff = Date.now.addingTimeInterval(-Self.retention).timeIntervalSince1970
+    public func cachedArticles(now: Date = .now) -> [Article] {
+        let cutoff = now.addingTimeInterval(-Self.retention).timeIntervalSince1970
         let articles = (try? db.query("SELECT json FROM articles WHERE published >= ? ORDER BY published DESC", [.double(cutoff)]) { row in
             row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
         }) ?? []
-        return applyingAuthors(articles)
+        return applyingRevisions(applyingAuthors(articles))
+    }
+
+    // MARK: Revisions ("ACTUALIZAT")
+
+    private struct RevisionRow {
+        var published: Double
+        var title: String
+        var summary: String
+        var titleKeys: [String]
+        var summaryKeys: [String]
+        var previousTitle: String?
+        var previousSummary: String?
+        var updated: Double?
+    }
+
+    private func revisionRow(id: String) -> RevisionRow? {
+        (try? db.query(
+            "SELECT published, title, summary, title_keys, summary_keys, previous_title, previous_summary, updated FROM revisions WHERE id = ?",
+            [.text(id)]
+        ) { row in
+            RevisionRow(
+                published: row.double(0), title: row.text(1) ?? "", summary: row.text(2) ?? "",
+                titleKeys: Self.splitKeys(row.text(3)), summaryKeys: Self.splitKeys(row.text(4)),
+                previousTitle: row.text(5), previousSummary: row.text(6),
+                updated: row.isNull(7) ? nil : row.double(7)
+            )
+        })?.first
+    }
+
+    private static func splitKeys(_ text: String?) -> [String] {
+        (text ?? "").split(separator: "\n").map(String.init)
+    }
+
+    private static func remember(_ key: String, in keys: inout [String]) {
+        guard !key.isEmpty, !keys.contains(key) else { return }
+        keys.append(key)
+        if keys.count > variantLimit { keys.removeFirst(keys.count - variantLimit) }
+    }
+
+    /// Compares freshly fetched articles with the version last stored for the same canonical URL,
+    /// records meaningful headline / summary edits, and returns the articles with
+    /// `previousTitle`, `previousSummary` and `contentUpdatedAt` filled in.
+    @discardableResult
+    public func trackRevisions(_ articles: [Article], now: Date = .now) -> [Article] {
+        try? db.transaction {
+            var handled = Set<String>()
+            for article in articles where handled.insert(article.id).inserted {
+                let titleKey = RevisionDetector.key(article.title)
+                let summaryKey = RevisionDetector.key(article.summary)
+                guard var row = revisionRow(id: article.id) else {
+                    try db.execute(
+                        "INSERT INTO revisions (id, published, title, summary, title_keys, summary_keys) VALUES (?, ?, ?, ?, ?, ?)",
+                        [.text(article.id), .double(article.publishedAt.timeIntervalSince1970), .text(article.title),
+                         .text(article.summary), .text(titleKey), .text(summaryKey)]
+                    )
+                    continue
+                }
+                // A known variant (e.g. the listing page's wording) is never an update.
+                let titleChanged = !titleKey.isEmpty && !row.titleKeys.contains(titleKey)
+                    && RevisionDetector.isMeaningfulTitleChange(from: row.title, to: article.title)
+                let summaryChanged = !summaryKey.isEmpty && !row.summaryKeys.contains(summaryKey)
+                    && RevisionDetector.isMeaningfulSummaryChange(from: row.summary, to: article.summary)
+                if titleChanged { row.previousTitle = row.title }
+                if summaryChanged { row.previousSummary = row.summary }
+                if titleChanged || summaryChanged { row.updated = now.timeIntervalSince1970 }
+                Self.remember(titleKey, in: &row.titleKeys)
+                Self.remember(summaryKey, in: &row.summaryKeys)
+                if !titleKey.isEmpty { row.title = article.title }
+                if !summaryKey.isEmpty { row.summary = article.summary }
+                row.published = article.publishedAt.timeIntervalSince1970
+                try db.execute(
+                    """
+                    UPDATE revisions SET published = ?, title = ?, summary = ?, title_keys = ?, summary_keys = ?,
+                        previous_title = ?, previous_summary = ?, updated = ? WHERE id = ?
+                    """,
+                    [.double(row.published), .text(row.title), .text(row.summary),
+                     .text(row.titleKeys.joined(separator: "\n")), .text(row.summaryKeys.joined(separator: "\n")),
+                     row.previousTitle.map(SQLiteDatabase.Value.text) ?? .null,
+                     row.previousSummary.map(SQLiteDatabase.Value.text) ?? .null,
+                     row.updated.map(SQLiteDatabase.Value.double) ?? .null,
+                     .text(article.id)]
+                )
+            }
+        }
+        return applyingRevisions(articles)
+    }
+
+    /// Fills the revision fields from the store (clearing stale ones), for any copy of an article.
+    public func applyingRevisions(_ articles: [Article]) -> [Article] {
+        guard !articles.isEmpty else { return articles }
+        let ids = Array(Set(articles.map(\.id)))
+        var found: [String: (String?, String?, Date)] = [:]
+        for chunk in stride(from: 0, to: ids.count, by: 400).map({ Array(ids[$0..<min($0 + 400, ids.count)]) }) {
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = (try? db.query(
+                "SELECT id, previous_title, previous_summary, updated FROM revisions WHERE updated IS NOT NULL AND id IN (\(placeholders))",
+                chunk.map(SQLiteDatabase.Value.text)
+            ) { row -> (String, String?, String?, Date)? in
+                guard let id = row.text(0) else { return nil }
+                return (id, row.text(1), row.text(2), Date(timeIntervalSince1970: row.double(3)))
+            }) ?? []
+            for (id, title, summary, date) in rows { found[id] = (title, summary, date) }
+        }
+        return articles.map { article in
+            var copy = article
+            copy.previousTitle = nil
+            copy.previousSummary = nil
+            copy.contentUpdatedAt = nil
+            guard let (title, summary, date) = found[article.id] else { return copy }
+            // Never show a "previous" version identical to what is displayed now.
+            if let title, RevisionDetector.key(title) != RevisionDetector.key(article.title) { copy.previousTitle = title }
+            if let summary, RevisionDetector.key(summary) != RevisionDetector.key(article.summary) { copy.previousSummary = summary }
+            if copy.previousTitle != nil || copy.previousSummary != nil { copy.contentUpdatedAt = date }
+            return copy
+        }
     }
 
     // MARK: Authors
@@ -153,7 +287,7 @@ public actor ArticleStore {
             let rows = (try? db.query("SELECT json FROM \(table)", [], decode)) ?? []
             for article in rows where day.contains(article.publishedAt) && seen.insert(article.id).inserted { found.append(article) }
         }
-        return Array(applyingAuthors(DateArchiveProvider.filter(found, to: day))
+        return Array(applyingRevisions(applyingAuthors(DateArchiveProvider.filter(found, to: day)))
             .sorted { $0.publishedAt > $1.publishedAt }.prefix(limit))
     }
 
@@ -176,6 +310,12 @@ public actor ArticleStore {
         try? db.execute("DELETE FROM articles WHERE published < ?", [.double(cutoff)])
         try? db.execute("DELETE FROM extracted WHERE date < ?", [.double(cutoff)])
         try? db.execute("DELETE FROM history WHERE date < ?", [.double(cutoff)])
+        // Revision metadata follows the feed cache, except for saved stories.
+        try? db.execute("DELETE FROM revisions WHERE published < ? AND id NOT IN (SELECT id FROM saved)", [.double(cutoff)])
+        try? db.execute("""
+            DELETE FROM revisions WHERE id NOT IN (SELECT id FROM saved)
+                AND id NOT IN (SELECT id FROM revisions ORDER BY published DESC LIMIT \(Self.revisionLimit))
+            """)
         try? db.execute("DELETE FROM sent_alerts WHERE sent < ?", [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         trimReads()
         // Fold the WAL back into the database and shrink it after the bulk deletes.
@@ -265,17 +405,19 @@ public actor ArticleStore {
             if let article = (try? db.query("SELECT json FROM \(table) WHERE id = ?", [.text(id)]) { row in
                 row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
             })?.first {
-                return applyingAuthors([article]).first
+                return applyingRevisions(applyingAuthors([article])).first
             }
         }
         return nil
     }
 
     private func entries(table: String) -> [LibraryEntry] {
-        (try? db.query("SELECT json, date FROM \(table) ORDER BY date DESC") { row in
+        let entries: [LibraryEntry] = (try? db.query("SELECT json, date FROM \(table) ORDER BY date DESC") { row in
             guard let data = row.blob(0), let article = try? self.decoder.decode(Article.self, from: data) else { return nil }
             return LibraryEntry(article: article, date: Date(timeIntervalSince1970: row.double(1)))
         }) ?? []
+        let revised = Dictionary(applyingRevisions(entries.map(\.article)).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return entries.map { LibraryEntry(article: revised[$0.article.id] ?? $0.article, date: $0.date) }
     }
 
     private func put(_ article: Article, table: String, date: Date) {

@@ -1,0 +1,97 @@
+import StiriCore
+import SwiftUI
+
+/// Texts describing a recorded headline / summary edit.
+enum RevisionText {
+    /// Tooltip: „Titlu anterior: „…” (actualizat la 14:05)” or „Rezumat actualizat la 14:05”.
+    static func tooltip(_ article: Article) -> String? {
+        guard let date = article.contentUpdatedAt else { return nil }
+        let time = RomanianDate.hourMinute(date)
+        if let previous = article.previousTitle {
+            return "Titlu anterior: „\(previous)” (actualizat la \(time))"
+        }
+        return "Rezumat actualizat la \(time)"
+    }
+}
+
+/// Amber that reads cleanly on light and dark card surfaces.
+enum UpdateTint {
+    static let foreground = Color(light: 0xA65A00, dark: 0xFFB340)
+    static let background = Color(light: 0xFF9F0A, dark: 0xFF9F0A).opacity(0.16)
+}
+
+/// Small "ACTUALIZAT" capsule shown on cards and Latest rows when the outlet edited the
+/// headline or summary on the same URL; the tooltip shows the previous headline and time.
+struct UpdatedBadge: View {
+    let article: Article
+
+    var body: some View {
+        if let tooltip = RevisionText.tooltip(article) {
+            Text("ACTUALIZAT")
+                .font(.system(size: 9.5, weight: .bold))
+                .tracking(0.4)
+                .foregroundStyle(UpdateTint.foreground)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(UpdateTint.background, in: .capsule)
+                .fixedSize()
+                .help(tooltip)
+                .accessibilityLabel("Actualizat. \(tooltip)")
+        }
+    }
+}
+
+/// Compact editorial note under the Reader byline; click to show the full previous version.
+struct ReaderRevisionNote: View {
+    let article: Article
+
+    private let expandedState = State(initialValue: false)
+    private var expanded: Bool {
+        get { expandedState.wrappedValue }
+        nonmutating set { expandedState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        if let date = article.contentUpdatedAt {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("ACTUALIZAT la \(RomanianDate.hourMinute(date))")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(UpdateTint.foreground)
+                        if let previous = article.previousTitle {
+                            Text("· Titlu anterior: „\(previous)”")
+                                .lineLimit(expanded ? nil : 1)
+                                .truncationMode(.tail)
+                        } else {
+                            Text("· Rezumat actualizat")
+                        }
+                        Spacer(minLength: 0)
+                        if article.previousSummary != nil {
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    if expanded, let summary = article.previousSummary {
+                        Text("Rezumat anterior: \(summary)")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(UpdateTint.background, in: .rect(cornerRadius: 8))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Restrânge" : "Arată versiunea anterioară")
+            .accessibilityLabel(RevisionText.tooltip(article) ?? "Actualizat")
+        }
+    }
+}

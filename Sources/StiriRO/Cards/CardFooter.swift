@@ -1,7 +1,7 @@
 import StiriCore
 import SwiftUI
 
-/// Relative time, coverage badge and the "…" menu.
+/// Relative time, "ACTUALIZAT" badge, coverage badge and the "…" menu.
 struct CardFooter: View {
     let story: RankedStory
     var showsCoverage = true
@@ -26,6 +26,7 @@ struct CardFooter: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            UpdatedBadge(article: story.lead)
             if showsCoverage {
                 CoverageBadge(story: story)
             }
