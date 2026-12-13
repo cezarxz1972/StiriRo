@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// "Știri 13 Decembrie" with the app glyph, like the Apple News masthead.
+/// "Știri 13 Decembrie" with the app glyph, like the Apple News masthead. The date edition
+/// shows its chosen day ("Știri 15 Februarie 2023") in the same design.
 struct Masthead: View {
     var isRefreshing: Bool
+    var dateText: String = RomanianDate.masthead(.now)
+    var activityText = "Se caută știri noi…"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(isRefreshing ? "Se caută știri noi…" : " ")
+            Text(isRefreshing ? activityText : " ")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .contentTransition(.opacity)
@@ -16,7 +19,8 @@ struct Masthead: View {
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
                 Text("Știri")
                     .displayFont(size: 34, weight: .heavy)
-                Text(RomanianDate.masthead(.now))
+                Text(dateText)
+                    .contentTransition(.numericText())
                     .displayFont(size: 34, weight: .heavy)
                     .foregroundStyle(.secondary)
             }

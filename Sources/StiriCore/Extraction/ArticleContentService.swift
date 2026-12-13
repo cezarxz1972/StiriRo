@@ -27,6 +27,9 @@ public actor ArticleContentService {
         if extracted.title.isEmpty { extracted.title = article.title }
         if extracted.method != .feedSummary {
             await store?.storeExtracted(extracted, for: article)
+            // Single source of truth for bylines: whatever the page names (or "none") is stored
+            // and indexed at once, whether the article was opened, pre-fetched or copied.
+            await store?.recordAuthor(extracted.author, for: article)
         }
         return extracted
     }

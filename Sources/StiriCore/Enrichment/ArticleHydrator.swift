@@ -92,13 +92,14 @@ public actor ArticleHydrator {
     }
 
     /// Whether a row still needs its page read.
-    public static func needsHydration(_ article: Article, authors: Bool) -> Bool {
-        article.isPlaceholderTitle || (authors && article.author == nil)
+    public static func needsHydration(_ article: Article, authors: Bool, images: Bool = false) -> Bool {
+        article.isPlaceholderTitle || (authors && article.author == nil) || (images && article.imageURL == nil)
     }
 
     /// Reads the pages of `articles` (in order), delivering each improved copy as soon as it is known.
-    public func hydrate(_ articles: [Article], authors: Bool = true, onHydrated: @escaping @Sendable (Article) async -> Void) async {
-        let queue = articles.filter { Self.needsHydration($0, authors: authors) && !attempted.contains($0.id) }
+    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false,
+                        onHydrated: @escaping @Sendable (Article) async -> Void) async {
+        let queue = articles.filter { Self.needsHydration($0, authors: authors, images: images) && !attempted.contains($0.id) }
         guard !queue.isEmpty else { return }
         for article in queue { attempted.insert(article.id) }
         let client = client, timeout = perArticleTimeout

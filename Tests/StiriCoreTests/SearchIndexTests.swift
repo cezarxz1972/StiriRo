@@ -65,7 +65,7 @@ struct SearchIndexTests {
             try legacy.execute("PRAGMA user_version = 2")
         }
         let store = try ArticleStore(fileURL: url)
-        #expect(await store.userVersion() == 3)
+        #expect(await store.userVersion() == ArticleStore.schemaVersion)
         #expect(await store.autoVacuumMode() == 2)
         #expect(await store.savedEntries().map(\.id) == [saved.id])
         #expect(await store.historyEntries().map(\.id) == [read.id])

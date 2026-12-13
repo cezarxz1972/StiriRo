@@ -71,10 +71,21 @@ final class AppModel {
 
     // MARK: Authors
 
-    /// Bylines found by background enrichment or the reader, keyed by article id.
+    /// Bylines found by background enrichment, hydration or the reader, keyed by article id.
+    /// Every card, row and the reader consult it (`author(for:)`), so a byline found anywhere
+    /// shows everywhere at once: Astăzi, categories, sources, clusters, Latest, Saved, History,
+    /// search and the date edition.
     private(set) var authorOverrides: [String: String] = [:]
     @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
+    @ObservationIgnored private var enrichmentGeneration = 0
+    @ObservationIgnored private var visibleAuthorBuffer: [Article] = []
+    @ObservationIgnored private var visibleAuthorTask: Task<Void, Never>?
     private let enrichment: AuthorEnrichmentService
+
+    // MARK: Date edition
+
+    /// "Ediție pe dată": any past day in the Astăzi layout (kept while reading an article).
+    let dateEdition: DateEditionModel
 
     // MARK: Library
 
@@ -174,6 +185,7 @@ final class AppModel {
         self.store = store
         contentService = ArticleContentService(store: store)
         enrichment = AuthorEnrichmentService(store: store)
+        dateEdition = DateEditionModel(store: store)
         search = SearchModel(store: store)
         storage = StorageModel(store: store)
 
@@ -187,6 +199,7 @@ final class AppModel {
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
+        dateEdition.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         // Installed before launch finishes, so a click that launched NewsRo is not lost.
         notifications.installDelegate()
         notifications.onOpenArticle = { [weak self] article in self?.openFromNotification(article) }
@@ -403,38 +416,103 @@ final class AppModel {
     /// author enrichment and the live clocks.
     func appActivityChanged() {
         scheduleLatestAutoRefresh()
-        if !canRefreshInBackground { enrichmentTask?.cancel() } else { scheduleEnrichment() }
+        if !canRefreshInBackground { pauseEnrichment() } else { runEnrichment() }
         let running = canRefreshInBackground && NSApp.isActive && NSApp.keyWindow != nil
         if running != clocksRunning { clocksRunning = running }
     }
 
     // MARK: Author enrichment
 
+    /// The best byline known for an article: a named journalist beats initials and a desk.
     func author(for article: Article) -> String? {
-        if let author = article.author, !AuthorNormalizer.isDesk(author) { return author }
-        return authorOverrides[article.id] ?? article.author
+        guard let override = authorOverrides[article.id] else { return article.author }
+        guard let own = article.author else { return override }
+        return AuthorNormalizer.best([own, override])
     }
 
-    /// Background byline lookup for items without one: Latest first, then Astăzi. Max three
-    /// requests at a time; paused in Low Power Mode or while the window is hidden.
-    private func scheduleEnrichment() {
-        enrichmentTask?.cancel()
-        guard canRefreshInBackground else { return }
-        let prioritized = (wire.prefix(60).map(\.article) + visibleStories.prefix(60).map(\.lead))
-            .filter { author(for: $0) == nil }
-        guard !prioritized.isEmpty else { return }
-        enrichmentTask = Task { [weak self, enrichment] in
-            await enrichment.enrich(prioritized) { id, author in
-                await MainActor.run { self?.authorOverrides[id] = author }
-            }
+    /// No journalist named yet for this card (none, desk or initials only).
+    private func needsAuthor(_ article: Article) -> Bool {
+        AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides[article.id]))
+    }
+
+    /// Priority 1: a card without a journalist's name came on screen (any page). Coalesced for a
+    /// moment, then pushed to the front of the queue so its byline pops in within about a second.
+    func cardAppeared(_ article: Article) {
+        guard needsAuthor(article), !dateEdition.isHydrating(article.id) else { return }
+        visibleAuthorBuffer.append(article)
+        guard visibleAuthorTask == nil else { return }
+        visibleAuthorTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self else { return }
+            let batch = self.visibleAuthorBuffer
+            self.visibleAuthorBuffer = []
+            self.visibleAuthorTask = nil
+            await self.enrichment.enqueue(batch, priority: .visible)
+            self.runEnrichment()
         }
     }
 
-    /// The reader extracted a byline: show it everywhere and persist it.
+    /// Priority 2: after every feed / Latest refresh, every article without a journalist (Latest,
+    /// every story's lead and cluster members in all categories, then the rest of the feed shown
+    /// in the last 36 hours, newest first) is queued; each URL is inspected at most once ever.
+    private func scheduleEnrichment() {
+        let cutoff = Date.now.addingTimeInterval(-36 * 3600)
+        let latest: [Article] = wire.map(\.article)
+        let ranked: [Article] = visibleStories.flatMap(\.allArticles)
+        let recent: [Article] = cachedArticles.filter { $0.publishedAt >= cutoff }.sorted { $0.publishedAt > $1.publishedAt }
+        let missing = (latest + ranked + recent).filter { self.needsAuthor($0) }
+        guard !missing.isEmpty else { return }
+        Task { [enrichment] in
+            await enrichment.enqueue(missing, priority: .background)
+            self.runEnrichment()
+        }
+    }
+
+    /// Works through the queue while the window is visible and Low Power Mode is off (max four
+    /// pages at once, 6 s each). Paused by `pauseEnrichment`; the queue survives the pause.
+    private func runEnrichment() {
+        guard canRefreshInBackground, enrichmentTask == nil else { return }
+        enrichmentGeneration += 1
+        let generation = enrichmentGeneration
+        enrichmentTask = Task { [weak self, enrichment] in
+            while true {
+                await enrichment.drain { found in await self?.applyAuthors(found) }
+                guard !Task.isCancelled else { return }
+                // A paused drain may still be unwinding; give it a moment, then pick up what is left.
+                try? await Task.sleep(for: .milliseconds(250))
+                let remaining = await enrichment.pendingIDs
+                if remaining.isEmpty || Task.isCancelled { break }
+            }
+            guard let self, self.enrichmentGeneration == generation else { return }
+            self.enrichmentTask = nil
+        }
+    }
+
+    private func pauseEnrichment() {
+        enrichmentTask?.cancel()
+        enrichmentTask = nil
+        enrichmentGeneration += 1
+    }
+
+    /// One batch of bylines (already persisted and indexed): a single observable change, so cards
+    /// update in place with no list reset; the cached copies used for ranking, the briefing and
+    /// search fallbacks carry them too.
+    func applyAuthors(_ found: [String: String]) {
+        guard !found.isEmpty else { return }
+        var overrides = authorOverrides
+        for (id, name) in found { overrides[id] = name }
+        if overrides != authorOverrides { authorOverrides = overrides }
+        if cachedArticles.contains(where: { found[$0.id] != nil }) {
+            cachedArticles = cachedArticles.map { article in found[article.id].map(article.withAuthor) ?? article }
+        }
+        dateEdition.applyAuthors(found)
+    }
+
+    /// The reader extracted a byline (already persisted and indexed by `ArticleContentService`):
+    /// show it on every card at once and make sure the URL is never fetched again for it.
     func noteAuthor(_ author: String?, for article: Article) {
-        guard let author = AuthorNormalizer.normalize(author) else { return }
-        authorOverrides[article.id] = author
-        Task { [enrichment] in await enrichment.record(author, for: article.id) }
+        if let author = AuthorNormalizer.normalize(author) { applyAuthors([article.id: author]) }
+        Task { [enrichment] in await enrichment.record(author, for: article) }
     }
 
     private func rerank() async {
@@ -455,6 +533,16 @@ final class AppModel {
         today = TodayLayout(stories: filters.isActive ? visibleStories.filter { story in
             filters.allows(story.lead, isRead: readIDs.contains(story.lead.id))
         } : visibleStories)
+    }
+
+    /// The date edition through the same filters and layout as Astăzi.
+    var dateEditionLayout: TodayLayout {
+        let filters = quickFilters
+        let stories = dateEdition.stories.filter { story in
+            (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
+                && (!filters.isActive || filters.allows(story.lead, isRead: readIDs.contains(story.lead.id)))
+        }
+        return TodayLayout(stories: stories)
     }
 
     // MARK: Auto refresh (battery aware)
@@ -494,7 +582,7 @@ final class AppModel {
         switch item {
         case .today, .top:
             Array(visibleStories.prefix(60))
-        case .briefing:
+        case .briefing, .dateEdition:
             []
         case .latest:
             visibleWire.map { RankedStory(article: $0.article) }

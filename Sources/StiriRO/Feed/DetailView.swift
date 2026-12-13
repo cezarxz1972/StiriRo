@@ -14,6 +14,8 @@ struct DetailView: View {
                 TodayView()
             case .briefing:
                 BriefingView()
+            case .dateEdition:
+                DateEditionView()
             case .latest:
                 LatestView()
             case .top:

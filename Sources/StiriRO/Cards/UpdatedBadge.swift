@@ -24,20 +24,38 @@ enum UpdateTint {
 /// headline or summary on the same URL; the tooltip shows the previous headline and time.
 struct UpdatedBadge: View {
     let article: Article
+    /// On crowded card footers the capsule may shrink to an icon to leave room for the byline.
+    var compactable = false
 
     var body: some View {
         if let tooltip = RevisionText.tooltip(article) {
-            Text("ACTUALIZAT")
-                .font(.system(size: 9.5, weight: .bold))
-                .tracking(0.4)
-                .foregroundStyle(UpdateTint.foreground)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(UpdateTint.background, in: .capsule)
-                .fixedSize()
-                .help(tooltip)
-                .accessibilityLabel("Actualizat. \(tooltip)")
+            Group {
+                if compactable {
+                    ViewThatFits(in: .horizontal) {
+                        label
+                        Image(systemName: "pencil.circle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(UpdateTint.foreground)
+                            .fixedSize()
+                    }
+                } else {
+                    label
+                }
+            }
+            .help(tooltip)
+            .accessibilityLabel("Actualizat. \(tooltip)")
         }
+    }
+
+    private var label: some View {
+        Text("ACTUALIZAT")
+            .font(.system(size: 9.5, weight: .bold))
+            .tracking(0.4)
+            .foregroundStyle(UpdateTint.foreground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(UpdateTint.background, in: .capsule)
+            .fixedSize()
     }
 }
 

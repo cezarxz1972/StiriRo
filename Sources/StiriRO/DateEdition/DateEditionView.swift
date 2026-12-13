@@ -1,0 +1,309 @@
+import StiriCore
+import SwiftUI
+
+/// "Ediție pe dată": the Astăzi page for any chosen day. Same masthead (with that day's date),
+/// quick filters, "Cele mai importante" grid, coverage badges, logos, thumbnails and bylines.
+/// Opening a card pushes the Reader; Back returns to the same edition and scroll position (the
+/// edition lives in `AppModel`, so nothing is fetched again).
+struct DateEditionView: View {
+    @Environment(AppModel.self) private var model
+    // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
+    // is declared with the `State` property-wrapper type directly (see README).
+    private let metricsState = State<FeedMetrics>(initialValue: FeedMetrics(width: 1100))
+    private var metrics: FeedMetrics {
+        get { metricsState.wrappedValue }
+        nonmutating set { metricsState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let edition = model.dateEdition
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: FeedMetrics.spacing) {
+                if let day = edition.day {
+                    Masthead(isRefreshing: edition.isLoading, dateText: day.title, activityText: "Se încarcă arhivele celor 6 surse…")
+                    DateEditionBar()
+                    EditionCoverageStrip()
+                    QuickFilterBar()
+                    content(edition, layout: model.dateEditionLayout)
+                } else {
+                    Masthead(isRefreshing: false, dateText: "pe dată")
+                    DatePromptCard()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 24)
+                }
+            }
+            .padding(.horizontal, FeedMetrics.horizontalPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 40)
+            .frame(maxWidth: 1600)
+            .frame(maxWidth: .infinity)
+        }
+        .onGeometryChange(for: FeedMetrics.self) { proxy in
+            FeedMetrics(width: proxy.size.width - FeedMetrics.horizontalPadding * 2)
+        } action: { newMetrics in
+            metrics = newMetrics
+        }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .background(Theme.canvas)
+    }
+
+    @ViewBuilder
+    private func content(_ edition: DateEditionModel, layout: TodayLayout) -> some View {
+        if layout.isEmpty {
+            if edition.isLoading || edition.isRanking {
+                FeedPlaceholder(isLoading: true)
+            } else if model.quickFilters.isActive && !edition.stories.isEmpty {
+                ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
+                                       description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
+                    .frame(maxWidth: .infinity, minHeight: 260)
+            } else {
+                ContentUnavailableView("Nicio știre găsită pentru această zi", systemImage: "calendar.badge.exclamationmark",
+                                       description: Text("Arhivele publice ale surselor nu au răspuns sau nu acoperă această dată."))
+                    .frame(maxWidth: .infinity, minHeight: 260)
+            }
+        } else {
+            EditorialSections(layout: layout, metrics: metrics, latestTitle: "Ultimele ore ale zilei")
+        }
+    }
+}
+
+/// Date pill (type a date + Enter), calendar popover and previous / next day.
+struct DateEditionBar: View {
+    @Environment(AppModel.self) private var model
+    private let calendarShownState = State<Bool>(initialValue: false)
+    private var calendarShown: Bool {
+        get { calendarShownState.wrappedValue }
+        nonmutating set { calendarShownState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        @Bindable var edition = model.dateEdition
+        HStack(spacing: 8) {
+            Button {
+                edition.step(by: -1)
+            } label: {
+                Label("Ziua anterioară", systemImage: "chevron.left")
+            }
+            .help("Ziua anterioară")
+
+            DateField(text: $edition.inputText, error: edition.inputError) { edition.submit() }
+                .frame(maxWidth: 300)
+
+            Button {
+                calendarShown.toggle()
+            } label: {
+                Label("Calendar", systemImage: "calendar")
+            }
+            .help("Alege o zi din calendar")
+            .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
+                EditionCalendar { day in
+                    calendarShown = false
+                    edition.select(day)
+                }
+                .padding(12)
+            }
+
+            Button {
+                edition.step(by: 1)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Ziua următoare")
+                    Image(systemName: "chevron.right")
+                }
+            }
+            .disabled(!edition.canGoForward)
+            .help("Ziua următoare")
+
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+    }
+}
+
+/// Capsule text field: "15 februarie 2023", "15.02.2023", "ieri"… and Enter.
+struct DateField: View {
+    let text: Binding<String>
+    var error: String?
+    var focusOnAppear = false
+    let onSubmit: () -> Void
+    private let focus = FocusState<Bool>()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "calendar").foregroundStyle(.secondary)
+                TextField("Scrie o dată: 15 februarie 2023", text: text)
+                    .textFieldStyle(.plain)
+                    .focused(focus.projectedValue)
+                    .onSubmit(onSubmit)
+                    .accessibilityLabel("Data ediției")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.card, in: .capsule)
+            .overlay { Capsule().strokeBorder(error == nil ? Theme.cardBorder : Color.orange, lineWidth: 1) }
+            if let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear {
+            if focusOnAppear { focus.wrappedValue = true }
+        }
+    }
+}
+
+/// Native graphical date picker in Bucharest time, limited to today.
+struct EditionCalendar: View {
+    @Environment(AppModel.self) private var model
+    let onPick: (CalendarDay) -> Void
+
+    var body: some View {
+        let day = model.dateEdition.day ?? model.dateEdition.today
+        DatePicker(
+            "Data ediției",
+            selection: Binding(
+                // Noon: never shifts a day across a time-zone boundary.
+                get: { day.start.addingTimeInterval(12 * 3600) },
+                set: { onPick(CalendarDay(containing: $0)) }
+            ),
+            in: ...Date.now,
+            displayedComponents: .date
+        )
+        .datePickerStyle(.graphical)
+        .labelsHidden()
+        .environment(\.locale, RomanianDate.locale)
+        .environment(\.timeZone, CalendarDay.timeZone)
+        .frame(minWidth: 260)
+    }
+}
+
+/// First visit: a welcoming card that asks for the day straight away.
+struct DatePromptCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var edition = model.dateEdition
+        let today = edition.today
+        VStack(spacing: 16) {
+            Image(systemName: "calendar")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background(Theme.accent.gradient, in: .rect(cornerRadius: 16, style: .continuous))
+            VStack(spacing: 4) {
+                Text("Ce zi vrei să citești?")
+                    .displayFont(size: 24, weight: .bold)
+                Text("Știrile oricărei zile, din toate cele 6 surse, așezate exact ca în Astăzi.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            DateField(text: $edition.inputText, error: edition.inputError, focusOnAppear: true) { edition.submit() }
+                .frame(maxWidth: 340)
+            HStack(spacing: 8) {
+                ShortcutChip(title: "Ieri") { edition.select(today.adding(days: -1)) }
+                ShortcutChip(title: "Acum o săptămână") { edition.select(today.adding(days: -7)) }
+                ShortcutChip(title: "Acum un an") { edition.select(today.adding(days: -365)) }
+            }
+            EditionCalendar { edition.select($0) }
+        }
+        .padding(28)
+        .frame(maxWidth: 480)
+        .background(Theme.card, in: .rect(cornerRadius: Theme.cornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous).strokeBorder(Theme.cardBorder, lineWidth: 1)
+        }
+    }
+}
+
+struct ShortcutChip: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Theme.accent.opacity(0.12), in: .capsule)
+                .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Compact per-outlet strip: logo, count of the day's articles and status, with
+/// "Reîncearcă" for an outlet that timed out or did not answer.
+struct EditionCoverageStrip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let edition = model.dateEdition
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                Text(edition.isLoading ? "Se încarcă…" : "\(edition.totalCount) știri")
+                    .font(.callout.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 4)
+                ForEach(NewsSource.allCases) { source in
+                    EditionSourceChip(source: source, count: edition.counts[source] ?? 0, status: edition.statuses[source]) {
+                        edition.retry(source)
+                    }
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .scrollIndicators(.never)
+    }
+}
+
+struct EditionSourceChip: View {
+    let source: NewsSource
+    let count: Int
+    let status: SourceArchiveStatus?
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            SourceMark(source: source, size: 14)
+            Text(source.displayName)
+            Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
+            switch status {
+            case .loading:
+                ProgressView().controlSize(.mini)
+            case .failed, .partial:
+                Button("Reîncearcă", action: retry)
+                    .buttonStyle(.link)
+                    .font(.caption.weight(.semibold))
+            case .unavailable:
+                Image(systemName: "info.circle").font(.caption2).foregroundStyle(.secondary)
+            case .found, .empty, nil:
+                EmptyView()
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Theme.card, in: .capsule)
+        .overlay { Capsule().strokeBorder(status?.isFailure == true ? Color.orange.opacity(0.7) : Theme.cardBorder, lineWidth: 1) }
+        .help(help)
+    }
+
+    private var help: String {
+        switch status {
+        case .loading: "Se încarcă arhiva \(source.displayName)…"
+        case .found(let n): "\(source.displayName): \(n) știri în arhivă"
+        case .partial(let n): "\(source.displayName): doar \(n) știri încărcate (timp depășit)"
+        case .failed: "\(source.displayName): arhiva nu a răspuns acum"
+        case .empty: "\(source.displayName): nicio știre în arhiva publică pentru această zi"
+        case .unavailable(let reason): "\(source.displayName): \(reason)"
+        case nil: source.displayName
+        }
+    }
+}

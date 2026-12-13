@@ -4,6 +4,8 @@ import StiriCore
 enum SidebarItem: Hashable, Identifiable {
     case today
     case briefing
+    /// "Ediție pe dată": any past day in the Astăzi layout.
+    case dateEdition
     case latest
     case top
     case saved
@@ -15,6 +17,7 @@ enum SidebarItem: Hashable, Identifiable {
         switch self {
         case .today: "today"
         case .briefing: "briefing"
+        case .dateEdition: "dateEdition"
         case .latest: "latest"
         case .top: "top"
         case .saved: "saved"
@@ -28,6 +31,7 @@ enum SidebarItem: Hashable, Identifiable {
         switch self {
         case .today: "Astăzi"
         case .briefing: "Briefing"
+        case .dateEdition: "Ediție pe dată"
         case .latest: "Latest"
         case .top: "Cele mai importante"
         case .saved: "Articole salvate"

@@ -158,7 +158,7 @@ extension ArticleStore {
         return text.count > bodyCharacterLimit ? String(text.prefix(bodyCharacterLimit)) : text
     }
 
-    private static func upsertMetadata(_ article: Article, db: SQLiteDatabase, seen: Double) throws {
+    static func upsertMetadata(_ article: Article, db: SQLiteDatabase, seen: Double) throws {
         // Metadata only: thumbnails stay as URLs, and the bulky revision fields are not indexed.
         var light = article
         light.previousTitle = nil
@@ -186,6 +186,9 @@ extension ArticleStore {
     /// Upserts lightweight metadata (title, summary, author, date, URL, source) for each article.
     public func indexMetadata(_ articles: [Article], now: Date = .now) {
         guard !articles.isEmpty else { return }
+        // Bylines already found for these URLs are indexed too (a feed copy carries none, or only
+        // the desk), so `author_norm` never goes stale when a row is first inserted or refreshed.
+        let articles = applyingAuthors(articles)
         let seen = now.timeIntervalSince1970
         try? db.transaction {
             for article in articles {
