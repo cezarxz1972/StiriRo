@@ -213,6 +213,7 @@ public enum ReaderImageFilter {
     public static func isEditorial(_ url: URL, width: Int? = nil, height: Int? = nil, attributes: [String] = []) -> Bool {
         let lower = url.absoluteString.lowercased()
         if lower.hasPrefix("data:") { return false }
+        if PromoImageFilter.isPromo(url) { return false }
         let path = url.path().lowercased()
         if path.hasSuffix(".svg") || path.hasSuffix(".gif") || path.hasSuffix(".ico") { return false }
         let tokens = Set(path.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))

@@ -32,10 +32,18 @@ struct SearchResultsView: View {
                 } else {
                     ForEach(search.results) { article in
                         VStack(alignment: .leading, spacing: 4) {
-                            ArticleRow(article: article) {
-                                Text(search.dateQuery == nil ? RomanianDate.smart(article.publishedAt) : RomanianDate.dayAndTime(article.publishedAt))
-                                    .help(RomanianDate.full(article.publishedAt))
+                            // Always the exact Romanian date ("13 Dec 2026 · 21:37", or "17 Mai 2026"
+                            // when only the day is known); an unknown date is never "chiar acum".
+                            let verified = model.publishedDate(for: article)
+                            let exact = RomanianDate.exact(verified)
+                            let verifying = exact == nil && (search.hydratingIDs.contains(article.id) || model.isVerifyingDate(article))
+                            ArticleRow(article: article, showsDate: exact != nil || verifying) {
+                                Text(exact ?? RomanianDate.verifying)
+                                    .monospacedDigit()
+                                    .opacity(exact == nil ? 0.7 : 1)
+                                    .help(verified.map { RomanianDate.full($0.date) } ?? "Data publicării se verifică pe pagina articolului")
                             }
+                            .onAppear { search.rowAppeared(article) }
                             if let snippet = search.snippets[article.id] {
                                 BodySnippetLine(snippet: snippet)
                             }

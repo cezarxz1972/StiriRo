@@ -88,16 +88,20 @@ extension DateArchiveProvider {
         for entry in candidates {
             guard let id = articleID(entry.url), band.contains(id) else { continue }
             let published: Date
+            var precision = DatePrecision.second
             if let date = entry.date, day.contains(date) {
                 published = date
             } else if let date = entry.date, date < day.start {
                 continue // dated before the day: belongs to an earlier day
             } else {
+                // Estimated from neighbouring ids: the day is right, the time is not known.
                 published = interpolate(id: id, anchors: anchors.map { ($0.id, $0.date) }, day: day)
+                precision = .day
             }
             guard seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
             result.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
-                                                       summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source))
+                                                       summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source,
+                                                       precision: precision))
         }
         // Dated entries without an id (rare) are kept as they are.
         for entry in candidates where articleID(entry.url) == nil {
@@ -158,15 +162,19 @@ extension DateArchiveProvider {
         return entries.compactMap { entry in
             guard seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { return nil }
             let published: Date
+            var precision = DatePrecision.second
             if let date = entry.date, day.contains(date) {
                 published = date
             } else if let id = articleID(entry.url) {
                 published = interpolate(id: id, anchors: anchors, day: day)
+                precision = .day
             } else {
                 published = noon(of: day)
+                precision = .day
             }
             return ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
-                                                summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source)
+                                                summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source,
+                                                precision: precision)
         }
     }
 
@@ -201,7 +209,7 @@ extension DateArchiveProvider {
             let anchor = HTMLText.plainText(String(match.output.2))
             let title = anchor.count >= 15 && !RomanianText.normalize(anchor).hasPrefix("citeste") ? anchor : SitemapParser.title(fromSlug: url)
             items.append((day, ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
-                                                            published: noon(of: day), author: nil, source: .agerpres)))
+                                                            published: noon(of: day), author: nil, source: .agerpres, precision: .day)))
         }
         return items
     }

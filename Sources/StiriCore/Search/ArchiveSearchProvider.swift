@@ -126,7 +126,9 @@ public enum ArchiveSearchProvider {
             return WordPressPostsParser.articles(from: data, source: source, now: now)
         case .html:
             let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            return ArticleListingParser.articles(from: ArticleListingParser.items(html: html, source: source), source: source, now: now)
+            // Results only: sidebar / footer widgets of the results page are never read.
+            return ArticleListingParser.articles(from: ArticleListingParser.items(html: html, source: source, mainRegionOnly: true),
+                                                 source: source, now: now)
         }
     }
 
@@ -196,14 +198,19 @@ public enum WordPressPostsParser {
             guard !title.isEmpty else { return nil }
             let summary = ((post["excerpt"] as? [String: Any])?["rendered"] as? String).map(HTMLText.plainText) ?? ""
             let published: Date
+            var precision = DatePrecision.second
             if let gmt = post["date_gmt"] as? String, let date = RomanianDateParser.date(from: gmt + "Z") {
                 published = date
+            } else if let date = (post["date"] as? String).flatMap(RomanianDateParser.date(from:)) {
+                published = date
             } else {
-                published = (post["date"] as? String).flatMap(RomanianDateParser.date(from:)) ?? now
+                published = now
+                precision = .unknown
             }
             let image = (post["jetpack_featured_media_url"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
             return ArticleListingParser.article(url: url, title: title, summary: summary, imageURL: image,
-                                                published: min(published, now), author: author(of: post), source: source)
+                                                published: min(published, now), author: author(of: post), source: source,
+                                                precision: precision)
         }
     }
 

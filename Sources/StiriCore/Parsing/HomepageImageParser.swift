@@ -13,7 +13,7 @@ public enum HomepageImageParser {
             for range in article.ranges {
                 let lookback = min(900, html.distance(from: html.startIndex, to: range.lowerBound))
                 let before = html[html.index(range.lowerBound, offsetBy: -lookback)..<range.lowerBound]
-                guard let image = firstImage(in: html[range]) ?? lastBackgroundImage(in: before),
+                guard let image = firstImage(in: html[range]) ?? lastBackgroundImage(in: before).flatMap({ PromoImageFilter.isPromo($0) ? nil : $0 }),
                       let url = URL(string: image.replacing("&amp;", with: "&"), relativeTo: source.homepageURL)?.absoluteURL
                 else { continue }
                 result[article.slug] = upscaledWordPressImage(url)
@@ -37,10 +37,12 @@ public enum HomepageImageParser {
     static func firstImage(in text: Substring) -> String? {
         for match in text.matches(of: /<img\b[^>]*>/) {
             let tag = match.output
+            // App-store badges, logos and avatars are never thumbnails.
+            if PromoImageFilter.isPromoTag(tag) { continue }
             // Prefer lazy-load attributes over 1×1 placeholder `src` values.
             for attribute in ["data-src", "data-lazy-src", "src"] {
                 if let value = attributeValue(attribute, in: tag), value.hasPrefix("http") || value.hasPrefix("/"),
-                   !value.hasPrefix("data:"), !isIcon(value) {
+                   !value.hasPrefix("data:"), !isIcon(value), !PromoImageFilter.isPromo(value) {
                     return value
                 }
             }

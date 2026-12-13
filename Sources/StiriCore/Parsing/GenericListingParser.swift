@@ -14,11 +14,12 @@ public enum GenericListingParser {
         articleCards(document, into: &collector)
         if collector.items.count < 5 { articleLinks(document, into: &collector) }
         return collector.items.map { item in
-            ArticleListingParser.article(
+            let urlDay = HomepageFeedParser.urlDate(item.url.absoluteString).flatMap(RomanianDateParser.date(from:))
+            let precision: DatePrecision = item.published != nil ? .second : (urlDay != nil ? .day : .unknown)
+            return ArticleListingParser.article(
                 url: item.url, title: item.title, summary: item.summary, imageURL: item.image,
-                published: min(item.published ?? HomepageFeedParser.urlDate(item.url.absoluteString)
-                    .flatMap(RomanianDateParser.date(from:)) ?? now, now),
-                author: nil, source: source
+                published: min(item.published ?? urlDay ?? now, now),
+                author: nil, source: source, precision: precision
             )
         }
     }
@@ -38,7 +39,7 @@ public enum GenericListingParser {
 
         mutating func add(_ item: Item) {
             guard GenericListingParser.isArticleURL(item.url, source: source) else { return }
-            let title = HTMLText.collapseWhitespace(item.title)
+            let title = ListingTitle.clean(item.title)
             guard title.count >= 15, title.count <= 300 else { return }
             guard seen.insert(URLCanonicalizer.canonical(item.url)).inserted else { return }
             var copy = item

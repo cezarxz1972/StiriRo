@@ -14,6 +14,12 @@ import StiriCore
 /// keywords) switches to the date archive: cached articles of that day at once, then every
 /// outlet's real day archive (sitemaps / WordPress date window / Agerpres digest), strictly
 /// filtered to the Bucharest calendar day and paged locally.
+///
+/// Every row shown is then hydrated from its own page (4 at once, 6 s each, cancelled with the
+/// query): real headline, exact publication date (a card that printed none is never shown as
+/// "chiar acum"), byline and thumbnail, written back to SQLite and to every card. Keyword hits
+/// the outlet returned but whose own text never mentions the query (site-wide widgets on the
+/// results page) are evicted once their page is read, and never stored.
 @Observable
 @MainActor
 final class SearchModel {
@@ -60,6 +66,19 @@ final class SearchModel {
     @ObservationIgnored private var deepTask: Task<Void, Never>?
     @ObservationIgnored private var retryTasks: [NewsSource: Task<Void, Never>] = [:]
     @ObservationIgnored private var hydrationTasks: [Task<Void, Never>] = []
+    /// Remote hits whose page proved they do not mention the query (this query only).
+    @ObservationIgnored private var evictedIDs: Set<String> = []
+    /// Remote hits whose page confirmed the query (or that match it on their own fields).
+    @ObservationIgnored private var confirmedIDs: Set<String> = []
+    /// Rows already sent to the hydrator for this query.
+    @ObservationIgnored private var queuedIDs: Set<String> = []
+    @ObservationIgnored private var appearedBuffer: [Article] = []
+    @ObservationIgnored private var appearedTask: Task<Void, Never>?
+    /// Rows hydrated at once when results land; the rest follow as they scroll into view.
+    static let hydrationBatch = 50
+    /// Dates (nil = the page prints none) and bylines found while hydrating, for every card.
+    @ObservationIgnored var onDatesFound: (([String: VerifiedDate?]) -> Void)?
+    @ObservationIgnored var onAuthorsFound: (([String: String]) -> Void)?
     /// Rows whose page is being read right now (real headline / byline on the way).
     private(set) var hydratingIDs: Set<String> = []
 
@@ -150,6 +169,12 @@ final class SearchModel {
         for task in hydrationTasks { task.cancel() }
         hydrationTasks = []
         hydratingIDs = []
+        evictedIDs = []
+        confirmedIDs = []
+        queuedIDs = []
+        appearedBuffer = []
+        appearedTask?.cancel()
+        appearedTask = nil
         deepTask?.cancel()
         deepTask = nil
         for task in retryTasks.values { task.cancel() }
@@ -237,11 +262,22 @@ final class SearchModel {
         guard generation == self.generation, dateQuery == nil else { return }
         sourceProgress[update.source] = update.status
         if isDeepScanning { deepScanPages += 1 }
-        guard !update.articles.isEmpty else { return }
-        remote = SearchMatcher.merge(local: remote, remote: update.articles)
+        let fresh = update.articles.filter { !evictedIDs.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        remote = SearchMatcher.merge(local: remote, remote: fresh)
         recompute()
-        let articles = update.articles
-        Task { [store] in await store?.storeArchive(articles) }
+        // Hits that name the query in their own headline / summary / byline are indexed at once;
+        // the rest only once their page confirms them (never a sidebar story under this query).
+        let matching = fresh.filter { Self.matchesOwnFields($0, query: query) }
+        confirmedIDs.formUnion(matching.map(\.id))
+        Task { [store] in await store?.storeArchive(matching) }
+    }
+
+    /// The hit itself (headline, summary, byline) names the query.
+    private static func matchesOwnFields(_ article: Article, query: SearchQuery) -> Bool {
+        var unfiltered = query
+        unfiltered.sources = []
+        return SearchMatcher.matches(article, query: unfiltered)
     }
 
     private func finishHarvest(_ ledger: ArchiveHarvestLedger) {
@@ -396,11 +432,36 @@ final class SearchModel {
         !ProcessInfo.processInfo.isLowPowerModeEnabled || query.mode == .author || (dateQuery?.hasKeywords ?? false)
     }
 
-    /// Debounced: hydrates the visible batch (and, for "date + reporter" or author searches,
-    /// the day's / results' authorless rows so a byline match is never missed).
-    private func scheduleHydration() {
+    /// Whether a row still needs its page read: missing headline, date, byline or thumbnail, or
+    /// (keyword search) a remote hit whose relevance is not confirmed yet.
+    private func needsPage(_ article: Article, authors: Bool) -> Bool {
+        if ArticleHydrator.needsHydration(article, authors: authors) { return true }
+        return dateQuery == nil && !confirmedIDs.contains(article.id) && !Self.matchesOwnFields(article, query: query)
+    }
+
+    /// A row scrolled into view: hydrate it too (coalesced), so every displayed row gets its
+    /// exact date and byline before it is clicked.
+    func rowAppeared(_ article: Article) {
+        guard !queuedIDs.contains(article.id), needsPage(article, authors: wantsAuthors) else { return }
+        appearedBuffer.append(article)
+        guard appearedTask == nil else { return }
+        appearedTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, !Task.isCancelled else { return }
+            let batch = self.appearedBuffer
+            self.appearedBuffer = []
+            self.appearedTask = nil
+            self.scheduleHydration(extra: batch)
+        }
+    }
+
+    /// Debounced: hydrates the first rows of the results (and rows that scrolled into view);
+    /// for "date + reporter" or author searches also the day's / results' authorless rows so a
+    /// byline match is never missed.
+    private func scheduleHydration(extra: [Article] = []) {
         let authors = wantsAuthors
-        var candidates = results.prefix(visibleLimit).filter { ArticleHydrator.needsHydration($0, authors: authors) && !hydratingIDs.contains($0.id) }
+        let shown = dateQuery == nil ? results.prefix(Self.hydrationBatch) : results.prefix(visibleLimit)
+        var candidates = (Array(shown) + extra).filter { needsPage($0, authors: authors) && !queuedIDs.contains($0.id) }
         if let date = dateQuery, date.hasKeywords || query.mode == .author {
             // The keyword may be a reporter's name that only the page knows.
             let day = SearchMatcher.merge(local: local, remote: remote)
@@ -411,31 +472,74 @@ final class SearchModel {
             candidates += remote.filter { $0.author == nil && !hydratingIDs.contains($0.id) }.prefix(60)
         }
         var seen = Set<String>()
-        candidates = candidates.filter { seen.insert($0.id).inserted }
+        candidates = candidates.filter { seen.insert($0.id).inserted && !queuedIDs.contains($0.id) }
         guard !candidates.isEmpty else { return }
+        queuedIDs.formUnion(candidates.map(\.id))
         hydratingIDs.formUnion(candidates.map(\.id))
         let generation = generation
         let previous = hydrationTasks.last
+        // Keyword searches check each hit against the query once its page is read.
+        var relevance: SearchQuery? = nil
+        if dateQuery == nil {
+            var unfiltered = query
+            unfiltered.sources = []
+            relevance = unfiltered
+        }
+        let localIDs = Set(local.map(\.id))
         let task = Task { [weak self, hydrator, store] in
             // Let the previous batch finish its in-flight pages instead of restarting them.
             await previous?.value
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            await hydrator.hydrate(candidates, authors: authors) { [weak self] article in
-                await self?.applyHydrated(article, generation: generation)
-                await store?.storeArchive([article])
-                if let author = article.author { await store?.storeAuthor(author, for: article.id) }
+            await hydrator.hydrate(candidates, authors: authors, relevance: relevance) { [weak self] result in
+                // Remote-only hits whose own page never mentions the query are sidebar junk.
+                if result.mentionsQuery == false, !localIDs.contains(result.article.id) {
+                    await self?.evict(result.article.id, generation: generation)
+                    return
+                }
+                // Date, byline, headline and thumbnail persisted together (index, feed cache, bylines).
+                let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
+                await self?.applyHydrated(result.article, authors: stored, generation: generation)
             }
             self?.finishHydration(candidates.map(\.id), generation: generation)
         }
         hydrationTasks.append(task)
     }
 
-    private func applyHydrated(_ article: Article, generation: Int) {
+    private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {
         guard generation == self.generation else { return }
+        confirmedIDs.insert(article.id)
         remote = SearchMatcher.merge(local: [article], remote: remote)
-        local = local.map { $0.id == article.id ? article : $0 }
+        local = local.map { $0.id == article.id ? $0.merged(with: article) : $0 }
         hydratingIDs.remove(article.id)
+        recompute(hydrate: false)
+        let date: VerifiedDate? = article.hasVerifiedDate
+            ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil
+        onDatesFound?([article.id: date])
+        var bylines = authors
+        if bylines.isEmpty, let author = article.author { bylines[article.id] = author }
+        if !bylines.isEmpty { onAuthorsFound?(bylines) }
+    }
+
+    /// A false positive: dropped from this query's results and never stored for it.
+    private func evict(_ id: String, generation: Int) {
+        guard generation == self.generation else { return }
+        evictedIDs.insert(id)
+        remote.removeAll { $0.id == id }
+        hydratingIDs.remove(id)
+        recompute(hydrate: false)
+    }
+
+    /// Dates verified elsewhere (feed enrichment, Reader): rows here show them at once.
+    func applyDates(_ found: [String: VerifiedDate]) {
+        guard !found.isEmpty, !query.isEmpty else { return }
+        let touches = remote.contains { found[$0.id] != nil } || local.contains { found[$0.id] != nil }
+        guard touches else { return }
+        let update: (Article) -> Article = { article in
+            found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
+        }
+        remote = remote.map(update)
+        local = local.map(update)
         recompute(hydrate: false)
     }
 

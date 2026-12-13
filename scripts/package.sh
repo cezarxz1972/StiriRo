@@ -37,8 +37,12 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/$PRODUCT" "$APP/Contents/MacOS/$APP_NAME"
 cp "$BUILD_DIR/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-# Copy any SwiftPM resource bundles next to the executable's resources.
+# Copy the app's SwiftPM resource bundles next to the executable's resources. Test bundles
+# (StiriRO_StiriCoreTests.bundle: HTML / RSS fixtures) never ship in the release app.
 for bundle in "$BIN_DIR"/*.bundle(N); do
+  case "${bundle:t}" in
+    *Tests.bundle) continue ;;
+  esac
   cp -R "$bundle" "$APP/Contents/Resources/"
 done
 

@@ -76,6 +76,11 @@ final class AppModel {
     /// shows everywhere at once: Astăzi, categories, sources, clusters, Latest, Saved, History,
     /// search and the date edition.
     private(set) var authorOverrides: [String: String] = [:]
+    /// Publication dates read from article pages (enrichment, hydration, Reader), keyed by id.
+    /// A listing card that printed no date has an unknown date until one lands here.
+    private(set) var dateOverrides: [String: VerifiedDate] = [:]
+    /// Pages read that print no publication date at all (the placeholder then gives way).
+    private(set) var undatedIDs: Set<String> = []
     @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
     @ObservationIgnored private var enrichmentGeneration = 0
     @ObservationIgnored private var visibleAuthorBuffer: [Article] = []
@@ -200,6 +205,9 @@ final class AppModel {
         enabledSources = Self.loadEnabledSources(from: defaults)
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
         dateEdition.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
+        dateEdition.onDatesFound = { [weak self] found in self?.applyDates(found) }
+        search.onDatesFound = { [weak self] found in self?.applyDates(found) }
+        search.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         // Installed before launch finishes, so a click that launched NewsRo is not lost.
         notifications.installDelegate()
         notifications.onOpenArticle = { [weak self] article in self?.openFromNotification(article) }
@@ -430,16 +438,27 @@ final class AppModel {
         return AuthorNormalizer.best([own, override])
     }
 
-    /// No journalist named yet for this card (none, desk or initials only).
+    /// The verified publication date of an article (its own, or one read from its page since),
+    /// or nil while it is unknown: never shown as "chiar acum".
+    func publishedDate(for article: Article) -> VerifiedDate? {
+        if let override = dateOverrides[article.id], override.precision >= article.effectiveDatePrecision || !article.hasVerifiedDate {
+            return override
+        }
+        return article.hasVerifiedDate ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil
+    }
+
+    /// No journalist named yet for this card (none, desk or initials only), or no real date.
     private func needsAuthor(_ article: Article) -> Bool {
-        AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides[article.id]))
+        AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides[article.id])) || isVerifyingDate(article)
     }
 
     /// Priority 1: a card without a journalist's name came on screen (any page). Coalesced for a
     /// moment, then pushed to the front of the queue so its byline pops in within about a second.
     func cardAppeared(_ article: Article) {
-        guard needsAuthor(article), !dateEdition.isHydrating(article.id) else { return }
-        visibleAuthorBuffer.append(article)
+        guard needsAuthor(article), !dateEdition.isHydrating(article.id), !search.hydratingIDs.contains(article.id) else { return }
+        // Facts already known here travel with it, so the page is read only for what is missing.
+        let known = dateOverrides[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
+        visibleAuthorBuffer.append(known.withAuthor(authorOverrides[article.id]))
         guard visibleAuthorTask == nil else { return }
         visibleAuthorTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
@@ -461,6 +480,7 @@ final class AppModel {
         let ranked: [Article] = visibleStories.flatMap(\.allArticles)
         let recent: [Article] = cachedArticles.filter { $0.publishedAt >= cutoff }.sorted { $0.publishedAt > $1.publishedAt }
         let missing = (latest + ranked + recent).filter { self.needsAuthor($0) }
+            .map { article in self.dateOverrides[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article }
         guard !missing.isEmpty else { return }
         Task { [enrichment] in
             await enrichment.enqueue(missing, priority: .background)
@@ -476,7 +496,8 @@ final class AppModel {
         let generation = enrichmentGeneration
         enrichmentTask = Task { [weak self, enrichment] in
             while true {
-                await enrichment.drain { [weak self] found in await self?.applyAuthors(found) }
+                await enrichment.drain(onBatch: { [weak self] found in await self?.applyAuthors(found) },
+                                       onDates: { [weak self] found in await self?.applyDates(found) })
                 guard !Task.isCancelled else { return }
                 // A paused drain may still be unwinding; give it a moment, then pick up what is left.
                 try? await Task.sleep(for: .milliseconds(250))
@@ -506,6 +527,40 @@ final class AppModel {
             cachedArticles = cachedArticles.map { article in found[article.id].map(article.withAuthor) ?? article }
         }
         dateEdition.applyAuthors(found)
+    }
+
+    /// Publication dates read from article pages (already persisted): one observable change, so
+    /// every card, row and the date edition show the exact date at once; the cached copies used
+    /// for ranking carry them too.
+    func applyDates(_ results: [String: VerifiedDate?]) {
+        guard !results.isEmpty else { return }
+        let undated = Set(results.compactMap { $0.value == nil ? $0.key : nil })
+        if !undated.isSubset(of: undatedIDs) { undatedIDs.formUnion(undated) }
+        let found = results.compactMapValues { $0 }
+        guard !found.isEmpty else { return }
+        var overrides = dateOverrides
+        for (id, date) in found { overrides[id] = date }
+        if overrides != dateOverrides { dateOverrides = overrides }
+        if cachedArticles.contains(where: { found[$0.id] != nil }) {
+            cachedArticles = cachedArticles.map { article in
+                found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
+            }
+        }
+        dateEdition.applyDates(found)
+        search.applyDates(found)
+    }
+
+    /// The reader extracted the page's own publication date (already persisted by
+    /// `ArticleContentService`): an unknown date becomes verified everywhere at once.
+    func notePublished(_ date: Date?, for article: Article) {
+        guard let date else { return }
+        if article.hasVerifiedDate, CalendarDay(containing: date) != CalendarDay(containing: article.publishedAt) { return }
+        applyDates([article.id: VerifiedDate(date: date, precision: .second)])
+    }
+
+    /// The date is unknown but a page read is still pending (show "Se verifică data…").
+    func isVerifyingDate(_ article: Article) -> Bool {
+        publishedDate(for: article) == nil && !undatedIDs.contains(article.id)
     }
 
     /// The reader extracted a byline (already persisted and indexed by `ArticleContentService`):

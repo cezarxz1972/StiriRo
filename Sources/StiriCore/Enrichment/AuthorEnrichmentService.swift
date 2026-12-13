@@ -1,7 +1,19 @@
 import Foundation
 
-/// Complete, prioritized, battery-safe byline enrichment for every article that has no
-/// journalist's name yet (none, a desk name, or initials only).
+/// A publication date read from the article page itself.
+public struct VerifiedDate: Sendable, Hashable {
+    public var date: Date
+    public var precision: DatePrecision
+
+    public init(date: Date, precision: DatePrecision) {
+        self.date = date
+        self.precision = precision
+    }
+}
+
+/// Complete, prioritized, battery-safe page enrichment for every article that has no
+/// journalist's name yet (none, a desk name, or initials only) or no verified publication date
+/// (a feed or listing item that printed none): both are read from the same page fetch.
 ///
 /// - **Priority queue:** cards that appear on screen are pushed to the front (`.visible`), so their
 ///   byline arrives within about a second; everything else fetched by a feed / Latest refresh is
@@ -49,18 +61,24 @@ public actor AuthorEnrichmentService {
         return AuthorNormalizer.isDesk(author) || AuthorNormalizer.isInitials(author)
     }
 
-    /// Queues articles that still need a byline and were never inspected. `.visible` puts them
+    /// A byline or a real publication date is still missing.
+    public static func needsEnrichment(_ article: Article) -> Bool {
+        needsAuthor(article) || !article.hasVerifiedDate
+    }
+
+    /// Queues articles that still need a byline (or date) and were never inspected. `.visible` puts them
     /// at the front (in the given order); `.background` appends them. Returns how many were added
     /// (or moved to the front).
     @discardableResult
     public func enqueue(_ articles: [Article], priority: Priority) async -> Int {
         var seen = Set<String>()
-        var candidates = articles.filter { Self.needsAuthor($0) && !attempted.contains($0.id) && seen.insert($0.id).inserted }
+        var candidates = articles.filter { Self.needsEnrichment($0) && !attempted.contains($0.id) && seen.insert($0.id).inserted }
         if priority == .background { candidates.removeAll { queued.contains($0.id) } }
         guard !candidates.isEmpty else { return 0 }
         let checked = await store?.checkedAuthorIDs(among: candidates.map(\.id)) ?? []
-        // State may have moved on during the lookup.
-        candidates.removeAll { checked.contains($0.id) || attempted.contains($0.id) }
+        // State may have moved on during the lookup. A page already read for its byline is read
+        // again only when the date is still unknown.
+        candidates.removeAll { (checked.contains($0.id) && $0.hasVerifiedDate) || attempted.contains($0.id) }
         switch priority {
         case .visible:
             let ids = Set(candidates.map(\.id))
@@ -85,14 +103,15 @@ public actor AuthorEnrichmentService {
     /// Works through the queue (including items added while it runs) until it is empty or the
     /// calling task is cancelled. Only one drain runs at a time; a second call returns at once
     /// (the running one picks up the new items). `onBatch` receives id → byline for every batch.
-    public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void) async {
+    public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
+                      onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void = { _ in }) async {
         guard !isDraining else { return }
         isDraining = true
         defer { isDraining = false }
         let client = client, timeout = perArticleTimeout
-        var pending: [AuthorResult] = []
+        var pending: [PageFacts] = []
         var lastFlush = ContinuousClock.now
-        await withTaskGroup(of: (Article, AuthorResult?).self) { group in
+        await withTaskGroup(of: (Article, PageFacts?).self) { group in
             var running = 0
             func startNext() -> Bool {
                 guard running < maxConcurrent, !queue.isEmpty else { return false }
@@ -105,7 +124,11 @@ public actor AuthorEnrichmentService {
                     let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
                     guard let data = data ?? nil, !data.isEmpty, !Task.isCancelled else { return (article, nil) }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-                    return (article, AuthorResult(article: article, author: AuthorExtractor.author(html: html, url: article.url)))
+                    let metadata = PageMetadataParser.parse(html: html, url: article.url)
+                    let applied = ArticleHydrator.apply(metadata, to: article)
+                    return (article, PageFacts(article: applied, author: AuthorNormalizer.normalize(metadata.author),
+                                               dateChanged: applied.publishedAt != article.publishedAt
+                                                   || applied.effectiveDatePrecision != article.effectiveDatePrecision))
                 }
                 return true
             }
@@ -122,7 +145,7 @@ public actor AuthorEnrichmentService {
                 }
                 let due = lastFlush.duration(to: .now) >= flushInterval
                 if pending.count >= batchSize || (running == 0 && queue.isEmpty) || (due && !pending.isEmpty) {
-                    await flush(&pending, onBatch: onBatch)
+                    await flush(&pending, onBatch: onBatch, onDates: onDates)
                     lastFlush = .now
                 }
             }
@@ -131,22 +154,38 @@ public actor AuthorEnrichmentService {
                 if let result { pending.append(result) } else { attempted.remove(article.id) }
             }
         }
-        await flush(&pending, onBatch: onBatch)
+        await flush(&pending, onBatch: onBatch, onDates: onDates)
     }
 
-    /// Persists a batch atomically, then hands the bylines found to the UI in one update.
-    private func flush(_ pending: inout [AuthorResult], onBatch: @Sendable ([String: String]) async -> Void) async {
+    /// One page read: the article with its facts applied, and the page's own byline (nil = none).
+    struct PageFacts: Sendable {
+        var article: Article
+        var author: String?
+        var dateChanged = false
+    }
+
+    /// Persists a batch atomically (bylines, verified dates, search index, feed cache), then
+    /// hands what was found to the UI in one update each.
+    private func flush(_ pending: inout [PageFacts], onBatch: @Sendable ([String: String]) async -> Void,
+                       onDates: @Sendable ([String: VerifiedDate?]) async -> Void) async {
         guard !pending.isEmpty else { return }
         let batch = pending
         pending = []
         let found: [String: String]
         if let store {
-            found = await store.storeAuthors(batch)
+            found = await store.storeHydrated(batch.map(\.article),
+                                              pageAuthors: Dictionary(batch.map { ($0.article.id, $0.author) }, uniquingKeysWith: { a, _ in a }))
         } else {
-            found = Dictionary(batch.compactMap { result in AuthorNormalizer.normalize(result.author).map { (result.id, $0) } },
-                               uniquingKeysWith: { a, _ in a })
+            found = Dictionary(batch.compactMap { facts in facts.author.map { (facts.article.id, $0) } }, uniquingKeysWith: { a, _ in a })
         }
+        // Dates newly verified, and nil for pages read that print none (stop "Se verifică data…").
+        let dates = Dictionary(batch.compactMap { facts -> (String, VerifiedDate?)? in
+            if !facts.article.hasVerifiedDate { return (facts.article.id, nil) }
+            guard facts.dateChanged else { return nil }
+            return (facts.article.id, VerifiedDate(date: facts.article.publishedAt, precision: facts.article.effectiveDatePrecision))
+        }, uniquingKeysWith: { a, _ in a })
         if !found.isEmpty { await onBatch(found) }
+        if !dates.isEmpty { await onDates(dates) }
     }
 
     /// Reader / extraction write-back: the page was read, so the URL never needs a fetch again.

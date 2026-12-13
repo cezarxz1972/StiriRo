@@ -6,6 +6,8 @@ import SwiftUI
 struct ArticleRow<DateLabel: View>: View {
     let article: Article
     var isNew = false
+    /// false while the publication date is unknown and not being verified (no label at all).
+    var showsDate = true
     @ViewBuilder var dateLabel: () -> DateLabel
 
     @Environment(AppModel.self) private var model
@@ -36,9 +38,9 @@ struct ArticleRow<DateLabel: View>: View {
                         AuthorLink(name: author)
                             .fontWeight(.semibold)
                             .lineLimit(1)
-                        Text("·")
+                        if showsDate { Text("·") }
                     }
-                    dateLabel()
+                    if showsDate { dateLabel() }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
