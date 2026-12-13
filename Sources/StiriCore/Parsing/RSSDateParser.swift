@@ -19,6 +19,11 @@ struct RSSDateParser {
         return try? Date(trimmed, strategy: .iso8601)
     }
 
+    /// True when the feed date carries seconds (`22:59:22`), i.e. is exact to the second.
+    static func hasSeconds(_ string: String) -> Bool {
+        string.contains(/\d{1,2}:\d{2}:\d{2}/)
+    }
+
     private static func makeFormatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

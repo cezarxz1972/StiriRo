@@ -24,7 +24,7 @@ struct StructuredData {
         }
     }
 
-    private static func findArticle(in json: Any) -> [String: Any]? {
+    static func findArticle(in json: Any) -> [String: Any]? {
         if let array = json as? [Any] {
             return array.lazy.compactMap(findArticle).first
         }
@@ -34,7 +34,7 @@ struct StructuredData {
         return type.contains("Article") || type.contains("LiveBlogPosting") ? dict : nil
     }
 
-    private static func name(from value: Any?) -> String? {
+    static func name(from value: Any?) -> String? {
         if let string = value as? String { return string }
         if let dict = value as? [String: Any] { return dict["name"] as? String }
         if let array = value as? [Any] {

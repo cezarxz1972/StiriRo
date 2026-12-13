@@ -14,6 +14,9 @@ struct StiriROApp: App {
         // matching Apple News. An asset-catalog accent would need Xcode's actool, so the
         // per-app AppKit accent preference is registered instead; users can still override it.
         UserDefaults.standard.register(defaults: ["AppleAccentColor": 0])
+        // Memory budget (< 100 MB): every HTTP client in the app uses ephemeral sessions with no
+        // URLCache, so the shared cache (used only by system frameworks) is kept tiny.
+        URLCache.shared = URLCache(memoryCapacity: 1 * 1024 * 1024, diskCapacity: 8 * 1024 * 1024)
     }
 
     var body: some Scene {

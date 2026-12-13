@@ -10,6 +10,8 @@ public struct RSSItem: Hashable, Sendable {
     public var pubDate = ""
     public var category = ""
     public var imageURL: String?
+    /// `<dc:creator>` or `<author>` (RSS 2.0 puts an e-mail there; normalized later).
+    public var author = ""
 
     public init() {}
 }

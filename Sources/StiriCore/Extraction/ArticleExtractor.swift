@@ -19,16 +19,15 @@ public enum ArticleExtractor {
         ]) ?? fallbackTitle
 
         let leadImage = (meta(document, "og:image") ?? structured.image).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL }
-        let author = firstNonEmpty(rules.author.map { try? document.select($0).first()?.text() })
-            ?? structured.author
-            ?? meta(document, "author")
+        // JSON-LD → meta → HTML byline; a named journalist beats a desk byline.
+        let author = AuthorExtractor.author(document: document, url: url, structuredAuthor: structured.author)
         let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap(parseDate)
 
         // Lead paragraph lives outside the body container on some sites.
         let leadText = firstNonEmpty(rules.lead.map { try? document.select($0).first()?.text() })
 
         // Videos first: junk removal below strips iframes and <video> tags.
-        let video = VideoDetector.detect(in: document, baseURL: url)
+        let video = VideoDetector.detect(in: document, baseURL: url).flatMap { VideoURLNormalizer.sanitized($0, base: url) }
 
         // Strip junk once, globally, before walking the body.
         for selector in ExtractionRules.globalRemove + rules.remove {
@@ -79,7 +78,7 @@ public enum ArticleExtractor {
 
         return ExtractedArticle(
             title: title,
-            author: author.map(HTMLText.collapseWhitespace),
+            author: author,
             publishedAt: published,
             leadImageURL: leadImage,
             blocks: blocks,

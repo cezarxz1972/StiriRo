@@ -109,14 +109,8 @@ public enum VideoDetector {
         return ext == "mp4" || ext == "m3u8" || ext == "m4v"
     }
 
+    /// Safe absolute HTTPS URL or nil (see `VideoURLNormalizer`).
     private static func url(_ string: String, _ base: URL) -> URL? {
-        let cleaned = string.replacing("\\/", with: "/").replacing("&amp;", with: "&")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, let url = URL(string: cleaned, relativeTo: base)?.absoluteURL,
-              url.scheme == "https" || url.scheme == "http" else { return nil }
-        // Upgrade to HTTPS so App Transport Security does not block playback.
-        guard url.scheme == "http", var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        components.scheme = "https"
-        return components.url ?? url
+        VideoURLNormalizer.normalize(string, relativeTo: base)
     }
 }

@@ -18,7 +18,7 @@ struct SourceStatusBanner: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Reîncearcă") {
-                    Task { await model.refresh() }
+                    Task { await model.forceRefresh() }
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(Theme.accent)

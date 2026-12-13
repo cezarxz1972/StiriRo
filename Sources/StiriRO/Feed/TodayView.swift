@@ -75,6 +75,6 @@ struct TodayView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
-        .refreshable { await model.refresh() }
+        .refreshable { await model.forceRefresh() }
     }
 }

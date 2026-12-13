@@ -35,6 +35,8 @@ struct ReaderView: View {
         .task(id: article.id) {
             await reader.load(using: model.contentService)
             if reader.content?.video != nil { model.noteVideo(in: article) }
+            // Always refresh and persist the byline when an article is opened.
+            model.noteAuthor(reader.content?.author, for: article)
         }
         .onExitCommand {
             if isWebMode {
@@ -105,6 +107,7 @@ struct ReaderContent: View {
                 if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.
                     ReaderVideoSection(video: video, article: article, posterURL: content?.leadImageURL ?? article.imageURL)
+                        .id(article.id)
                 } else {
                     RemoteImage(url: content?.leadImageURL ?? article.imageURL, source: article.source, articleURL: article.url)
                         .aspectRatio(16 / 10, contentMode: .fit)
@@ -155,11 +158,15 @@ struct ReaderByline: View {
     let article: Article
     let content: ExtractedArticle?
 
+    @Environment(AppModel.self) private var model
+
     var body: some View {
         let date = content?.publishedAt ?? article.publishedAt
+        let author = AuthorNormalizer.best([content?.author, model.author(for: article)])
         HStack(spacing: 6) {
-            if let author = content?.author, !author.isEmpty {
-                Text(author).fontWeight(.semibold)
+            SourceMark(source: article.source, size: 18)
+            if let author {
+                Text(author).fontWeight(.semibold).foregroundStyle(.primary)
                 Text("·")
             }
             Text(RomanianDate.full(date))

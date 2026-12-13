@@ -15,6 +15,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     public let rawCategory: String?
     /// Advertorials, horoscopes and promo pieces.
     public let isNoise: Bool
+    /// Journalist (or desk) byline: RSS `dc:creator`, then JSON-LD / meta / HTML enrichment.
+    /// Optional so articles cached before author support still decode.
+    public var author: String?
 
     public init(
         id: String,
@@ -26,7 +29,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         publishedAt: Date,
         category: NewsCategory,
         rawCategory: String?,
-        isNoise: Bool
+        isNoise: Bool,
+        author: String? = nil
     ) {
         self.id = id
         self.source = source
@@ -38,6 +42,16 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.category = category
         self.rawCategory = rawCategory
         self.isNoise = isNoise
+        self.author = author
+    }
+
+    /// Copy with a byline filled in (enrichment); keeps an existing journalist over a desk name.
+    public func withAuthor(_ name: String?) -> Article {
+        guard let name = AuthorNormalizer.normalize(name) else { return self }
+        if let author, !AuthorNormalizer.isDesk(author), AuthorNormalizer.isDesk(name) { return self }
+        var copy = self
+        copy.author = name
+        return copy
     }
 
     /// The last path component without extension, used to match homepage links to feed items.

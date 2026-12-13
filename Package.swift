@@ -27,7 +27,14 @@ let package = Package(
             name: "StiriRO",
             dependencies: ["StiriCore"],
             resources: [.copy("Resources/Logos")],
-            swiftSettings: strictSettings
+            swiftSettings: strictSettings,
+            // Linked explicitly: SwiftPM builds without Xcode do not auto-link these, which left
+            // AVKit out of the process and crashed SwiftUI's VideoPlayer (`_AVKit_SwiftUI`).
+            linkerSettings: [
+                .linkedFramework("AVKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("WebKit"),
+            ]
         ),
         .testTarget(
             name: "StiriCoreTests",

@@ -16,62 +16,21 @@ from Digi24, Știrile ProTV, Observator, Agerpres, Kanal D and HotNews by editor
 
 Cards only show a "▶ Video" badge (from the headline/URL, or once a page is known to have video); nothing is preloaded. The reader shows a poster until you press play, never autoplays, and stops and releases the player (AVPlayer or WKWebView) when you leave the article.
 
-## Provider logos
+### Video playback safety
 
-`scripts/logo-sources/` holds each outlet's own logo files, downloaded from its site header/favicon (Digi24 CSS, ProTV `header-logo.svg`, Observator `observator-logo.svg` and symbol, Agerpres light/dark PNGs and favicon, Kanal D `logo_kanald.svg`, HotNews inline SVG symbol and favicon). `swift scripts/rasterize-logos.swift scripts/logo-sources Sources/StiriRO/Resources/Logos` renders them as trimmed 160 px PNGs bundled with the app. In Dark Mode, logos with dark artwork sit on a small white plate and Agerpres uses its official dark variant. The logos remain the property of their owners and are used only to identify each article's source.
+- Streams play in an AppKit `AVPlayerView` (`Video/PlayerHostView.swift`, wrapped by `StreamPlayerView`). SwiftUI's `VideoPlayer` is not used anywhere: importing AVKit and SwiftUI in the same file pulls in the `_AVKit_SwiftUI` overlay, which crashed (`SIGABRT` in `__swift_instantiateGenericMetadata`) because SwiftPM builds without Xcode did not load AVKit. `PlayerHostView.swift` therefore imports AVKit without SwiftUI, and `Package.swift` links AVKit, AVFoundation and WebKit explicitly.
+- AVPlayerItem KVO and failure notifications are created in `nonisolated` helpers, so they never run main-actor-isolated closures off the main thread (`dispatch_assert_queue_fail`). A 15 s watchdog turns a stalled stream into a fallback.
+- Every video URL goes through `VideoURLNormalizer` (protocol-relative, relative, `&amp;amp;`, `\/`, spaces, non-web schemes). Malformed URLs give nil, never a trap.
+- Embeds use a main-actor `WKNavigationDelegate`/`WKUIDelegate`: popups and `target="_blank"` open in the browser instead of new windows, JS dialogs never hang, load failures and WebContent crashes show the "Deschide videoclipul în Safari" card, and the page reloads only when its URL changes.
+- Teardown on leaving the article: pause, `replaceCurrentItem(with: nil)`, observers removed, `stopLoading()`, delegates cleared, rule lists removed.
 
-## Build, test, package
+## Search, Latest and authors
 
-```bash
-swift build                 # debug build
-./scripts/test.sh           # swift test, retried up to 3× (see "Known toolchain quirks")
-./scripts/package.sh        # release StiriRO.app in this folder (CONFIG=debug for a debug bundle)
-open StiriRO.app
-```
+- **Search (`Caută`)** looks through every locally stored article first (feed cache, saved, history and earlier archive hits) with no date limit, diacritic- and case-insensitive over title, summary, author and source. After 400 ms it queries all six outlets' archives at once (7 s budget each): Digi24 `/cautare?q=&p=`, HotNews WordPress REST, Observator `/articole-despre/<termeni>/?p=`, ProTV `/cautare/?q=` (topic-page fallback), Agerpres `/search?q=`, Kanal D `/?s=`. The Digi24, HotNews and Observator endpoints were checked in December 2026. The ProTV, Agerpres and Kanal D result pages could not be fetched from the build environment, so the shared listing parser reads them (see `ArchiveSearchProvider`). Results can be filtered by source and match mode, sorted, and paged.
+- **Latest** (pinned at the bottom of the sidebar) fetches each outlet's RSS and its latest listing page at the same time with a true force-refresh (5 s budget each). Items are deduplicated by canonical URL and sorted newest first to the second, with no ranking. Auto-refresh every 60 s is optional and runs only while Latest is visible, the window is focused and Low Power Mode is off.
+- **⌘R / Refresh** bypasses every cache (`reloadIgnoringLocalAndRemoteCacheData`, `Cache-Control: no-cache`, `Pragma: no-cache`, no ETags).
+- **Authors** come from RSS `dc:creator`, then JSON-LD, then meta tags, then byline selectors. A named journalist always beats a desk byline. A background queue (at most 3 requests at once, paused when hidden or in Low Power Mode) fills in missing bylines and stores them permanently.
 
-## Architecture
+## Checking StiriCore on Linux
 
-- `StiriCore` (library, fully unit-tested)
-  - `Parsing/`: RSS 2.0 parser (CDATA, enclosure, media:content), date parsing, category classification, noise filter ((P), P:, advertorials, horoscopes), homepage prominence parsing.
-  - `Ranking/`: diacritic-folded tokens, Romanian stopwords, prefix-6 stems, IDF-weighted similarity, cross-source union-find clustering within 12 h, same-source dedup, and the importance score (convergence + homepage prominence + exponential recency decay − noise penalty).
-  - `Networking/`: ephemeral URLSession, conditional GET (ETag / If-Modified-Since), parallel fetch with per-source fault tolerance.
-  - `Extraction/`: SwiftSoup reader with per-source rules, then a JSON-LD fallback, then the densest-paragraph heuristic, then the RSS summary.
-  - `Persistence/`: SQLite3 (WAL): articles, saved items, history, extracted text and validators. Pruned after 7 days; saved items are kept.
-  - `Images/`: actor pipeline using ImageIO thumbnails, a strict LRU memory cache (20 MB / 40 images) and a 100 MB LRU disk cache.
-- `StiriRO` (app): `@Observable` `AppModel`, NavigationSplitView UI, reader, ad-blocked web mode (WKContentRuleList, torn down on exit), and settings.
-
-Refresh is paused when the window is hidden, minimized or occluded, and in Low Power Mode. Image memory is purged on memory pressure and when the app is hidden.
-
-Note: none of the three outlets currently send `ETag` or `Last-Modified`, so conditional requests mostly fall back to full downloads. The code handles both cases.
-
-## Known toolchain quirks (Command Line Tools only, no Xcode)
-
-- **`@State` macro unavailable.** The CLT toolchain lacks the `SwiftUIMacros` plugin, so view state is declared with the `State<T>` property-wrapper type directly, plus a computed accessor:
-
-  ```swift
-  private let fooState = State<Int>(initialValue: 0)
-  private var foo: Int {
-      get { fooState.wrappedValue }
-      nonmutating set { fooState.wrappedValue = newValue }
-  }
-  // binding: fooState.projectedValue
-  ```
-
-  With Xcode installed you can switch these back to `@State private var foo = 0`.
-- **SwiftData macros are unavailable**, so persistence uses SQLite3 directly.
-- **No `actool`**, so the accent color is registered at launch (`AppleAccentColor`) instead of coming from an asset catalog.
-- **Swift Testing flake**: after source edits, `swift test` sometimes fails with `plugin for module 'TestingMacros' not found`. A second run passes, which is why `scripts/test.sh` retries.
-- Linker warnings about missing `CommandLineTools/Developer/...` search paths come from the toolchain, not from the project.
-
-## Icon
-
-`scripts/make-icon.swift` draws the original app icon (a crimson rounded square with a folded white page) with CoreGraphics. `package.sh` turns it into `AppIcon.icns`.
-
-## Design system (apple-design skill)
-
-`Sources/StiriRO/Design/` holds the motion and type tokens taken from Apple's fluid-interface and UI-typography guidance:
-
-- **Motion.swift**: critically damped springs (damping 1.0, response 0.18–0.4 s) for press, hover and arrival. No bounce, because nothing in the app is thrown. Under Reduce Motion these become 0.2 s cross-fades and scale effects are dropped.
-- **Typography.swift**: size-specific tracking (about −0.022 em at display sizes, 0 at body size) and tight leading on headlines, applied through `displayFont(size:weight:)`.
-- Cards respond on mouse-down (scale 0.98 plus slight dimming), cancel if the pointer drags more than 10 pt, and open on release. Borders strengthen under Increase Contrast.
-- Feeds use a soft scroll-edge effect under the floating glass toolbar instead of a hard divider. The refresh symbol rotates while a refresh runs, as status feedback.
+StiriCore and its tests also build with the Linux Swift 6.4 toolchain (`#if canImport(FoundationNetworking/FoundationXML)`). The image pipeline (ImageIO) and the app target need macOS.

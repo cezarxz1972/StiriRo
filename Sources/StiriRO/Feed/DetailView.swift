@@ -6,17 +6,14 @@ struct DetailView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-            StoryGridView(
-                title: "Rezultate",
-                subtitle: "„\(model.searchText)”",
-                stories: model.searchResults,
-                emptyMessage: "Niciun rezultat"
-            )
+        if model.search.isActive {
+            SearchResultsView()
         } else {
             switch model.selection ?? .today {
             case .today:
                 TodayView()
+            case .latest:
+                LatestView()
             case .top:
                 StoryGridView(
                     title: "Cele mai importante",

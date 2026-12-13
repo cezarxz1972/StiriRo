@@ -1,0 +1,127 @@
+import Foundation
+
+/// What the user typed plus the filter/sort controls above the results.
+public struct SearchQuery: Hashable, Sendable {
+    public enum MatchMode: String, CaseIterable, Sendable, Identifiable {
+        case all, title, author
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .all: "Toate"
+            case .title: "După titlu"
+            case .author: "După autor"
+            }
+        }
+    }
+
+    public enum Sort: String, CaseIterable, Sendable, Identifiable {
+        case relevance, newest, oldest
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .relevance: "Relevanță"
+            case .newest: "Cele mai noi"
+            case .oldest: "Cele mai vechi"
+            }
+        }
+    }
+
+    public var text: String
+    public var mode: MatchMode
+    public var sort: Sort
+    /// Empty means "Toate sursele".
+    public var sources: Set<NewsSource>
+
+    public init(text: String, mode: MatchMode = .all, sort: Sort = .relevance, sources: Set<NewsSource> = []) {
+        self.text = text
+        self.mode = mode
+        self.sort = sort
+        self.sources = sources
+    }
+
+    public var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var isEmpty: Bool { trimmed.isEmpty }
+    public var activeSources: [NewsSource] { sources.isEmpty ? NewsSource.allCases : NewsSource.allCases.filter(sources.contains) }
+}
+
+/// Diacritic- and case-insensitive matching and ranking over title, summary, author and source.
+/// No date cutoff anywhere: a 2019 article matches exactly like one from this morning.
+public enum SearchMatcher {
+    /// Folded query words ("Știri Iași" → ["stiri", "iasi"]).
+    public static func terms(_ text: String) -> [String] {
+        RomanianText.normalize(text).split(separator: " ").map(String.init).filter { !$0.isEmpty }
+    }
+
+    public static func matches(_ article: Article, query: SearchQuery) -> Bool {
+        guard query.sources.isEmpty || query.sources.contains(article.source) else { return false }
+        let terms = terms(query.text)
+        guard !terms.isEmpty else { return false }
+        let words = fields(article, mode: query.mode).split(separator: " ")
+        // Every query word must start some word of the article ("iohan" finds "Iohannis").
+        return terms.allSatisfy { term in words.contains { $0.hasPrefix(term) } }
+    }
+
+    /// Higher is better: whole-phrase title hits, then title words, author, summary.
+    public static func score(_ article: Article, query: SearchQuery) -> Double {
+        let terms = terms(query.text)
+        guard !terms.isEmpty else { return 0 }
+        let title = RomanianText.normalize(article.title)
+        let author = RomanianText.normalize(article.author ?? "")
+        let summary = RomanianText.normalize(article.summary)
+        let phrase = terms.joined(separator: " ")
+        var score = 0.0
+        if title.contains(phrase) { score += 6 }
+        if author.contains(phrase) { score += 5 }
+        for term in terms {
+            if title.contains(term) { score += 2 }
+            if author.contains(term) { score += 1.5 }
+            if summary.contains(term) { score += 0.5 }
+        }
+        return score
+    }
+
+    public static func sorted(_ articles: [Article], query: SearchQuery) -> [Article] {
+        switch query.sort {
+        case .newest:
+            articles.sorted { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
+        case .oldest:
+            articles.sorted { ($0.publishedAt, $0.id) < ($1.publishedAt, $1.id) }
+        case .relevance:
+            articles.map { ($0, score($0, query: query)) }
+                .sorted { a, b in
+                    if a.1 != b.1 { return a.1 > b.1 }
+                    return a.0.publishedAt > b.0.publishedAt
+                }
+                .map(\.0)
+        }
+    }
+
+    /// Local results first (instant), remote merged in, deduplicated by canonical URL.
+    /// A remote copy fills in a missing author/image on the local one.
+    public static func merge(local: [Article], remote: [Article]) -> [Article] {
+        var order: [String] = []
+        var byID: [String: Article] = [:]
+        for article in local + remote {
+            if var existing = byID[article.id] {
+                if existing.author == nil { existing = existing.withAuthor(article.author) }
+                if existing.imageURL == nil { existing.imageURL = article.imageURL }
+                byID[article.id] = existing
+            } else {
+                order.append(article.id)
+                byID[article.id] = article
+            }
+        }
+        return order.compactMap { byID[$0] }
+    }
+
+    private static func fields(_ article: Article, mode: SearchQuery.MatchMode) -> String {
+        switch mode {
+        case .title:
+            RomanianText.normalize(article.title)
+        case .author:
+            RomanianText.normalize(article.author ?? "")
+        case .all:
+            RomanianText.normalize([article.title, article.summary, article.author ?? "", article.source.displayName].joined(separator: " "))
+        }
+    }
+}

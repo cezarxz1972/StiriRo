@@ -21,6 +21,10 @@ public actor ArticleStore {
         try db.execute("CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY, date REAL NOT NULL, json BLOB NOT NULL)")
         try db.execute("CREATE TABLE IF NOT EXISTS extracted (id TEXT PRIMARY KEY, date REAL NOT NULL, json BLOB NOT NULL)")
         try db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value BLOB NOT NULL)")
+        // Bylines found by enrichment; '' marks "looked, none found" so each URL is fetched at most once.
+        try db.execute("CREATE TABLE IF NOT EXISTS authors (id TEXT PRIMARY KEY, author TEXT NOT NULL)")
+        // Remote archive search hits opened or seen by the user: searchable later, never date-pruned.
+        try db.execute("CREATE TABLE IF NOT EXISTS archive (id TEXT PRIMARY KEY, published REAL NOT NULL, seen REAL NOT NULL, json BLOB NOT NULL)")
     }
 
     /// Default location: ~/Library/Application Support/StiriRO/stiri.sqlite
@@ -32,9 +36,75 @@ public actor ArticleStore {
 
     public func cachedArticles() -> [Article] {
         let cutoff = Date.now.addingTimeInterval(-Self.retention).timeIntervalSince1970
-        return (try? db.query("SELECT json FROM articles WHERE published >= ? ORDER BY published DESC", [.double(cutoff)]) { row in
+        let articles = (try? db.query("SELECT json FROM articles WHERE published >= ? ORDER BY published DESC", [.double(cutoff)]) { row in
             row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
         }) ?? []
+        return applyingAuthors(articles)
+    }
+
+    // MARK: Authors
+
+    /// Stored bylines for these ids; a value of nil means "already looked, none found".
+    public func authorLookup(ids: [String]) -> [String: String?] {
+        guard !ids.isEmpty else { return [:] }
+        var result: [String: String?] = [:]
+        for chunk in stride(from: 0, to: ids.count, by: 400).map({ Array(ids[$0..<min($0 + 400, ids.count)]) }) {
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = (try? db.query("SELECT id, author FROM authors WHERE id IN (\(placeholders))", chunk.map(SQLiteDatabase.Value.text)) { row -> (String, String)? in
+                guard let id = row.text(0) else { return nil }
+                return (id, row.text(1) ?? "")
+            }) ?? []
+            for (id, author) in rows { result[id] = author.isEmpty ? String?.none : author }
+        }
+        return result
+    }
+
+    public func storeAuthor(_ author: String?, for id: String) {
+        try? db.execute("INSERT OR REPLACE INTO authors (id, author) VALUES (?, ?)", [.text(id), .text(author ?? "")])
+    }
+
+    /// Fills `author` from enrichment results where the feed had none (or only a desk byline).
+    public func applyingAuthors(_ articles: [Article]) -> [Article] {
+        let lookup = authorLookup(ids: articles.map(\.id))
+        guard !lookup.isEmpty else { return articles }
+        return articles.map { article in
+            guard let found = lookup[article.id], let name = found else { return article }
+            return article.withAuthor(name)
+        }
+    }
+
+    // MARK: Archive search
+
+    /// Keeps remote search results so they are found instantly (and offline) next time.
+    public func storeArchive(_ articles: [Article], limit: Int = 4000) {
+        let now = Date.now.timeIntervalSince1970
+        try? db.transaction {
+            for article in articles {
+                guard let data = try? encoder.encode(article) else { continue }
+                try db.execute(
+                    "INSERT OR REPLACE INTO archive (id, published, seen, json) VALUES (?, ?, ?, ?)",
+                    [.text(article.id), .double(article.publishedAt.timeIntervalSince1970), .double(now), .blob(data)]
+                )
+            }
+        }
+        try? db.execute("DELETE FROM archive WHERE id NOT IN (SELECT id FROM archive ORDER BY seen DESC LIMIT \(limit))")
+    }
+
+    /// Instant local search with no date cutoff: feed cache, saved, history and the archive of
+    /// earlier remote results. Diacritic- and case-insensitive over title, summary, author, source.
+    public func searchLocal(_ query: SearchQuery, limit: Int = 300) -> [Article] {
+        guard !query.isEmpty else { return [] }
+        var seen = Set<String>()
+        var matches: [Article] = []
+        for table in ["articles", "saved", "history", "archive"] {
+            let rows = (try? db.query("SELECT json FROM \(table)") { row in
+                row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+            }) ?? []
+            for article in applyingAuthors(rows) where seen.insert(article.id).inserted {
+                if SearchMatcher.matches(article, query: query) { matches.append(article) }
+            }
+        }
+        return Array(SearchMatcher.sorted(matches, query: query).prefix(limit))
     }
 
     public func upsert(_ articles: [Article]) {

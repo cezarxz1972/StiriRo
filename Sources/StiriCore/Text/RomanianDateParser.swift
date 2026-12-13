@@ -1,0 +1,100 @@
+import Foundation
+
+/// Parses publication dates as Romanian news sites print them, in Europe/Bucharest time:
+///
+/// - ISO 8601 / `<time datetime>`: `2023-05-14T10:22:31+03:00`
+/// - Numeric: `14.05.2023 10:22`, `14-05-2023 10:22`, `pe 23.06.2020 la 23:15`, `14/05/2023`
+/// - Long form: `14 Mai 2023`, `2 noiembrie 2024, 18:05`, `Duminică, 14 mai 2023 ora 10:22`
+///
+/// `precision` says whether the text carried seconds, minutes or only a day, so the Latest wire
+/// can substitute a first-seen time when a listing omits seconds.
+public enum RomanianDateParser {
+    public enum Precision: Int, Sendable, Comparable {
+        case day, minute, second
+        public static func < (a: Precision, b: Precision) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    public struct Result: Sendable, Hashable {
+        public var date: Date
+        public var precision: Precision
+    }
+
+    public static let timeZone = TimeZone(identifier: "Europe/Bucharest") ?? TimeZone(secondsFromGMT: 7200) ?? .gmt
+
+    static let months: [String: Int] = [
+        "ianuarie": 1, "ian": 1, "februarie": 2, "feb": 2, "martie": 3, "mar": 3, "aprilie": 4, "apr": 4,
+        "mai": 5, "iunie": 6, "iun": 6, "iulie": 7, "iul": 7, "august": 8, "aug": 8,
+        "septembrie": 9, "sep": 9, "sept": 9, "octombrie": 10, "oct": 10, "noiembrie": 11, "noi": 11, "nov": 11,
+        "decembrie": 12, "dec": 12,
+    ]
+
+    public static func date(from text: String) -> Date? { parse(text)?.date }
+
+    public static func parse(_ raw: String) -> Result? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count < 300 else { return nil }
+        if let iso = iso8601(text) { return iso }
+        if let numeric = numeric(text) { return numeric }
+        return longForm(text)
+    }
+
+    static func iso8601(_ text: String) -> Result? {
+        guard let match = text.firstMatch(of: /(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?/) else {
+            if let day = text.firstMatch(of: /^(\d{4})-(\d{2})-(\d{2})$/) {
+                return make(year: Int(day.output.1), month: Int(day.output.2), day: Int(day.output.3), precision: .day)
+            }
+            return nil
+        }
+        let (_, y, mo, d, h, mi, s, zone) = match.output
+        var tz = timeZone
+        if let zone {
+            if zone == "Z" {
+                tz = .gmt
+            } else {
+                let digits = zone.dropFirst().replacing(":", with: "")
+                let hours = Int(digits.prefix(2)) ?? 0, minutes = Int(digits.suffix(2)) ?? 0
+                let sign = zone.first == "-" ? -1 : 1
+                tz = TimeZone(secondsFromGMT: sign * (hours * 3600 + minutes * 60)) ?? timeZone
+            }
+        }
+        return make(year: Int(y), month: Int(mo), day: Int(d), hour: Int(h), minute: Int(mi),
+                    second: s.flatMap { Int($0) }, timeZone: tz, precision: s == nil ? .minute : .second)
+    }
+
+    static func numeric(_ text: String) -> Result? {
+        guard let match = text.firstMatch(of: /(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{4})(?:[^\d]{1,12}?(\d{1,2}):(\d{2})(?::(\d{2}))?)?/) else { return nil }
+        let (_, d, mo, y, h, mi, s) = match.output
+        let precision: Precision = s != nil ? .second : (h != nil ? .minute : .day)
+        return make(year: Int(y), month: Int(mo), day: Int(d), hour: h.flatMap { Int($0) }, minute: mi.flatMap { Int($0) },
+                    second: s.flatMap { Int($0) }, precision: precision)
+    }
+
+    static func longForm(_ text: String) -> Result? {
+        let folded = RomanianText.normalize(text) // "14 mai 2023 10 22" (punctuation becomes spaces)
+        let pattern = /(\d{1,2})\s+([a-z]{3,10})\s+(\d{4})(?:\s+(?:ora\s+|la\s+)?(\d{1,2})\s+(\d{2})(?:\s+(\d{2}))?)?/
+        for match in folded.matches(of: pattern) {
+            let (_, d, name, y, h, mi, s) = match.output
+            guard let month = months[String(name)] else { continue }
+            let precision: Precision = s != nil ? .second : (h != nil ? .minute : .day)
+            return make(year: Int(y), month: month, day: Int(d), hour: h.flatMap { Int($0) }, minute: mi.flatMap { Int($0) },
+                        second: s.flatMap { Int($0) }, precision: precision)
+        }
+        return nil
+    }
+
+    private static func make(
+        year: Int?, month: Int?, day: Int?, hour: Int? = nil, minute: Int? = nil, second: Int? = nil,
+        timeZone: TimeZone = timeZone, precision: Precision
+    ) -> Result? {
+        guard let year, let month, let day, (1990...2100).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
+        if let hour, !(0...23).contains(hour) { return nil }
+        if let minute, !(0...59).contains(minute) { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        // A day-only date sits at noon so it never slips to the previous day in another zone.
+        let components = DateComponents(year: year, month: month, day: day,
+                                        hour: hour ?? (precision == .day ? 12 : 0), minute: minute ?? 0, second: second ?? 0)
+        guard let date = calendar.date(from: components) else { return nil }
+        return Result(date: date, precision: precision)
+    }
+}

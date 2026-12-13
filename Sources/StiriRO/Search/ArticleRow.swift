@@ -1,0 +1,55 @@
+import StiriCore
+import SwiftUI
+
+/// Compact list row shared by Search results and the Latest wire: provider logo, headline,
+/// author, exact date, downsampled thumbnail and the "▶ Video" badge.
+struct ArticleRow<DateLabel: View>: View {
+    let article: Article
+    var isNew = false
+    @ViewBuilder var dateLabel: () -> DateLabel
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    SourceWordmark(source: article.source, size: 11)
+                    if isNew {
+                        Text("NOU")
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.accent, in: .capsule)
+                            .accessibilityLabel("Știre nouă")
+                    }
+                }
+                Text(article.title)
+                    .displayFont(size: 16, weight: .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    if let author = model.author(for: article) {
+                        Text(author)
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                        Text("·")
+                    }
+                    dateLabel()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            StoryThumbnail(article: article, badgeSize: .small)
+                .frame(width: 112, height: 74)
+                .clipShape(.rect(cornerRadius: 8))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .storyCard(article)
+    }
+}

@@ -34,7 +34,8 @@ public enum FeedItemMapper {
                 publishedAt: published,
                 category: CategoryClassifier.classify(source: source, rawCategory: raw, url: url),
                 rawCategory: raw,
-                isNoise: NoiseFilter.isNoise(title: title, rawCategory: raw, url: url)
+                isNoise: NoiseFilter.isNoise(title: title, rawCategory: raw, url: url),
+                author: AuthorNormalizer.normalize(item.author)
             ))
         }
         return result

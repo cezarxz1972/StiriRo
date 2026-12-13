@@ -10,9 +10,11 @@ public actor FeedService {
 
     /// - Parameter validators: conditional-request values per source; pass only for sources
     ///   whose articles are cached locally, so a 304 can be served from cache.
-    public func refresh(validators: [NewsSource: HTTPValidators]) async -> FeedSnapshot {
-        async let feeds = fetchFeeds(validators: validators)
-        async let homepages = fetchHomepages()
+    ///   - policy: `.forceRefresh` bypasses all caches and ignores stored validators (⌘R).
+    public func refresh(validators: [NewsSource: HTTPValidators], policy: HTTPClient.FetchPolicy = .standard) async -> FeedSnapshot {
+        let validators = policy == .forceRefresh ? [:] : validators
+        async let feeds = fetchFeeds(validators: validators, policy: policy)
+        async let homepages = fetchHomepages(policy: policy)
         let (feedResults, pages) = await (feeds, homepages)
 
         var snapshot = FeedSnapshot()
@@ -46,7 +48,8 @@ public actor FeedService {
     }
 
     private func fetchFeeds(
-        validators: [NewsSource: HTTPValidators]
+        validators: [NewsSource: HTTPValidators],
+        policy: HTTPClient.FetchPolicy
     ) async -> [(NewsSource, SourceFetchResult, HTTPValidators?)] {
         let client = client
         return await withTaskGroup(of: (NewsSource, SourceFetchResult, HTTPValidators?).self) { group in
@@ -59,7 +62,7 @@ public actor FeedService {
                             // Built from the homepage, which is fetched (once) by fetchHomepages.
                             return (source, .notModified, nil)
                         case .rss(let feedURL):
-                            switch try await client.get(feedURL, validators: sourceValidators) {
+                            switch try await client.get(feedURL, validators: sourceValidators, policy: policy) {
                             case .notModified:
                                 return (source, .notModified, sourceValidators)
                             case .data(let data, let newValidators):
@@ -93,13 +96,13 @@ public actor FeedService {
         var failure: String?
     }
 
-    private func fetchHomepages() async -> [NewsSource: HomepageResult] {
+    private func fetchHomepages(policy: HTTPClient.FetchPolicy) async -> [NewsSource: HomepageResult] {
         let client = client
         return await withTaskGroup(of: (NewsSource, HomepageResult).self) { group in
             for source in NewsSource.allCases {
                 group.addTask {
                     var result = HomepageResult()
-                    guard let data = try? await client.getData(source.homepageURL),
+                    guard let data = try? await client.getData(source.homepageURL, policy: policy),
                           let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
                     else {
                         result.failure = "Pagina principală nu a putut fi încărcată."
