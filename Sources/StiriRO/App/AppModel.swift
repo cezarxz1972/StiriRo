@@ -30,6 +30,9 @@ final class AppModel {
     }
     /// All-time archive search (local instantly, then all six outlets' archives).
     let search: SearchModel
+    /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
+    private(set) var findRequest = 0
+    func requestFind() { findRequest += 1 }
 
     // MARK: Feed state
 
@@ -146,6 +149,8 @@ final class AppModel {
 
     let store: ArticleStore?
     let contentService: ArticleContentService
+    /// Disk usage, storage cap and automatic cache cleanup (Settings › Stocare).
+    let storage: StorageModel
     private let feedService = FeedService()
     private let rankingService = RankingService()
     private let defaults = UserDefaults.standard
@@ -170,6 +175,7 @@ final class AppModel {
         contentService = ArticleContentService(store: store)
         enrichment = AuthorEnrichmentService(store: store)
         search = SearchModel(store: store)
+        storage = StorageModel(store: store)
 
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
@@ -185,6 +191,8 @@ final class AppModel {
         notifications.installDelegate()
         notifications.onOpenArticle = { [weak self] article in self?.openFromNotification(article) }
         notifications.onOpenSummary = { [weak self] in self?.openAlertSummary() }
+        // A due cleanup runs (at most 3 s) before NewsRo quits.
+        AppDelegate.beforeTerminate = { [weak self] in await self?.storage.runBeforeTermination() }
     }
 
     // MARK: Lifecycle
@@ -200,6 +208,8 @@ final class AppModel {
             alertSettings = await store.alertSettings()
             await reloadLibrary()
         }
+        // Periodic cache cleanup is checked 5 s after launch on a low-priority task.
+        storage.scheduleLaunchCheck()
         await notifications.activate()
         alertSettingsChanged()
         if !cachedArticles.isEmpty {
@@ -803,7 +813,7 @@ final class AppModel {
     // MARK: Cache
 
     func clearCaches() async {
-        await ImagePipeline.shared.clearAll()
+        await storage.cleanNow()
     }
 }
 

@@ -49,8 +49,11 @@ final class SQLiteDatabase {
     func execute(_ sql: String, _ values: [Value] = []) throws {
         let statement = try prepare(sql, values)
         defer { sqlite3_finalize(statement) }
-        let result = sqlite3_step(statement)
-        guard result == SQLITE_DONE || result == SQLITE_ROW else {
+        // Step to completion: some PRAGMAs (incremental_vacuum, wal_checkpoint) do their work
+        // across several steps or return a row first.
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW { result = sqlite3_step(statement) }
+        guard result == SQLITE_DONE else {
             throw DatabaseError.statement(String(cString: sqlite3_errmsg(handle)))
         }
     }
@@ -64,6 +67,16 @@ final class SQLiteDatabase {
             if let item = transform(Row(statement: statement)) { output.append(item) }
         }
         return output
+    }
+
+    /// Rows changed by the last INSERT / UPDATE / DELETE.
+    func changes() -> Int {
+        Int(sqlite3_changes(handle))
+    }
+
+    /// First column of the first row as an integer (PRAGMA values, counts).
+    func integer(_ sql: String, _ values: [Value] = []) -> Int {
+        ((try? query(sql, values) { Int($0.double(0)) })?.first) ?? 0
     }
 
     func transaction(_ body: () throws -> Void) throws {

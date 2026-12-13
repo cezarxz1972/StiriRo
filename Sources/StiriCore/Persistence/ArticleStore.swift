@@ -1,8 +1,12 @@
 import Foundation
 
 /// Local persistence: offline feed cache, saved stories, reading history, read/unread state,
-/// alert rules and sent-alert log, headline revisions, extracted article cache and HTTP validators. Everything
-/// older than `retention` is pruned.
+/// alert rules and sent-alert log, headline revisions, extracted article cache and HTTP validators,
+/// plus the compact full-text search index (`catalog` + FTS5 `articles_fts`, see ArticleStore+Index).
+///
+/// The feed cache, history and rich extracted bodies follow the 7-day `retention` window. The
+/// search index keeps lightweight metadata long-term, bounded by a storage cap instead of a date;
+/// saved stories, alert rules and settings are never removed by automatic cleaning.
 public actor ArticleStore {
     public static let retention: TimeInterval = 7 * 24 * 3600
     /// Read markers kept (most recent first); keeps the database tiny.
@@ -10,23 +14,32 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 2
+    static let schemaVersion = 3
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
     /// between two versions (RSS vs listing page) never flag an update twice.
     static let variantLimit = 6
 
-    private let db: SQLiteDatabase
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
+    let db: SQLiteDatabase
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    let fileURL: URL
 
     public init(fileURL: URL) throws {
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
+        self.fileURL = fileURL
         db = try SQLiteDatabase(path: fileURL.path(percentEncoded: false))
+        // Pruned pages must actually leave the disk: incremental auto-vacuum lets maintenance
+        // hand free pages back with `PRAGMA incremental_vacuum`. Switching an existing database
+        // needs one VACUUM (fast: the file was small under the old 7-day cutoff).
+        if db.integer("PRAGMA auto_vacuum") != 2 {
+            try db.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            try db.execute("VACUUM")
+        }
         try db.execute("CREATE TABLE IF NOT EXISTS articles (id TEXT PRIMARY KEY, source TEXT NOT NULL, published REAL NOT NULL, json BLOB NOT NULL)")
         try db.execute("CREATE INDEX IF NOT EXISTS articles_published ON articles(published)")
         try db.execute("CREATE TABLE IF NOT EXISTS saved (id TEXT PRIMARY KEY, date REAL NOT NULL, json BLOB NOT NULL)")
@@ -35,8 +48,6 @@ public actor ArticleStore {
         try db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value BLOB NOT NULL)")
         // Bylines found by enrichment; '' marks "looked, none found" so each URL is fetched at most once.
         try db.execute("CREATE TABLE IF NOT EXISTS authors (id TEXT PRIMARY KEY, author TEXT NOT NULL)")
-        // Remote archive search hits opened or seen by the user: searchable later, never date-pruned.
-        try db.execute("CREATE TABLE IF NOT EXISTS archive (id TEXT PRIMARY KEY, published REAL NOT NULL, seen REAL NOT NULL, json BLOB NOT NULL)")
         try Self.migrate(db)
     }
 
@@ -66,6 +77,11 @@ public actor ArticleStore {
                     """)
                 try db.execute("CREATE INDEX IF NOT EXISTS revisions_published ON revisions(published)")
             }
+        }
+        if version < 3 {
+            // v3: compact full-text index. Additive: feeds, saved items, read history, revisions
+            // and alert rules are untouched; the old `archive` table is folded into the index.
+            try migrateToSearchIndex(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -226,6 +242,10 @@ public actor ArticleStore {
 
     public func storeAuthor(_ author: String?, for id: String) {
         try? db.execute("INSERT OR REPLACE INTO authors (id, author) VALUES (?, ?)", [.text(id), .text(author ?? "")])
+        // Enriched bylines are searchable too ("După autor").
+        if let author, !author.isEmpty {
+            try? db.execute("UPDATE catalog SET author_norm = ? WHERE id = ?", [.text(Self.norm(author)), .text(id)])
+        }
     }
 
     /// Fills `author` from enrichment results where the feed had none (or only a desk byline).
@@ -240,36 +260,16 @@ public actor ArticleStore {
 
     // MARK: Archive search
 
-    /// Keeps remote search results so they are found instantly (and offline) next time.
-    public func storeArchive(_ articles: [Article], limit: Int = 4000) {
-        let now = Date.now.timeIntervalSince1970
-        try? db.transaction {
-            for article in articles {
-                guard let data = try? encoder.encode(article) else { continue }
-                try db.execute(
-                    "INSERT OR REPLACE INTO archive (id, published, seen, json) VALUES (?, ?, ?, ?)",
-                    [.text(article.id), .double(article.publishedAt.timeIntervalSince1970), .double(now), .blob(data)]
-                )
-            }
-        }
-        try? db.execute("DELETE FROM archive WHERE id NOT IN (SELECT id FROM archive ORDER BY seen DESC LIMIT \(limit))")
+    /// Keeps remote search results (lightweight metadata only) in the search index so they are
+    /// found instantly, and offline, next time.
+    public func storeArchive(_ articles: [Article]) {
+        indexMetadata(articles)
     }
 
-    /// Instant local search with no date cutoff: feed cache, saved, history and the archive of
-    /// earlier remote results. Diacritic- and case-insensitive over title, summary, author, source.
-    public func searchLocal(_ query: SearchQuery, limit: Int = 300) -> [Article] {
-        guard !query.isEmpty else { return [] }
-        var seen = Set<String>()
-        var matches: [Article] = []
-        for table in ["articles", "saved", "history", "archive"] {
-            let rows = (try? db.query("SELECT json FROM \(table)") { row in
-                row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
-            }) ?? []
-            for article in applyingAuthors(rows) where seen.insert(article.id).inserted {
-                if SearchMatcher.matches(article, query: query) { matches.append(article) }
-            }
-        }
-        return Array(SearchMatcher.sorted(matches, query: query).prefix(limit))
+    /// Instant local search with no date cutoff over the whole index (feed cache, saved,
+    /// history, earlier remote hits, cached bodies). See `searchIndex` for paging and snippets.
+    public func searchLocal(_ query: SearchQuery, limit: Int = 300, offset: Int = 0) -> [Article] {
+        searchIndex(query, limit: limit, offset: offset).map(\.article)
     }
 
     /// Cached articles published on one Bucharest calendar day (feed cache, archive hits, saved,
@@ -279,8 +279,8 @@ public actor ArticleStore {
         var seen = Set<String>()
         var found: [Article] = []
         let decode: (SQLiteDatabase.Row) -> Article? = { row in row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) } }
-        for table in ["articles", "archive"] {
-            let rows = (try? db.query("SELECT json FROM \(table) WHERE published >= ? AND published < ?", [.double(start), .double(end)], decode)) ?? []
+        for table in ["articles", "catalog"] {
+            let rows = (try? db.query("SELECT json FROM \(table) WHERE published >= ? AND published < ? LIMIT 5000", [.double(start), .double(end)], decode)) ?? []
             for article in rows where seen.insert(article.id).inserted { found.append(article) }
         }
         for table in ["saved", "history"] {
@@ -292,6 +292,7 @@ public actor ArticleStore {
     }
 
     public func upsert(_ articles: [Article]) {
+        indexMetadata(articles)
         try? db.transaction {
             for article in articles {
                 guard let data = try? encoder.encode(article) else { continue }
@@ -308,7 +309,8 @@ public actor ArticleStore {
     public func prune(now: Date = .now) {
         let cutoff = now.addingTimeInterval(-Self.retention).timeIntervalSince1970
         try? db.execute("DELETE FROM articles WHERE published < ?", [.double(cutoff)])
-        try? db.execute("DELETE FROM extracted WHERE date < ?", [.double(cutoff)])
+        // Rich bodies of saved stories stay for offline reading.
+        try? db.execute("DELETE FROM extracted WHERE date < ? AND id NOT IN (SELECT id FROM saved)", [.double(cutoff)])
         try? db.execute("DELETE FROM history WHERE date < ?", [.double(cutoff)])
         // Revision metadata follows the feed cache, except for saved stories.
         try? db.execute("DELETE FROM revisions WHERE published < ? AND id NOT IN (SELECT id FROM saved)", [.double(cutoff)])
@@ -318,6 +320,8 @@ public actor ArticleStore {
             """)
         try? db.execute("DELETE FROM sent_alerts WHERE sent < ?", [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         trimReads()
+        // Plain-text bodies of unsaved articles: rolling 7 days / 150 articles.
+        pruneBodies(now: now)
         // Fold the WAL back into the database and shrink it after the bulk deletes.
         try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }
@@ -327,11 +331,17 @@ public actor ArticleStore {
     public func savedEntries() -> [LibraryEntry] { entries(table: "saved") }
     public func historyEntries() -> [LibraryEntry] { entries(table: "history") }
 
-    public func save(_ article: Article, at date: Date = .now) { put(article, table: "saved", date: date) }
+    public func save(_ article: Article, at date: Date = .now) {
+        put(article, table: "saved", date: date)
+        indexMetadata([article])
+        // Saved stories keep their full text searchable permanently.
+        if let extracted = extracted(id: article.id) { indexBody(extracted, for: article) }
+    }
     public func unsave(id: String) { try? db.execute("DELETE FROM saved WHERE id = ?", [.text(id)]) }
     /// Opening an article: adds it to the history and marks it read.
     public func recordRead(_ article: Article, at date: Date = .now) {
         put(article, table: "history", date: date)
+        indexMetadata([article])
         markRead(id: article.id, at: date)
     }
     public func removeFromHistory(id: String) { try? db.execute("DELETE FROM history WHERE id = ?", [.text(id)]) }
@@ -401,7 +411,7 @@ public actor ArticleStore {
     /// Any stored copy of an article (feed cache, archive, saved, history), e.g. to open a
     /// notification's story after a relaunch.
     public func article(id: String) -> Article? {
-        for table in ["articles", "saved", "history", "archive"] {
+        for table in ["articles", "saved", "history", "catalog"] {
             if let article = (try? db.query("SELECT json FROM \(table) WHERE id = ?", [.text(id)]) { row in
                 row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
             })?.first {
@@ -434,6 +444,12 @@ public actor ArticleStore {
         (try? db.query("SELECT json FROM extracted WHERE id = ?", [.text(id)]) { row in
             row.blob(0).flatMap { try? self.decoder.decode(ExtractedArticle.self, from: $0) }
         })?.first
+    }
+
+    /// Caches the extracted article and indexes its plain text for full-text search.
+    public func storeExtracted(_ extracted: ExtractedArticle, for article: Article) {
+        storeExtracted(extracted, id: article.id)
+        indexBody(extracted, for: article)
     }
 
     public func storeExtracted(_ article: ExtractedArticle, id: String) {

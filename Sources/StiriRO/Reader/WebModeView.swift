@@ -48,6 +48,8 @@ struct WebModeView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> WKWebView {
+        // Counted so periodic cache clearing never wipes WebKit data under a live page/video.
+        WebActivity.begin()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.mediaTypesRequiringUserActionForPlayback = .all
@@ -69,6 +71,7 @@ struct WebModeView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
+        WebActivity.end()
         coordinator.detach()
         webView.pauseAllMediaPlayback()
         webView.closeAllMediaPresentations {}

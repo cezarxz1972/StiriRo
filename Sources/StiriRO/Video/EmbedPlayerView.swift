@@ -64,6 +64,8 @@ private struct EmbedWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> WKWebView {
+        // Counted so periodic cache clearing never wipes WebKit data under a live page/video.
+        WebActivity.begin()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         // Generic embeds never autoplay: media waits for a click inside the player. The Observator
@@ -99,6 +101,7 @@ private struct EmbedWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
+        WebActivity.end()
         coordinator.detach()
         // Pause any media first so audio stops immediately, then unload everything.
         webView.pauseAllMediaPlayback()

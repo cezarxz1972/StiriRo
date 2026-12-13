@@ -12,14 +12,15 @@ public struct ArchiveSearchPage: Sendable {
 }
 
 /// Runs all outlets' archive searches concurrently off the main actor. Each outlet gets a
-/// strict time budget (7 s by default) and one failing never delays or breaks the others.
+/// strict time budget (10 s per request) and one failing never delays or breaks the others.
 /// Cancelling the calling task (new keystroke, Esc, clear) cancels every request in flight.
 public actor ArchiveSearchService {
-    private let client: any HTTPFetching
-    private let perSourceTimeout: Duration
-    private let health: SourceHealthTracker
+    let client: any HTTPFetching
+    let perSourceTimeout: Duration
+    let health: SourceHealthTracker
 
-    public init(client: any HTTPFetching = HTTPClient(timeout: 7), perSourceTimeout: Duration = .seconds(7),
+    /// 10 s per request; a page may try a secondary route, so it gets a little more in all.
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(14),
                 health: SourceHealthTracker = .shared) {
         self.client = client
         self.health = health
@@ -54,7 +55,7 @@ public actor ArchiveSearchService {
                 page.failedSources.insert(source)
                 continue
             }
-            if articles.count >= 8 { page.sourcesWithMore.insert(source) }
+            if articles.count >= ArchiveSearchProvider.fullPageThreshold(for: source) { page.sourcesWithMore.insert(source) }
             page.articles += articles
         }
         page.articles = SearchMatcher.merge(local: [], remote: page.articles)
