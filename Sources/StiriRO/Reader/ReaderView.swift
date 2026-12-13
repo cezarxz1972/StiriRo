@@ -144,6 +144,7 @@ struct ReaderContent: View {
                     .accessibilityAddTraits(.isHeader)
 
                 ReaderByline(article: article, content: content)
+                ReaderRevisionNote(article: article)
 
                 if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.

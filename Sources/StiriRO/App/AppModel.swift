@@ -251,8 +251,12 @@ final class AppModel {
         for (source, slugs) in snapshot.homepageSlugs {
             homepageSlugs[source] = slugs
         }
-        // Keep bylines found earlier by enrichment (fresh feed items do not carry them).
-        if let store { merged = await store.applyingAuthors(merged) }
+        if let store {
+            // Record headline / summary edits on the same URL ("ACTUALIZAT"), then keep bylines
+            // found earlier by enrichment (fresh feed items do not carry them).
+            await store.trackRevisions(fresh)
+            merged = await store.applyingRevisions(store.applyingAuthors(merged))
+        }
         cachedArticles = merged
         lastRefresh = .now
 
@@ -321,7 +325,10 @@ final class AppModel {
             wireFailed = snapshot.failedSources
             return
         }
-        let enriched = (await store?.applyingAuthors(snapshot.items.map(\.article))) ?? snapshot.items.map(\.article)
+        var enriched = snapshot.items.map(\.article)
+        if let store {
+            enriched = await store.trackRevisions(store.applyingAuthors(enriched))
+        }
         let byID = Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         wire = snapshot.items.map { item in
             var copy = item
@@ -346,7 +353,7 @@ final class AppModel {
             enabledSources.contains(item.article.source)
                 && (latestSourceFilter == nil || item.article.source == latestSourceFilter)
                 && (!hideNoise || !item.article.isNoise)
-                && (!filters.isActive || filters.allows(item.article, hasVideo: hasVideo(item.article), isRead: readIDs.contains(item.article.id)))
+                && (!filters.isActive || filters.allows(item.article, isRead: readIDs.contains(item.article.id)))
         }
     }
 
@@ -436,7 +443,7 @@ final class AppModel {
         // The quick filter bar lives on Astăzi and Latest only; other pages stay unfiltered.
         let filters = quickFilters
         today = TodayLayout(stories: filters.isActive ? visibleStories.filter { story in
-            filters.allows(story.lead, hasVideo: hasVideo(story.lead), isRead: readIDs.contains(story.lead.id))
+            filters.allows(story.lead, isRead: readIDs.contains(story.lead.id))
         } : visibleStories)
     }
 

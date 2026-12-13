@@ -2,7 +2,7 @@ import StiriCore
 import SwiftUI
 
 /// Compact list row shared by Search results and the Latest wire: provider logo, headline,
-/// author, exact date, downsampled thumbnail and the "▶ Video" badge.
+/// author, exact date, downsampled thumbnail, the "▶ Video" and "ACTUALIZAT" badges.
 struct ArticleRow<DateLabel: View>: View {
     let article: Article
     var isNew = false
@@ -24,6 +24,7 @@ struct ArticleRow<DateLabel: View>: View {
                             .background(Theme.accent, in: .capsule)
                             .accessibilityLabel("Știre nouă")
                     }
+                    UpdatedBadge(article: article)
                 }
                 Text(article.title)
                     .displayFont(size: 16, weight: .semibold)

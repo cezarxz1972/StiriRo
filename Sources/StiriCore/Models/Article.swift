@@ -18,6 +18,13 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// Journalist (or desk) byline: RSS `dc:creator`, then JSON-LD / meta / HTML enrichment.
     /// Optional so articles cached before author support still decode.
     public var author: String?
+    /// Headline shown before the outlet edited it on the same URL (most recent prior version).
+    /// Revision fields are optional so articles cached before revision tracking still decode.
+    public var previousTitle: String?
+    /// Summary before a substantial rewrite, when the summary itself changed.
+    public var previousSummary: String?
+    /// When a meaningful edit of the headline or summary was detected locally.
+    public var contentUpdatedAt: Date?
 
     public init(
         id: String,
@@ -30,7 +37,10 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         category: NewsCategory,
         rawCategory: String?,
         isNoise: Bool,
-        author: String? = nil
+        author: String? = nil,
+        previousTitle: String? = nil,
+        previousSummary: String? = nil,
+        contentUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.source = source
@@ -43,7 +53,13 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.rawCategory = rawCategory
         self.isNoise = isNoise
         self.author = author
+        self.previousTitle = previousTitle
+        self.previousSummary = previousSummary
+        self.contentUpdatedAt = contentUpdatedAt
     }
+
+    /// The outlet edited the headline or summary after we first saw it ("ACTUALIZAT").
+    public var isUpdated: Bool { contentUpdatedAt != nil }
 
     /// Copy with a byline filled in (enrichment); keeps an existing journalist over a desk name.
     public func withAuthor(_ name: String?) -> Article {

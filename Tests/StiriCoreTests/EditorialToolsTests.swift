@@ -266,13 +266,11 @@ struct QuickFilterTests {
     func quickFilters() {
         let article = make("Guvernul a aprobat bugetul", at: bucharest(10))
         let ad = make("(P) Oferta zilei", at: bucharest(10), noise: true)
-        #expect(QuickFilters().allows(ad, hasVideo: false, isRead: true))
+        #expect(QuickFilters().allows(ad, isRead: true))
         #expect(!QuickFilters().isActive)
-        #expect(!QuickFilters(videoOnly: true).allows(article, hasVideo: false, isRead: false))
-        #expect(QuickFilters(videoOnly: true).allows(article, hasVideo: true, isRead: false))
-        #expect(!QuickFilters(hideRead: true).allows(article, hasVideo: false, isRead: true))
-        #expect(!QuickFilters(hardNewsOnly: true).allows(ad, hasVideo: true, isRead: false))
-        #expect(QuickFilters(videoOnly: true, hardNewsOnly: true, hideRead: true).allows(article, hasVideo: true, isRead: false))
+        #expect(!QuickFilters(hideRead: true).allows(article, isRead: true))
+        #expect(!QuickFilters(hardNewsOnly: true).allows(ad, isRead: false))
+        #expect(QuickFilters(hardNewsOnly: true, hideRead: true).allows(article, isRead: false))
     }
 
     @Test("Author filter ignores case, diacritics and spacing")
@@ -341,7 +339,7 @@ struct ReadStateAndCitationTests {
             try legacy.execute("INSERT INTO saved (id, date, json) VALUES (?, ?, ?)", [.text(article.id), .double(bucharest(9).timeIntervalSince1970), .blob(data)])
         }
         let store = try ArticleStore(fileURL: url)
-        #expect(await store.userVersion() == 1)
+        #expect(await store.userVersion() == ArticleStore.schemaVersion)
         #expect(await store.readIDs() == [article.id])
         #expect(await store.savedEntries().map(\.id) == [article.id])
         #expect(await store.historyEntries().map(\.id) == [article.id])

@@ -63,6 +63,13 @@ enum RomanianDate {
     }
 
     /// "01:44:42"
+    /// "14:05" today, "12 dec. 14:05" on an earlier day (revision times).
+    static func hourMinute(_ date: Date, now: Date = .now) -> String {
+        let time = date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale))
+        guard !Calendar.current.isDate(date, inSameDayAs: now) else { return time }
+        return "\(date.formatted(.dateTime.day().month(.abbreviated).locale(locale))) \(time)"
+    }
+
     static func clock(_ date: Date) -> String {
         date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale))
     }

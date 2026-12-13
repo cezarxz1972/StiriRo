@@ -59,24 +59,20 @@ public enum SoftNewsClassifier {
 
 /// The quick filters above Latest and Astăzi.
 public struct QuickFilters: Hashable, Sendable {
-    /// "▶ Doar video".
-    public var videoOnly: Bool
     /// "Fără advertoriale / monden".
     public var hardNewsOnly: Bool
     /// "Ascunde citite".
     public var hideRead: Bool
 
-    public init(videoOnly: Bool = false, hardNewsOnly: Bool = false, hideRead: Bool = false) {
-        self.videoOnly = videoOnly
+    public init(hardNewsOnly: Bool = false, hideRead: Bool = false) {
         self.hardNewsOnly = hardNewsOnly
         self.hideRead = hideRead
     }
 
-    public var isActive: Bool { videoOnly || hardNewsOnly || hideRead }
+    public var isActive: Bool { hardNewsOnly || hideRead }
 
-    /// Whether `article` passes the filters; `hasVideo` and `isRead` come from the app's state.
-    public func allows(_ article: Article, hasVideo: Bool, isRead: Bool) -> Bool {
-        if videoOnly && !hasVideo { return false }
+    /// Whether `article` passes the filters; `isRead` comes from the app's state.
+    public func allows(_ article: Article, isRead: Bool) -> Bool {
         if hideRead && isRead { return false }
         if hardNewsOnly && SoftNewsClassifier.isSoft(article) { return false }
         return true

@@ -1,15 +1,13 @@
 import StiriCore
 import SwiftUI
 
-/// Compact triage toggles shared by Latest and Astăzi: video only, hard news only, hide read.
+/// Compact triage toggles shared by Latest and Astăzi: hard news only, hide read.
 struct QuickFilterBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
         HStack(spacing: 6) {
-            QuickToggleChip(title: "Doar video", symbol: "play.fill", isOn: $model.quickFilters.videoOnly,
-                            help: "Doar articolele cu video")
             QuickToggleChip(title: "Fără advertoriale / monden", symbol: "newspaper", isOn: $model.quickFilters.hardNewsOnly,
                             help: "Doar hard news: fără (P), horoscop, monden, lifestyle sau clickbait")
             QuickToggleChip(title: "Ascunde citite", symbol: "eye.slash", isOn: $model.quickFilters.hideRead,
