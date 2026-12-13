@@ -28,7 +28,9 @@ final class StreamPlayerController {
     /// Bumped on every play/tearDown so late callbacks from an old item are ignored.
     @ObservationIgnored private var generation = 0
 
-    func play(_ url: URL, referer: URL) {
+    /// `headers` adds to (and overrides) the default Referer / User-Agent, e.g. the Observator
+    /// CDN's `Origin`.
+    func play(_ url: URL, referer: URL, headers extra: [String: String] = [:]) {
         tearDown()
         guard let safeURL = VideoURLNormalizer.normalize(url.absoluteString, relativeTo: referer) else {
             state = .failed
@@ -38,6 +40,7 @@ final class StreamPlayerController {
         let current = generation
         // Some CDNs check the referring page; send it like a browser would.
         let headers = ["Referer": referer.absoluteString, "User-Agent": HTTPClient.userAgent]
+            .merging(extra) { _, new in new }
         let asset = AVURLAsset(url: safeURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         // Keep the decode buffer small: this is a reader, not a TV app.

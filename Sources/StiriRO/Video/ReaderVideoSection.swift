@@ -26,12 +26,26 @@ struct ReaderVideoSection: View {
     }
     private let controllerState = State<StreamPlayerController>(initialValue: StreamPlayerController())
     private var controller: StreamPlayerController { controllerState.wrappedValue }
+    private let resolveTaskState = State<Task<Void, Never>?>(initialValue: nil)
+    private var resolveTask: Task<Void, Never>? {
+        get { resolveTaskState.wrappedValue }
+        nonmutating set { resolveTaskState.wrappedValue = newValue }
+    }
 
     private enum Mode: Equatable {
         case poster
+        /// Fetching Observator's signed stream URL after the user pressed play.
+        case resolving
         case stream
         case embed(URL)
+        /// Observator's ad-free player script hosted locally (stream resolution failed).
+        case observatorEmbed(String)
         case unavailable
+    }
+
+    /// Observator (Antena) video id, when this is an Observator player.
+    private var observatorGUID: String? {
+        ObservatorVideo.guid(from: video.url) ?? video.embedURL.flatMap(ObservatorVideo.guid(from:))
     }
 
     /// Normalized URLs (protocol-relative, entity-escaped and relative inputs fixed), or nil.
@@ -43,6 +57,9 @@ struct ReaderVideoSection: View {
                 switch mode {
                 case .poster:
                     poster
+                case .resolving:
+                    Color.black
+                    loadingOverlay
                 case .stream:
                     if let player = controller.player {
                         StreamPlayerView(player: player)
@@ -52,6 +69,13 @@ struct ReaderVideoSection: View {
                     }
                 case .embed(let url):
                     EmbedPlayerView(url: url) { state in embedLoad = state }
+                    if embedLoad == .loading {
+                        loadingOverlay
+                    }
+                case .observatorEmbed(let guid):
+                    if let page = ObservatorVideo.embedPageURL(guid: guid) {
+                        EmbedPlayerView(url: page, observatorGUID: guid) { state in embedLoad = state }
+                    }
                     if embedLoad == .loading {
                         loadingOverlay
                     }
@@ -87,7 +111,10 @@ struct ReaderVideoSection: View {
             // A stream that refuses to play falls back to the outlet's embed player, then to the card.
             guard state == .failed, mode == .stream else { return }
             controller.reset()
-            if let embed = safeVideo?.embedURL {
+            if let guid = observatorGUID {
+                embedLoad = .loading
+                mode = .observatorEmbed(guid)
+            } else if let embed = safeVideo?.embedURL {
                 embedLoad = .loading
                 mode = .embed(embed)
             } else {
@@ -95,14 +122,22 @@ struct ReaderVideoSection: View {
             }
         }
         .onChange(of: embedLoad) { _, state in
-            if state == .failed, case .embed = mode { mode = .unavailable }
+            guard state == .failed else { return }
+            switch mode {
+            case .embed, .observatorEmbed: mode = .unavailable
+            default: break
+            }
         }
         .onChange(of: video) { _, _ in
             // Switching article in place: drop the old player before showing the new poster.
+            resolveTask?.cancel()
+            resolveTask = nil
             controller.reset()
             mode = .poster
         }
         .onDisappear {
+            resolveTask?.cancel()
+            resolveTask = nil
             controller.reset()
             mode = .poster
         }
@@ -143,6 +178,13 @@ struct ReaderVideoSection: View {
                 .font(.title)
             Text("Videoclipul nu poate fi redat în aplicație.")
                 .font(.callout)
+            if observatorGUID != nil {
+                Text("Dacă playerul Observator rămâne blocat, un blocant de reclame din sistem sau din rețea (de exemplu un filtru DNS) îi poate opri redarea. Îl poți deschide în Safari.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
             Button("Deschide videoclipul în Safari", systemImage: "safari") { model.openInSafari(article) }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
@@ -157,9 +199,15 @@ struct ReaderVideoSection: View {
     /// Runs on the main actor (SwiftUI button action). Never force-unwraps: a video whose URLs
     /// cannot be made safe goes straight to the fallback card.
     private func start() {
+        resolveTask?.cancel()
+        resolveTask = nil
         controller.reset()
         guard let video = safeVideo else {
             mode = .unavailable
+            return
+        }
+        if let guid = observatorGUID {
+            startObservator(guid: guid)
             return
         }
         switch video.kind {
@@ -169,6 +217,27 @@ struct ReaderVideoSection: View {
         case .embed:
             embedLoad = .loading
             mode = .embed(video.url)
+        }
+    }
+
+    /// Observator: resolve the signed HLS stream now (it expires) and play it natively, with the
+    /// Referer/Origin the Antena CDN expects. No ads, no IMA, no web view. If that fails, host
+    /// the ad-free player script with the player-safe rules; if that fails too, the fallback card.
+    private func startObservator(guid: String) {
+        mode = .resolving
+        resolveTask = Task {
+            let stream = await ObservatorStreamResolver().resolve(guid: guid)
+            guard !Task.isCancelled, mode == .resolving else { return }
+            if let stream {
+                controller.play(stream, referer: ObservatorVideo.referer, headers: ObservatorVideo.requestHeaders)
+                if controller.state != .failed {
+                    mode = .stream
+                    return
+                }
+                controller.reset()
+            }
+            embedLoad = .loading
+            mode = .observatorEmbed(guid)
         }
     }
 }

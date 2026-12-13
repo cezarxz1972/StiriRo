@@ -89,4 +89,15 @@ public struct HTTPClient: Sendable {
         case .notModified: Data()
         }
     }
+
+    /// GET with extra request headers (e.g. `Range` probes, `Referer` for video players).
+    /// Accepts any 2xx, including 206 Partial Content.
+    public func getData(_ url: URL, headers: [String: String]) async throws -> Data {
+        var request = Self.request(for: url)
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
+        return data
+    }
 }

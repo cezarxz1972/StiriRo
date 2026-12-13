@@ -34,7 +34,7 @@ struct SystemEventsObserver: View {
             for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
                          NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                          NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-                         ProcessInfo.powerStateDidChangeNotification] {
+                         Notification.Name.NSProcessInfoPowerStateDidChange] {
                 group.addTask {
                     for await _ in center.notifications(named: name) {
                         await model.appActivityChanged()

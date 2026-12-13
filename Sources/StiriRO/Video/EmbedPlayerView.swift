@@ -14,8 +14,15 @@ enum EmbedLoadState: Equatable {
 /// ad blocker applied. Nothing plays until the user presses play inside it, and the web view
 /// is torn down (playback stopped, delegates removed, page unloaded) as soon as it leaves the
 /// hierarchy. Load failures surface through `onStateChange` so the caller can show a fallback.
+///
+/// With `observatorGUID`, the view hosts only Antena's ad-free player script (`ads=0`) in a tiny
+/// page whose base URL is observatornews.ro (so the player gets the Referer it expects), with
+/// the player-safe rule list: the full blocker stops Google's IMA loader, which makes this
+/// player swap in its "adblocker detected" clip. The user already pressed our Play button, so
+/// inline playback may start without a second click.
 struct EmbedPlayerView: View {
     let url: URL
+    var observatorGUID: String? = nil
     var onStateChange: (EmbedLoadState) -> Void = { _ in }
 
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
@@ -35,12 +42,12 @@ struct EmbedPlayerView: View {
         ZStack {
             Color.black
             if ready {
-                EmbedWebView(url: url, rules: rules, onStateChange: onStateChange)
+                EmbedWebView(url: url, observatorGUID: observatorGUID, rules: rules, onStateChange: onStateChange)
             }
         }
         .task {
             // Compilation failures return nil: the page then loads without the blocker.
-            rules = await ContentBlocker.ruleList()
+            rules = await ContentBlocker.ruleList(observatorGUID == nil ? .full : .playerSafe)
             ready = true
         }
     }
@@ -48,6 +55,7 @@ struct EmbedPlayerView: View {
 
 private struct EmbedWebView: NSViewRepresentable {
     let url: URL
+    let observatorGUID: String?
     let rules: WKContentRuleList?
     let onStateChange: (EmbedLoadState) -> Void
 
@@ -58,8 +66,10 @@ private struct EmbedWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        // Never autoplay: media waits for a click inside the player.
-        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        // Generic embeds never autoplay: media waits for a click inside the player. The Observator
+        // host page is created only after the user pressed our Play button, so it may start.
+        configuration.mediaTypesRequiringUserActionForPlayback = observatorGUID == nil ? .all : []
+        configuration.allowsAirPlayForMediaPlayback = true
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         if let rules {
@@ -70,14 +80,22 @@ private struct EmbedWebView: NSViewRepresentable {
         webView.underPageBackgroundColor = .black
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        context.coordinator.load(url, in: webView)
+        load(in: webView, coordinator: context.coordinator)
         return webView
+    }
+
+    private func load(in webView: WKWebView, coordinator: EmbedCoordinator) {
+        if let observatorGUID, let html = ObservatorVideo.hostPageHTML(guid: observatorGUID) {
+            coordinator.loadHTML(html, identity: url, baseURL: ObservatorVideo.referer, in: webView)
+        } else {
+            coordinator.load(url, in: webView)
+        }
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         // Never reload on a SwiftUI re-render: only when the URL actually changed.
         context.coordinator.onStateChange = onStateChange
-        context.coordinator.load(url, in: webView)
+        load(in: webView, coordinator: context.coordinator)
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
@@ -90,7 +108,9 @@ private struct EmbedWebView: NSViewRepresentable {
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.removeAllUserScripts()
-        webView.loadHTMLString("", baseURL: nil)
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        // Unload the page (and its WebContent process work) right away.
+        if let blank = URL(string: "about:blank") { webView.load(URLRequest(url: blank)) }
         webView.removeFromSuperview()
     }
 }
@@ -117,7 +137,24 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         lastLoadedURL = url
         report(.loading)
-        webView.load(URLRequest(url: safe))
+        var request = URLRequest(url: safe)
+        if ObservatorVideo.isObservator(safe) {
+            request.setValue(ObservatorVideo.referer.absoluteString, forHTTPHeaderField: "Referer")
+        }
+        webView.load(request)
+        startWatchdog()
+    }
+
+    /// Loads a generated host page; `identity` dedupes re-renders like a URL load does.
+    func loadHTML(_ html: String, identity: URL, baseURL: URL, in webView: WKWebView) {
+        guard !detached, identity != lastLoadedURL else { return }
+        lastLoadedURL = identity
+        report(.loading)
+        webView.loadHTMLString(html, baseURL: baseURL)
+        startWatchdog()
+    }
+
+    private func startWatchdog() {
         watchdog?.cancel()
         watchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(20))

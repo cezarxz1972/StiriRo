@@ -107,6 +107,25 @@ public actor ArticleStore {
         return Array(SearchMatcher.sorted(matches, query: query).prefix(limit))
     }
 
+    /// Cached articles published on one Bucharest calendar day (feed cache, archive hits, saved,
+    /// history), shown instantly while the outlets' archives load.
+    public func articles(on day: CalendarDay, limit: Int = 500) -> [Article] {
+        let start = day.start.timeIntervalSince1970, end = day.nextStart.timeIntervalSince1970
+        var seen = Set<String>()
+        var found: [Article] = []
+        let decode: (SQLiteDatabase.Row) -> Article? = { row in row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) } }
+        for table in ["articles", "archive"] {
+            let rows = (try? db.query("SELECT json FROM \(table) WHERE published >= ? AND published < ?", [.double(start), .double(end)], decode)) ?? []
+            for article in rows where seen.insert(article.id).inserted { found.append(article) }
+        }
+        for table in ["saved", "history"] {
+            let rows = (try? db.query("SELECT json FROM \(table)", [], decode)) ?? []
+            for article in rows where day.contains(article.publishedAt) && seen.insert(article.id).inserted { found.append(article) }
+        }
+        return Array(applyingAuthors(DateArchiveProvider.filter(found, to: day))
+            .sorted { $0.publishedAt > $1.publishedAt }.prefix(limit))
+    }
+
     public func upsert(_ articles: [Article]) {
         try? db.transaction {
             for article in articles {
