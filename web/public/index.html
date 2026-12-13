@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>NewsRo</title>
+  <meta name="description" content="Știrile zilei din România, ordonate după importanță, fără reclame.">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="NewsRo">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app">
+    <main id="views">
+      <section class="view" id="view-today" data-view="today" aria-label="Astăzi">
+        <div class="ptr" aria-hidden="true"><div class="ptr-spinner"></div></div>
+        <header class="page-header">
+          <div class="brand-row">
+            <img class="brand-icon" src="/icons/icon.svg" alt="" width="34" height="34">
+            <h1><span class="brand-word">Știri</span> <span class="brand-date" id="today-date"></span></h1>
+            <button class="icon-btn" id="refresh-btn" aria-label="Reîmprospătează">
+              <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4Zm7-1v6h-6l2.2-2.2A6 6 0 0 0 12 6V4c2.2 0 4.2.9 5.6 2.4L19 3Z"/></svg>
+            </button>
+          </div>
+          <nav class="chips" id="filter-chips" aria-label="Filtre"></nav>
+        </header>
+        <div id="today-content" class="content"></div>
+      </section>
+
+      <section class="view" id="view-latest" data-view="latest" hidden aria-label="Ultimele știri">
+        <header class="page-header">
+          <div class="brand-row">
+            <h1>Ultimele știri</h1>
+            <button class="icon-btn" id="latest-refresh" aria-label="Reîmprospătează">
+              <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4Zm7-1v6h-6l2.2-2.2A6 6 0 0 0 12 6V4c2.2 0 4.2.9 5.6 2.4L19 3Z"/></svg>
+            </button>
+          </div>
+          <p class="subtle" id="latest-status">Toate sursele, în ordine cronologică, la secundă.</p>
+        </header>
+        <div id="latest-content" class="content"></div>
+      </section>
+
+      <section class="view" id="view-search" data-view="search" hidden aria-label="Caută">
+        <header class="page-header">
+          <h1>Caută</h1>
+          <form id="search-form" class="search-box" role="search" autocomplete="off">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M10 3a7 7 0 0 1 5.6 11.2l4.6 4.6-1.4 1.4-4.6-4.6A7 7 0 1 1 10 3Zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z"/></svg>
+            <input id="search-input" type="search" placeholder="Subiect, persoană sau autor" enterkeyhint="search" aria-label="Caută">
+          </form>
+          <div class="search-controls">
+            <select id="search-mode" aria-label="Potrivire">
+              <option value="all">Toate</option>
+              <option value="title">După titlu</option>
+              <option value="author">După autor</option>
+            </select>
+            <select id="search-sort" aria-label="Sortare">
+              <option value="relevance">Relevanță</option>
+              <option value="newest">Cele mai noi</option>
+              <option value="oldest">Cele mai vechi</option>
+            </select>
+          </div>
+          <nav class="chips" id="search-sources" aria-label="Surse"></nav>
+        </header>
+        <div id="search-content" class="content"></div>
+      </section>
+
+      <section class="view" id="view-saved" data-view="saved" hidden aria-label="Salvate">
+        <header class="page-header">
+          <h1>Bibliotecă</h1>
+          <div class="segmented" role="tablist">
+            <button role="tab" class="seg active" data-lib="saved">Salvate</button>
+            <button role="tab" class="seg" data-lib="history">Istoric</button>
+          </div>
+        </header>
+        <div id="saved-content" class="content"></div>
+      </section>
+    </main>
+
+    <nav class="tabbar" aria-label="Navigare">
+      <button class="tab active" data-tab="today">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h13a1 1 0 0 1 1 1v3h2a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V5a1 1 0 0 1 1-1Zm1 2v11a1 1 0 0 0 2 0V6H5Zm4 0v11c0 .35-.06.69-.17 1H19V10h-1v7h-2V6H9Zm2 2h3v3h-3V8Zm0 5h3v2h-3v-2Z"/></svg>
+        <span>Astăzi</span>
+      </button>
+      <button class="tab" data-tab="latest">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm1 3v4.6l3.2 3.2-1.4 1.4L11 12.4V7h2Z"/></svg>
+        <span>Ultimele</span>
+      </button>
+      <button class="tab" data-tab="search">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M10 3a7 7 0 0 1 5.6 11.2l4.6 4.6-1.4 1.4-4.6-4.6A7 7 0 1 1 10 3Zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z"/></svg>
+        <span>Caută</span>
+      </button>
+      <button class="tab" data-tab="saved">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1Zm1 2v12.6l5-2.9 5 2.9V5H7Z"/></svg>
+        <span>Salvate</span>
+      </button>
+    </nav>
+
+    <article id="reader" class="reader" hidden aria-modal="true" role="dialog" aria-label="Articol">
+      <header class="reader-bar">
+        <button class="bar-btn" id="reader-back" aria-label="Înapoi">
+          <svg viewBox="0 0 24 24" width="26" height="26"><path fill="currentColor" d="M15.4 4.6 8 12l7.4 7.4-1.4 1.4L5.2 12 14 3.2l1.4 1.4Z"/></svg>
+        </button>
+        <div class="reader-bar-logo" id="reader-logo"></div>
+        <div class="bar-actions">
+          <button class="bar-btn" id="reader-text" aria-label="Mărime text"><span class="aa">A<small>A</small></span></button>
+          <button class="bar-btn" id="reader-save" aria-label="Salvează">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path class="bm" fill="currentColor" d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1Zm1 2v12.6l5-2.9 5 2.9V5H7Z"/></svg>
+          </button>
+          <button class="bar-btn" id="reader-share" aria-label="Distribuie">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="m12 2 4.7 4.7-1.4 1.4L13 5.8V15h-2V5.8L8.7 8.1 7.3 6.7 12 2ZM5 10h3v2H6v8h12v-8h-2v-2h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1Z"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="reader-scroll" id="reader-scroll">
+        <div class="reader-body" id="reader-body"></div>
+      </div>
+    </article>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
