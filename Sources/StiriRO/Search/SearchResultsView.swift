@@ -2,7 +2,8 @@ import StiriCore
 import SwiftUI
 
 /// All-time search results: source chips, match mode, sort, then local + archive results with
-/// full publication dates and "Încarcă mai multe rezultate" paging.
+/// full publication dates and "Încarcă mai multe rezultate" paging. A query naming one day shows
+/// the "Arhiva" pill with previous/next-day buttons and per-outlet archive notes.
 struct SearchResultsView: View {
     @Environment(AppModel.self) private var model
 
@@ -17,18 +18,21 @@ struct SearchResultsView: View {
                     if search.isSearchingRemote {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("Se caută în arhivele tuturor surselor…").foregroundStyle(.secondary)
+                            Text(search.dateQuery == nil ? "Se caută în arhivele tuturor surselor…"
+                                 : "Se încarcă arhiva zilei de la toate sursele…")
+                                .foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 200)
                     } else {
-                        ContentUnavailableView("Niciun rezultat", systemImage: "magnifyingglass",
-                                               description: Text("Încearcă alți termeni sau altă sursă."))
+                        ContentUnavailableView("Niciun rezultat", systemImage: search.dateQuery == nil ? "magnifyingglass" : "calendar",
+                                               description: Text(search.dateQuery == nil ? "Încearcă alți termeni sau altă sursă."
+                                                                 : "Nicio știre găsită pentru această zi. Încearcă ziua anterioară sau altă sursă."))
                             .frame(maxWidth: .infinity, minHeight: 260)
                     }
                 } else {
                     ForEach(search.results) { article in
                         ArticleRow(article: article) {
-                            Text(RomanianDate.smart(article.publishedAt))
+                            Text(search.dateQuery == nil ? RomanianDate.smart(article.publishedAt) : RomanianDate.dayAndTime(article.publishedAt))
                                 .help(RomanianDate.full(article.publishedAt))
                         }
                     }
@@ -45,7 +49,70 @@ struct SearchResultsView: View {
         .onExitCommand { model.searchText = "" }
     }
 
+    @ViewBuilder
     private func header(_ search: SearchModel) -> some View {
+        if let date = search.dateQuery {
+            dateHeader(search, date: date)
+        } else {
+            keywordHeader(search)
+        }
+    }
+
+    /// "📅 Arhiva: 5 Decembrie 2023" with day-by-day stepping.
+    private func dateHeader(_ search: SearchModel, date: DateQuery) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Rezultate")
+                .font(.system(size: 34, weight: .heavy))
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 10) {
+                Button {
+                    if let text = search.shiftedDayText(by: -1) { model.searchText = text }
+                } label: {
+                    Label("Ziua anterioară", systemImage: "chevron.left")
+                }
+                .buttonStyle(.bordered)
+                .help("Ziua anterioară")
+
+                Text("📅 Arhiva: \(date.day.title)")
+                    .font(.title3.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Theme.card, in: .capsule)
+                    .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: 1) }
+                    .accessibilityLabel("Arhiva zilei de \(date.day.title)")
+
+                Button {
+                    if let text = search.shiftedDayText(by: 1) { model.searchText = text }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Ziua următoare")
+                        Image(systemName: "chevron.right")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(search.shiftedDayText(by: 1) == nil)
+                .help("Ziua următoare")
+            }
+            HStack(spacing: 8) {
+                if date.hasKeywords {
+                    Text("„\(date.keywords)”")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if search.isSearchingRemote {
+                    ProgressView().controlSize(.mini)
+                    Text("arhivele surselor…").font(.caption).foregroundStyle(.secondary)
+                } else if search.totalCount > 0 {
+                    Text(search.totalCount == 1 ? "1 știre" : "\(search.totalCount) știri")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.top, 22)
+    }
+
+    private func keywordHeader(_ search: SearchModel) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Rezultate")
                 .font(.system(size: 34, weight: .heavy))
@@ -88,20 +155,50 @@ struct SearchResultsView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 Picker("Sortare", selection: Binding(get: { search.query.sort }, set: { search.setSort($0) })) {
-                    ForEach(SearchQuery.Sort.allCases) { Text($0.label).tag($0) }
+                    ForEach(sortOptions(search)) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
                 Spacer()
             }
             .labelsHidden()
-            if !search.failedSources.isEmpty {
+            if search.dateQuery != nil {
+                archiveNotes(search)
+            } else if !search.failedSources.isEmpty {
                 Text("Arhive indisponibile acum: \(search.failedSources.map(\.displayName).sorted().formatted())")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.bottom, 6)
+    }
+
+    /// A day has no relevance order unless keywords were typed.
+    private func sortOptions(_ search: SearchModel) -> [SearchQuery.Sort] {
+        guard let date = search.dateQuery, !date.hasKeywords else { return SearchQuery.Sort.allCases }
+        return search.query.sort == .relevance ? SearchQuery.Sort.allCases : [.newest, .oldest]
+    }
+
+    /// One quiet line per outlet that could not deliver this day (never an alert).
+    @ViewBuilder
+    private func archiveNotes(_ search: SearchModel) -> some View {
+        let notes: [String] = search.query.activeSources.compactMap { source in
+            switch search.sourceStatuses[source] {
+            case .failed: "\(source.displayName): arhiva nu a răspuns acum"
+            case .unavailable(let reason): "\(source.displayName): \(reason)"
+            case .empty: "\(source.displayName): nicio știre în arhiva publică pentru această zi"
+            case .found, nil: nil
+            }
+        }
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(notes, id: \.self) { note in
+                    Label(note, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     @ViewBuilder

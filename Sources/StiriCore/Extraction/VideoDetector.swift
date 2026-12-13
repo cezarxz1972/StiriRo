@@ -5,7 +5,8 @@ import SwiftSoup
 ///
 /// - Digi24, Știrile ProTV and Kanal D publish a JSON-LD `VideoObject` whose `contentUrl` is an MP4.
 /// - Știrile ProTV and Kanal D also give an `embedUrl` (`/video/play/.../EMBED/`, `/video-embed/<id>`).
-/// - Observator gives only an `embedUrl` (`guid.php?guid=...`).
+/// - Observator gives only an `embedUrl` (`guid.php?guid=...`) plus an `.ivmWrapper[data-guid]` slot;
+///   the reader resolves its signed HLS stream on play (see `ObservatorVideo`).
 /// - Agerpres and HotNews embed Facebook / YouTube iframes in the body.
 ///
 /// Must run before junk removal strips iframes and `<video>` tags.
@@ -13,7 +14,8 @@ public enum VideoDetector {
     public static func detect(in document: Document, baseURL: URL) -> ArticleVideo? {
         if let video = fromStructuredData(document, baseURL: baseURL) { return video }
         if let video = fromVideoTags(document, baseURL: baseURL) { return video }
-        return fromIframes(document, baseURL: baseURL)
+        if let video = fromIframes(document, baseURL: baseURL) { return video }
+        return fromObservatorWrapper(document)
     }
 
     // MARK: JSON-LD
@@ -100,6 +102,15 @@ public enum VideoDetector {
             return ArticleVideo(kind: .embed, url: link)
         }
         return nil
+    }
+
+    // MARK: Observator player placeholder
+
+    /// `<div class="ivmWrapper" data-guid="…">`: Observator's player slot when JSON-LD is missing.
+    static func fromObservatorWrapper(_ document: Document) -> ArticleVideo? {
+        guard let wrapper = try? document.select(".ivmWrapper[data-guid]").first(),
+              let guid = try? wrapper.attr("data-guid"), let embed = ObservatorVideo.embedPageURL(guid: guid) else { return nil }
+        return ArticleVideo(kind: .embed, url: embed)
     }
 
     // MARK: Helpers

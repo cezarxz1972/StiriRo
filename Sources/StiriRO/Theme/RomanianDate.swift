@@ -1,4 +1,5 @@
 import Foundation
+import StiriCore
 
 /// Romanian date strings used across the UI.
 enum RomanianDate {
@@ -46,6 +47,19 @@ enum RomanianDate {
     /// Recent items read relatively; anything older than a week shows its full date.
     static func smart(_ date: Date, now: Date = .now) -> String {
         now.timeIntervalSince(date) < 7 * 24 * 3600 ? relative(date, now: now) : archive(date)
+    }
+
+    /// "5 Dec 2023 · 14:22" in Bucharest time (date-archive rows). Agerpres digest items only
+    /// carry a day (stored at 12:00:00 exactly), so they show the date alone.
+    static func dayAndTime(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = CalendarDay.timeZone
+        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let months = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
+        let month = months[max(0, min(11, (c.month ?? 1) - 1))]
+        let day = "\(c.day ?? 1) \(month) \(c.year ?? 2000)"
+        if c.hour == 12 && c.minute == 0 && c.second == 0 { return day }
+        return day + String(format: " · %02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
     /// "01:44:42"

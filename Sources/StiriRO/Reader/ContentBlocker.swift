@@ -1,23 +1,37 @@
 import WebKit
 
-/// Compiles (once) a WebKit content-blocking rule list for ad networks, trackers and
+/// Compiles (once per kind) WebKit content-blocking rule lists for ad networks, trackers and
 /// cookie/newsletter overlays used by Romanian news sites.
+///
+/// - `.full`: article browsing (`WebModeView`) and generic embeds.
+/// - `.playerSafe`: video players that refuse to start when their ad SDK cannot load. Observator's
+///   Antena player swaps in an "adblocker detected" clip when Google's IMA script
+///   (`imasdk.googleapis.com`) fails to load, so this list lets that one script through, keeps
+///   every other tracker blocked and hides nothing with CSS (player controls use "ad"-like
+///   class names). The player itself is requested with `ads=0`.
 @MainActor
 enum ContentBlocker {
-    private static var compiled: WKContentRuleList?
+    enum Kind: String {
+        case full = "StiriRO-Blocker-v1"
+        case playerSafe = "StiriRO-PlayerSafe-v1"
+    }
 
-    static func ruleList() async -> WKContentRuleList? {
-        if let compiled { return compiled }
+    private static var compiled: [Kind: WKContentRuleList] = [:]
+
+    static func ruleList(_ kind: Kind = .full) async -> WKContentRuleList? {
+        if let list = compiled[kind] { return list }
         guard let store = WKContentRuleListStore.default() else { return nil }
-        let identifier = "StiriRO-Blocker-v1"
-        if let existing = try? await store.contentRuleList(forIdentifier: identifier) {
-            compiled = existing
+        if let existing = try? await store.contentRuleList(forIdentifier: kind.rawValue) {
+            compiled[kind] = existing
             return existing
         }
-        let list = try? await store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rulesJSON)
-        compiled = list
+        let list = try? await store.compileContentRuleList(forIdentifier: kind.rawValue, encodedContentRuleList: rulesJSON(kind))
+        compiled[kind] = list
         return list
     }
+
+    /// Ad SDKs a player must load to start at all (never the ads themselves).
+    private static let playerRequiredDomains: Set<String> = ["imasdk.googleapis.com"]
 
     private static let blockedDomains = [
         "doubleclick.net", "googlesyndication.com", "googletagservices.com", "googletagmanager.com",
@@ -39,17 +53,20 @@ enum ContentBlocker {
         "[class*='sticky-video']", "[class*='gdpr']", "[class*='consent']",
     ]
 
-    private static var rulesJSON: String {
-        var rules: [[String: Any]] = blockedDomains.map { domain in
+    private static func rulesJSON(_ kind: Kind) -> String {
+        let domains = kind == .full ? blockedDomains : blockedDomains.filter { !playerRequiredDomains.contains($0) }
+        var rules: [[String: Any]] = domains.map { domain in
             [
                 "trigger": ["url-filter": "^https?://([^/]+\\.)?\(domain.replacing(".", with: "\\."))/"],
                 "action": ["type": "block"],
             ]
         }
-        rules.append([
-            "trigger": ["url-filter": ".*"],
-            "action": ["type": "css-display-none", "selector": hiddenSelectors.joined(separator: ", ")],
-        ])
+        if kind == .full {
+            rules.append([
+                "trigger": ["url-filter": ".*"],
+                "action": ["type": "css-display-none", "selector": hiddenSelectors.joined(separator: ", ")],
+            ])
+        }
         let data = (try? JSONSerialization.data(withJSONObject: rules)) ?? Data("[]".utf8)
         return String(decoding: data, as: UTF8.self)
     }
