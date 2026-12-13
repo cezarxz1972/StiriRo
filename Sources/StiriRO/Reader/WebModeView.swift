@@ -5,6 +5,7 @@ import WebKit
 /// Waits for the compiled blocker, then shows the page in a hardened WKWebView.
 struct WebModeContainer: View {
     let url: URL
+    var blocking: VideoFallback.Blocking = .full
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
     // is declared with the `State` property-wrapper type directly (see README).
     private let rulesState = State<WKContentRuleList?>(initialValue: nil)
@@ -26,8 +27,10 @@ struct WebModeContainer: View {
                 ProgressView("Se pregătește modul web…")
             }
         }
-        .task {
-            rules = await ContentBlocker.ruleList()
+        .task(id: blocking == .full) {
+            // Player-safe profile: lets the player's ad SDK load so anti-adblock locks
+            // (Observator) don't swap in their "adblocker detected" clip; trackers stay blocked.
+            rules = await ContentBlocker.ruleList(blocking == .full ? .full : .playerSafe)
             ready = true
         }
     }
@@ -75,8 +78,8 @@ struct WebModeView: NSViewRepresentable {
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.removeAllUserScripts()
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
-        // Unload the page so its WebContent process can be reclaimed right away.
-        if let blank = URL(string: "about:blank") { webView.load(URLRequest(url: blank)) }
+        // Unload the page so its WebContent process (and any media buffers) can be reclaimed now.
+        webView.loadHTMLString("", baseURL: nil)
         webView.removeFromSuperview()
     }
 }

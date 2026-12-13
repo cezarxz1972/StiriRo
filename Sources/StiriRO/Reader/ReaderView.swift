@@ -10,10 +10,27 @@ struct ReaderView: View {
     // is declared with the `State` property-wrapper type directly (see README).
     private let readerState: State<ReaderModel>
     private var reader: ReaderModel { readerState.wrappedValue }
-    private let isWebModeState = State<Bool>(initialValue: false)
+    /// Non-nil while web mode is on: the page and blocker profile it shows.
+    private let webTargetState = State<WebModeTarget?>(initialValue: nil)
+    private var webTarget: WebModeTarget? {
+        get { webTargetState.wrappedValue }
+        nonmutating set { webTargetState.wrappedValue = newValue }
+    }
     private var isWebMode: Bool {
-        get { isWebModeState.wrappedValue }
-        nonmutating set { isWebModeState.wrappedValue = newValue }
+        get { webTarget != nil }
+        nonmutating set { webTarget = newValue ? cleanWebTarget : nil }
+    }
+    private var isWebModeBinding: Binding<Bool> {
+        Binding(get: { webTarget != nil }, set: { isWebMode = $0 })
+    }
+
+    /// "Mod web curat": the article page, with the player-safe blocker for players that refuse
+    /// to start behind a full ad blocker (Observator).
+    private var cleanWebTarget: WebModeTarget {
+        WebModeTarget(
+            url: VideoFallback.cleanWebURL(articleURL: article.url),
+            blocking: VideoFallback.blocking(for: article.source, hasVideo: reader.content?.video != nil)
+        )
     }
 
     init(article: Article) {
@@ -23,11 +40,14 @@ struct ReaderView: View {
 
     var body: some View {
         Group {
-            if isWebMode {
+            if let webTarget {
                 // Created only while web mode is on; leaving it tears down the WKWebView entirely.
-                WebModeContainer(url: article.url)
+                WebModeContainer(url: webTarget.url, blocking: webTarget.blocking)
+                    .id(webTarget)
             } else {
-                ReaderContent(article: article, reader: reader, story: model.story(containing: article))
+                ReaderContent(article: article, reader: reader, story: model.story(containing: article)) {
+                    isWebMode = true
+                }
             }
         }
         .background(Theme.canvas)
@@ -78,7 +98,7 @@ struct ReaderView: View {
                 }
                 .help("Copiază referința: Titlu — Autor, Sursă (dată) | link (⇧⌘C)")
 
-                Toggle(isOn: isWebModeState.projectedValue) {
+                Toggle(isOn: isWebModeBinding) {
                     Label("Mod Web (fără reclame)", systemImage: "globe")
                 }
                 .help("Mod Web (fără reclame): pagina originală, cu reclamele și trackerele blocate")
@@ -105,6 +125,7 @@ struct ReaderContent: View {
     let article: Article
     let reader: ReaderModel
     let story: RankedStory?
+    var onCleanWebMode: () -> Void = {}
 
     @Environment(AppModel.self) private var model
 
@@ -126,7 +147,8 @@ struct ReaderContent: View {
 
                 if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.
-                    ReaderVideoSection(video: video, article: article, posterURL: content?.leadImageURL ?? article.imageURL)
+                    ReaderVideoSection(video: video, article: article, posterURL: content?.leadImageURL ?? article.imageURL,
+                                       onCleanWebMode: onCleanWebMode)
                         .id(article.id)
                 } else {
                     RemoteImage(url: content?.leadImageURL ?? article.imageURL, source: article.source, articleURL: article.url)
@@ -219,4 +241,10 @@ struct FallbackNotice: View {
         .padding(12)
         .background(Theme.card, in: .rect(cornerRadius: 10))
     }
+}
+
+/// What web mode shows: a page and its content-blocker profile.
+struct WebModeTarget: Hashable {
+    var url: URL
+    var blocking: VideoFallback.Blocking
 }

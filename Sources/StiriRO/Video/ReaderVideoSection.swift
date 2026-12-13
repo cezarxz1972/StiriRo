@@ -14,6 +14,8 @@ struct ReaderVideoSection: View {
     let video: ArticleVideo
     let article: Article
     var posterURL: URL?
+    /// Switches the reader into "Mod web curat" (the article page in a clean web view).
+    var onCleanWebMode: () -> Void = {}
 
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -34,6 +36,12 @@ struct ReaderVideoSection: View {
     private var controller: StreamPlayerController? {
         get { controllerState.wrappedValue }
         nonmutating set { controllerState.wrappedValue = newValue }
+    }
+    /// The native stream failed and the outlet's web player took over (status line only).
+    private let fellBackState = State<Bool>(initialValue: false)
+    private var fellBack: Bool {
+        get { fellBackState.wrappedValue }
+        nonmutating set { fellBackState.wrappedValue = newValue }
     }
     private let resolveTaskState = State<Task<Void, Never>?>(initialValue: nil)
     private var resolveTask: Task<Void, Never>? {
@@ -100,24 +108,7 @@ struct ReaderVideoSection: View {
             .clipShape(.rect(cornerRadius: Theme.cornerRadius))
             .animation(Motion.standard(reduceMotion: reduceMotion), value: mode)
 
-            HStack(spacing: 8) {
-                Label("Video", systemImage: "play.rectangle.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
-                if let title = video.title, !title.isEmpty {
-                    Text(title)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Button("Deschide în Safari", systemImage: "safari") {
-                    model.openInSafari(article)
-                }
-                .buttonStyle(.borderless)
-                .font(.footnote)
-                .help("Dacă sursa blochează redarea în aplicație")
-            }
+            quickActionBar
         }
         .onChange(of: controller?.state) { _, state in
             // A stream that refuses to play (every candidate failed) falls back to the outlet's
@@ -143,6 +134,80 @@ struct ReaderVideoSection: View {
         }
     }
 
+    /// Always attached under the player (poster, playback, stall, error): a status line and the
+    /// two escape hatches, so a publisher that blocks embedded playback never strands the user.
+    private var quickActionBar: some View {
+        let status = currentStatus
+        let targets = VideoFallback.browserTargets(video: safeVideo, articleURL: article.url)
+        return HStack(spacing: 8) {
+            Label("Video", systemImage: "play.rectangle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+            if status != .ready {
+                Label(status.label, systemImage: status.isProblem ? "exclamationmark.triangle.fill" : "dot.radiowaves.left.and.right")
+                    .font(.footnote)
+                    .foregroundStyle(status.isProblem ? AnyShapeStyle(Color.orange) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
+                    .lineLimit(1)
+                    .accessibilityLabel("Stare video: \(status.label)")
+            } else if let title = video.title, !title.isEmpty {
+                Text(title)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("Mod web curat", systemImage: "globe") {
+                // Tear the native player down before the web view takes over.
+                stopPlayback()
+                mode = .poster
+                onCleanWebMode()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Pagina originală într-un mod web fără reclame, cu playerul sursei")
+            if let direct = targets.directVideo {
+                Menu("Deschide în Safari", systemImage: "safari") {
+                    Button("Articolul") { openInBrowser(targets.primary) }
+                    Button("Doar videoclipul") { openInBrowser(direct) }
+                } primaryAction: {
+                    openInBrowser(targets.primary)
+                }
+                .menuStyle(.button)
+                .controlSize(.small)
+                .fixedSize()
+                .help("Deschide articolul în Safari (meniul: doar fișierul video)")
+            } else {
+                Button("Deschide în Safari", systemImage: "safari") { openInBrowser(targets.primary) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Dacă sursa blochează redarea în aplicație")
+            }
+        }
+    }
+
+    private func openInBrowser(_ url: URL) {
+        stopPlayback()
+        mode = .poster
+        model.openURLInSafari(url)
+    }
+
+    private var currentStatus: VideoFallback.Status {
+        switch mode {
+        case .poster: .ready
+        case .resolving: .resolving
+        case .stream:
+            switch controller?.state {
+            case .some(.stalled): .buffering
+            case .some(.failed): .switchingToWeb
+            case .some(.playing): .playing
+            default: .loading
+            }
+        case .embed, .observatorEmbed:
+            embedLoad == .loading ? (fellBack ? .switchingToWeb : .webLoading) : .webPlaying
+        case .unavailable: .blocked
+        }
+    }
+
     /// Pauses, removes observers, empties and releases the AVPlayer (no buffers kept).
     private func stopPlayback() {
         resolveTask?.cancel()
@@ -154,6 +219,7 @@ struct ReaderVideoSection: View {
     /// The outlet's own player in a web view (Observator: the ad-free host page), or the card.
     private func switchToWebPlayer() {
         stopPlayback()
+        fellBack = true
         if let guid = observatorGUID {
             embedLoad = .loading
             mode = .observatorEmbed(guid)
@@ -183,11 +249,14 @@ struct ReaderVideoSection: View {
                         .buttonStyle(.borderedProminent)
                         .tint(Theme.accent)
                 }
-                Button("Deschide videoclipul în Safari", systemImage: "safari") {
+                Button("Mod web curat", systemImage: "globe") {
                     stopPlayback()
-                    model.openInSafari(article)
+                    mode = .poster
+                    onCleanWebMode()
                 }
                 .buttonStyle(.bordered)
+                Button("Deschide în Safari", systemImage: "safari") { openInBrowser(article.url) }
+                    .buttonStyle(.bordered)
             }
             .font(.callout)
             .foregroundStyle(.white)
@@ -233,15 +302,23 @@ struct ReaderVideoSection: View {
             Text("Videoclipul nu poate fi redat în aplicație.")
                 .font(.callout)
             if observatorGUID != nil {
-                Text("Dacă playerul Observator rămâne blocat, un blocant de reclame din sistem sau din rețea (de exemplu un filtru DNS) îi poate opri redarea. Îl poți deschide în Safari.")
+                Text("Dacă playerul Observator rămâne blocat, un blocant de reclame din sistem sau din rețea (de exemplu un filtru DNS) îi poate opri redarea. „Mod web curat” lasă să se încarce scriptul de care are nevoie playerul; altfel, deschide-l în Safari.")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.75))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
             }
-            Button("Deschide videoclipul în Safari", systemImage: "safari") { model.openInSafari(article) }
+            HStack(spacing: 10) {
+                Button("Mod web curat", systemImage: "globe") {
+                    stopPlayback()
+                    mode = .poster
+                    onCleanWebMode()
+                }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
+                Button("Deschide în Safari", systemImage: "safari") { openInBrowser(article.url) }
+                    .buttonStyle(.bordered)
+            }
             Button("Încearcă din nou") { start() }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.white.opacity(0.8))
@@ -254,6 +331,7 @@ struct ReaderVideoSection: View {
     /// cannot be made safe goes straight to the fallback card.
     private func start() {
         stopPlayback()
+        fellBack = false
         guard let video = safeVideo else {
             mode = .unavailable
             return

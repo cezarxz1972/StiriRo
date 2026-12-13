@@ -16,6 +16,10 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") {
                 generalForm
             }
+            Tab("Surse", systemImage: "antenna.radiowaves.left.and.right") {
+                SourceHealthView()
+                    .frame(width: 560, height: 420)
+            }
             Tab("Alerte & Notificări", systemImage: "bell.badge") {
                 AlertSettingsView()
                     .frame(width: 560, height: 640)

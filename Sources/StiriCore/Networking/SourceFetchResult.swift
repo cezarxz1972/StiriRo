@@ -13,6 +13,8 @@ public struct FeedSnapshot: Sendable {
     public var results: [NewsSource: SourceFetchResult]
     public var homepageSlugs: [NewsSource: [String]]
     public var validators: [NewsSource: HTTPValidators]
+    /// How each outlet was served this time (primary / fallback / generic, status, count).
+    public var health: [NewsSource: SourceHealthSnapshot] = [:]
 
     public init(
         results: [NewsSource: SourceFetchResult] = [:],
