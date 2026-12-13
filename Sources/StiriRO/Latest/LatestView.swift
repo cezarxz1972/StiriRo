@@ -8,6 +8,8 @@ struct LatestView: View {
     var body: some View {
         @Bindable var model = model
         let items = model.visibleWire
+        // Ages tick only while this list is on screen (no reader pushed over it) and the app is active.
+        let clocksRunning = model.clocksRunning && model.path.isEmpty
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) {
                 header(autoRefresh: $model.latestAutoRefresh)
@@ -26,16 +28,11 @@ struct LatestView: View {
                             .frame(maxWidth: .infinity, minHeight: 260)
                     }
                 } else {
-                    // One clock for the whole list: relative ages tick every second.
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        LazyVStack(spacing: 8) {
-                            ForEach(items) { item in
-                                ArticleRow(article: item.article, isNew: item.isNew) {
-                                    Text("\(RomanianDate.clock(item.timestamp)) · \(RomanianDate.live(item.timestamp, now: context.date))")
-                                        .monospacedDigit()
-                                        .help(RomanianDate.full(item.timestamp))
-                                }
-                            }
+                    // Each row's age ticks in its own tiny leaf view (`LiveAgeLabel`), so the list
+                    // itself is never diffed or redrawn by the clock.
+                    ForEach(items) { item in
+                        ArticleRow(article: item.article, isNew: item.isNew) {
+                            LiveAgeLabel(timestamp: item.timestamp, isRunning: clocksRunning)
                         }
                     }
                 }
@@ -117,6 +114,47 @@ struct LatestView: View {
             }
         }
         .padding(.bottom, 6)
+    }
+}
+
+/// "01:44:42 · acum 24 sec". Ticks every second only while the item is under a minute old,
+/// then every 15 s up to an hour, then every minute; stops entirely (static text) while the
+/// window is hidden, minimized, occluded or unfocused, or in Low Power Mode.
+struct LiveAgeLabel: View {
+    let timestamp: Date
+    let isRunning: Bool
+
+    var body: some View {
+        Group {
+            if isRunning {
+                TimelineView(AgeTickSchedule(timestamp: timestamp)) { context in
+                    label(now: context.date)
+                }
+            } else {
+                label(now: .now)
+            }
+        }
+        .help(RomanianDate.full(timestamp))
+    }
+
+    private func label(now: Date) -> some View {
+        Text("\(RomanianDate.clock(timestamp)) · \(RomanianDate.live(timestamp, now: now))")
+            .monospacedDigit()
+    }
+}
+
+/// Ticks aligned to when the label text can actually change.
+struct AgeTickSchedule: TimelineSchedule {
+    let timestamp: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
+        let lowFrequency = mode == .lowFrequency
+        return sequence(first: startDate) { previous in
+            let age = previous.timeIntervalSince(timestamp)
+            let step: TimeInterval
+            if lowFrequency { step = 60 } else if age < 60 { step = 1 } else if age < 3600 { step = 15 } else { step = 60 }
+            return previous.addingTimeInterval(step)
+        }
     }
 }
 

@@ -137,8 +137,10 @@ final class SearchModel {
         let query = query
         isSearchingRemote = true
         task = Task { [weak self, store, service] in
-            // 1. Local, instant, no date cutoff.
-            guard let self else { return }
+            // 1. Local, no date cutoff, after a tiny debounce: the store is an actor, so without
+            // it fast typing would queue one full local scan per keystroke behind each other.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
             let local: [Article]
             if let store {
                 local = await store.searchLocal(query)
@@ -149,8 +151,8 @@ final class SearchModel {
             self.local = local
             self.recompute()
 
-            // 2. Remote archives after the debounce.
-            try? await Task.sleep(for: .milliseconds(400))
+            // 2. Remote archives after the debounce (400 ms from the keystroke in all).
+            try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled else { return }
             let page = await service.search(query, page: 1)
             guard !Task.isCancelled else { return }
@@ -210,7 +212,9 @@ final class SearchModel {
         let sources = query.activeSources.filter(sourcesWithMore.contains)
         moreTask = Task { [weak self, store, service] in
             let result = await service.search(query, page: next, sources: sources)
-            guard !Task.isCancelled, let self else { return }
+            // A newer query (restart) cancels this task; the text check also covers a page that
+            // finished in the same main-actor turn as the keystroke.
+            guard !Task.isCancelled, let self, self.query.text == query.text, self.dateQuery == nil else { return }
             self.sourcesWithMore = result.sourcesWithMore
             self.failedSources.formUnion(result.failedSources)
             self.remote = SearchMatcher.merge(local: self.remote, remote: result.articles)

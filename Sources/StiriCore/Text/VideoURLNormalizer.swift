@@ -64,16 +64,24 @@ public enum VideoURLNormalizer {
         return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
     }
 
-    /// The video's main URL and its embed fallback, both normalized; nil if neither is usable.
+    /// The video's main URL, its alternate streams and its embed fallback, all normalized; nil if
+    /// none is usable. A broken main stream is replaced by the first usable alternate.
     public static func sanitized(_ video: ArticleVideo, base: URL?) -> ArticleVideo? {
         let embed = video.embedURL.flatMap { normalize($0.absoluteString, relativeTo: base) }
-        guard let main = normalize(video.url.absoluteString, relativeTo: base) else {
-            return embed.map { ArticleVideo(kind: .embed, url: $0, posterURL: video.posterURL, title: video.title) }
+        let poster = video.posterURL.flatMap { normalize($0.absoluteString, relativeTo: base) }
+        var seen = Set<String>()
+        let streams = ([video.url] + video.alternateURLs)
+            .compactMap { normalize($0.absoluteString, relativeTo: base) }
+            .filter { seen.insert($0.absoluteString).inserted }
+        let mainUsable = normalize(video.url.absoluteString, relativeTo: base) != nil
+        guard let main = streams.first, mainUsable || video.kind == .stream else {
+            return embed.map { ArticleVideo(kind: .embed, url: $0, posterURL: poster, title: video.title) }
         }
         var copy = video
         copy.url = main
+        copy.alternateURLs = video.kind == .stream ? Array(streams.dropFirst()) : []
         copy.embedURL = embed
-        copy.posterURL = video.posterURL.flatMap { normalize($0.absoluteString, relativeTo: base) }
+        copy.posterURL = poster
         return copy
     }
 }

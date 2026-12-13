@@ -7,7 +7,7 @@ from Digi24, Știrile ProTV, Observator, Agerpres, Kanal D and HotNews by editor
 
 | Outlet | Article list | Images | Video in articles |
 |---|---|---|---|
-| Digi24 | RSS `digi24.ro/rss` | RSS enclosure | JSON-LD `VideoObject` MP4 → AVPlayer |
+| Digi24 | RSS `digi24.ro/rss` | RSS enclosure | Player config `#video-player-cfg` 720p MP4 → AVPlayer (JSON-LD original upload only as fallback), `/embed/video/` web fallback |
 | Știrile ProTV | RSS `rss.stirileprotv.ro` | RSS enclosure | JSON-LD MP4 → AVPlayer, `/video/play/…/EMBED/` fallback |
 | Observator | RSS `observatornews.ro/rss/` | RSS enclosure | JSON-LD embed (`guid.php`) → embed player |
 | Agerpres | Homepage (its `/rss` redirects to a third-party proxy, so it is not used) | Homepage cards | Facebook/YouTube iframes → embed player |
@@ -19,7 +19,11 @@ Cards only show a "▶ Video" badge (from the headline/URL, or once a page is kn
 ### Video playback safety
 
 - Streams play in an AppKit `AVPlayerView` (`Video/PlayerHostView.swift`, wrapped by `StreamPlayerView`). SwiftUI's `VideoPlayer` is not used anywhere: importing AVKit and SwiftUI in the same file pulls in the `_AVKit_SwiftUI` overlay, which crashed (`SIGABRT` in `__swift_instantiateGenericMetadata`) because SwiftPM builds without Xcode did not load AVKit. `PlayerHostView.swift` therefore imports AVKit without SwiftUI, and `Package.swift` links AVKit, AVFoundation and WebKit explicitly.
-- AVPlayerItem KVO and failure notifications are created in `nonisolated` helpers, so they never run main-actor-isolated closures off the main thread (`dispatch_assert_queue_fail`). A 15 s watchdog turns a stalled stream into a fallback.
+- AVPlayerItem / AVPlayer KVO and notifications are created in `nonisolated` helpers, so they never run main-actor-isolated closures off the main thread (`dispatch_assert_queue_fail`).
+- **Digi24 freeze (fixed Dec 2026):** the JSON-LD `contentUrl` is the untranscoded original upload behind the `iw.ro` gateway; AVPlayer played about a second of it and then stalled forever without any error. The page's own player plays `versions["720p.mp4"]` from `#video-player-cfg`, so that rendition is now played first (`Digi24Video`), with the original as an alternate.
+- Requests carry the outlet's origin as `Referer` and a Safari `User-Agent` (`StreamPlayback.headers`); `AVURLAssetPreferPreciseDurationAndTimingKey` is off; `automaticallyWaitsToMinimizeStalling` is on with an 8 s forward buffer.
+- `StallDetector` samples the position once a second while playback is wanted: no progress for 4 s (15 s before the first frame) or a playback error moves to the next stream at the same position; with none left, a banner offers **Încearcă player web** and **Deschide videoclipul în Safari**. User pauses, seeks and the end of the video never count as stalls.
+- The controller is created when play is pressed and kept in `State`, so SwiftUI re-renders never recreate it, reassign `AVPlayerView.player` or replace the item.
 - Every video URL goes through `VideoURLNormalizer` (protocol-relative, relative, `&amp;amp;`, `\/`, spaces, non-web schemes). Malformed URLs give nil, never a trap.
 - Embeds use a main-actor `WKNavigationDelegate`/`WKUIDelegate`: popups and `target="_blank"` open in the browser instead of new windows, JS dialogs never hang, load failures and WebContent crashes show the "Deschide videoclipul în Safari" card, and the page reloads only when its URL changes.
 - Teardown on leaving the article: pause, `replaceCurrentItem(with: nil)`, observers removed, `stopLoading()`, delegates cleared, rule lists removed.

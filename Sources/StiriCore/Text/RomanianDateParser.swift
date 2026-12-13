@@ -89,12 +89,16 @@ public enum RomanianDateParser {
         guard let year, let month, let day, (1990...2100).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
         if let hour, !(0...23).contains(hour) { return nil }
         if let minute, !(0...59).contains(minute) { return nil }
+        if let second, !(0...59).contains(second) { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         // A day-only date sits at noon so it never slips to the previous day in another zone.
         let components = DateComponents(year: year, month: month, day: day,
                                         hour: hour ?? (precision == .day ? 12 : 0), minute: minute ?? 0, second: second ?? 0)
         guard let date = calendar.date(from: components) else { return nil }
+        // Calendar silently rolls impossible days over ("31.02" → 3 March); reject them instead.
+        let check = calendar.dateComponents([.year, .month, .day], from: date)
+        guard check.year == year, check.month == month, check.day == day else { return nil }
         return Result(date: date, precision: precision)
     }
 }

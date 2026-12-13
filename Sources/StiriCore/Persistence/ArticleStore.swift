@@ -145,6 +145,8 @@ public actor ArticleStore {
         try? db.execute("DELETE FROM articles WHERE published < ?", [.double(cutoff)])
         try? db.execute("DELETE FROM extracted WHERE date < ?", [.double(cutoff)])
         try? db.execute("DELETE FROM history WHERE date < ?", [.double(cutoff)])
+        // Fold the WAL back into the database and shrink it after the bulk deletes.
+        try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
     // MARK: Library
