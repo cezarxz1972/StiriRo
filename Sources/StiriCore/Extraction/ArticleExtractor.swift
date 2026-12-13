@@ -67,12 +67,15 @@ public enum ArticleExtractor {
             blocks.insert(.paragraph(leadText), at: 0)
         }
 
+        // Text pass: cross-promo, audience prompts, polls, tags, footers and orphan filler.
+        blocks = ReaderCleanup.clean(blocks)
+
         // The lead image is shown in the header; drop it from the body and collect a gallery.
         var gallery: [URL] = []
         blocks.removeAll { block in
             guard case .image(let imageURL, _) = block else { return false }
             if let leadImage, sameImage(imageURL, leadImage) { return true }
-            gallery.append(imageURL)
+            if !gallery.contains(where: { sameImage($0, imageURL) }) { gallery.append(imageURL) }
             return false
         }
 

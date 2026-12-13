@@ -60,6 +60,12 @@ final class AppModel {
     @ObservationIgnored private var latestAutoTask: Task<Void, Never>?
     private let wireService = LatestWireService()
 
+    // MARK: Source health
+
+    /// Passive per-outlet health (feed, Latest, archive), refreshed after each real fetch.
+    private(set) var sourceHealth: [SourceHealthReport] = []
+    private(set) var isCheckingSources = false
+
     // MARK: Authors
 
     /// Bylines found by background enrichment or the reader, keyed by article id.
@@ -256,7 +262,25 @@ final class AppModel {
         }
         await rerank()
         scheduleEnrichment()
+        await reloadSourceHealth()
         await evaluateAlerts()
+    }
+
+    /// Reads the passive health snapshots (no network).
+    func reloadSourceHealth() async {
+        sourceHealth = await SourceHealthTracker.shared.reports()
+    }
+
+    /// "Verifică toate sursele acum": one concurrent live pass over all outlets' feeds and
+    /// Latest layers (the results also update the feed), then the table is refreshed.
+    func checkAllSources() async {
+        guard !isCheckingSources else { return }
+        isCheckingSources = true
+        defer { isCheckingSources = false }
+        async let feeds: Void = refresh(policy: .forceRefresh)
+        async let latest: Void = refreshLatest()
+        _ = await (feeds, latest)
+        await reloadSourceHealth()
     }
 
     /// Manual refresh: feeds and the Latest wire together, then a brief result pill.
@@ -292,6 +316,7 @@ final class AppModel {
         let snapshot = await wireService.refresh(sources: NewsSource.allCases) { [weak self] source, _ in
             await MainActor.run { _ = self?.wireCompleted.insert(source) }
         }
+        await reloadSourceHealth()
         guard !snapshot.items.isEmpty else {
             wireFailed = snapshot.failedSources
             return
@@ -588,11 +613,17 @@ final class AppModel {
     }
 
     func openInSafari(_ article: Article) {
+        openURLInSafari(article.url)
+    }
+
+    /// Safari when installed, else the default browser. Only http(s) URLs are opened.
+    func openURLInSafari(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
         let safari = URL(fileURLWithPath: "/Applications/Safari.app")
         if FileManager.default.fileExists(atPath: safari.path(percentEncoded: false)) {
-            NSWorkspace.shared.open([article.url], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration())
+            NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration())
         } else {
-            NSWorkspace.shared.open(article.url)
+            NSWorkspace.shared.open(url)
         }
     }
 

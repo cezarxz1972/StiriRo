@@ -19,6 +19,7 @@ enum BlockWalker {
         let breaks = [
             "video recomandate", "recomandari", "recomandate", "citeste si", "citeste mai mult", "articole similare",
             "te-ar putea interesa", "te ar putea interesa", "mai multe stiri", "cele mai citite", "stiri similare", "vezi si",
+            "alte stiri", "nu rata", "articole recomandate", "comentarii", "lasa un comentariu", "pe aceeasi tema",
         ]
         return breaks.contains { normalized.hasPrefix($0) }
     }
@@ -76,22 +77,20 @@ enum BlockWalker {
         let candidates = ["data-src", "data-lazy-src", "data-original", "src"]
         guard let raw = candidates.lazy.compactMap({ try? img.attr($0) }).first(where: { !$0.isEmpty && !$0.hasPrefix("data:") }),
               let url = URL(string: raw, relativeTo: baseURL)?.absoluteURL else { return nil }
-        let lower = url.absoluteString.lowercased()
-        if lower.hasSuffix(".svg") || lower.hasSuffix(".gif") || lower.contains("logo") || lower.contains("icon") {
-            return nil
+        // Avatars, share icons, pixels and banners are recognised by URL, declared size, and the
+        // class / alt text of the image and its wrapper.
+        var attributes = ["class", "id", "alt"].compactMap { try? img.attr($0) }
+        if let parent = img.parent() {
+            attributes += ["class", "id"].compactMap { try? parent.attr($0) }
         }
-        if let width = Int((try? img.attr("width")) ?? ""), width < 200 { return nil }
-        return .image(url, caption: caption)
+        let width = Int((try? img.attr("width")) ?? "")
+        let height = Int((try? img.attr("height")) ?? "")
+        guard ReaderImageFilter.isEditorial(url, width: width, height: height, attributes: attributes) else { return nil }
+        return .image(url, caption: ReaderCleanup.cleanCaption(caption))
     }
 
-    /// Calls to action and cross-promo lines that survive the selector-based cleanup.
+    /// Calls to action, cross-promo lines and orphan filler that survive the selector cleanup.
     private static func isBoilerplate(_ text: String) -> Bool {
-        let normalized = RomanianText.normalize(text)
-        let phrases = [
-            "citeste si", "citeste mai mult", "urmareste", "abonea", "descarca aplicatia", "aboneaza",
-            "editor", "sursa foto", "foto: shutterstock", "foto shutterstock", "google news", "whatsapp",
-            "te-ar putea interesa", "vezi si", "click aici", "loading", "publicitate", "foto ", "video ",
-        ]
-        return normalized.count < 140 && phrases.contains { normalized.hasPrefix($0) || normalized == $0 }
+        ReaderCleanup.isBoilerplate(text) || ReaderCleanup.isOrphanFiller(text)
     }
 }

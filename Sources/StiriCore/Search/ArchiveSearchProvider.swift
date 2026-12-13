@@ -19,6 +19,25 @@ public enum ArchiveSearchProvider {
     public struct Endpoint: Sendable, Equatable {
         public var url: URL
         public var format: Format
+        /// `.primary` for the outlet's own search route, `.fallback` for secondary routes.
+        public var strategy: SourceStrategy = .primary
+        /// Results must contain the query words (routes that can answer with an unrelated page,
+        /// e.g. a WordPress `?s=` that serves the homepage when search is disabled).
+        public var requiresMatch = false
+
+        public init(url: URL, format: Format, strategy: SourceStrategy = .primary, requiresMatch: Bool = false) {
+            self.url = url
+            self.format = format
+            self.strategy = strategy
+            self.requiresMatch = requiresMatch
+        }
+
+        /// Short label for diagnostics ("hotnews.ro/wp-json/…").
+        public var label: String {
+            let host = url.host()?.replacing("www.", with: "") ?? ""
+            let first = url.pathComponents.dropFirst().first.map { "/\($0)" } ?? "/"
+            return host + first + (format == .wordpressJSON ? " (REST)" : "")
+        }
     }
 
     /// Endpoints to try in order for one page; the first that yields results wins.
@@ -28,26 +47,35 @@ public enum ArchiveSearchProvider {
         let page = max(1, page)
         let encoded = encode(q)
         let slug = topicSlug(q)
-        var urls: [(String, Format)] = []
+        var urls: [(String, Format, SourceStrategy, Bool)] = []
         switch source {
         case .digi24:
-            urls = [("https://www.digi24.ro/cautare?q=\(encoded)" + (page > 1 ? "&p=\(page)" : ""), .html)]
+            urls = [("https://www.digi24.ro/cautare?q=\(encoded)" + (page > 1 ? "&p=\(page)" : ""), .html, .primary, false)]
         case .hotnews:
-            urls = [("https://hotnews.ro/wp-json/wp/v2/posts?search=\(encoded)&page=\(page)&per_page=20&orderby=relevance"
-                + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json", .wordpressJSON)]
+            urls = [
+                ("https://hotnews.ro/wp-json/wp/v2/posts?search=\(encoded)&page=\(page)&per_page=20&orderby=relevance"
+                    + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json", .wordpressJSON, .primary, false),
+                // WordPress HTML search (verified December 2026), when the REST API is blocked.
+                ((page > 1 ? "https://hotnews.ro/page/\(page)/" : "https://hotnews.ro/") + "?s=\(encoded)", .html, .fallback, false),
+            ]
         case .observator:
-            urls = [("https://observatornews.ro/articole-despre/\(slug)/" + (page > 1 ? "?p=\(page)" : ""), .html)]
+            urls = [("https://observatornews.ro/articole-despre/\(slug)/" + (page > 1 ? "?p=\(page)" : ""), .html, .primary, false)]
         case .protv:
             urls = [
-                ("https://stirileprotv.ro/cautare/?q=\(encoded)" + (page > 1 ? "&page=\(page)" : ""), .html),
-                ("https://stirileprotv.ro/stiri-despre/\(slug.replacing("+", with: "-"))/" + (page > 1 ? "?page=\(page)" : ""), .html),
+                ("https://stirileprotv.ro/cautare/?q=\(encoded)" + (page > 1 ? "&page=\(page)" : ""), .html, .primary, false),
+                ("https://stirileprotv.ro/stiri-despre/\(slug.replacing("+", with: "-"))/" + (page > 1 ? "?page=\(page)" : ""), .html, .fallback, false),
             ]
         case .agerpres:
-            urls = [("https://agerpres.ro/search?q=\(encoded)" + (page > 1 ? "&page=\(page)" : ""), .html)]
+            urls = [("https://agerpres.ro/search?q=\(encoded)" + (page > 1 ? "&page=\(page)" : ""), .html, .primary, false)]
         case .kanald:
-            urls = [((page > 1 ? "https://www.kanald.ro/page/\(page)/" : "https://www.kanald.ro/") + "?s=\(encoded)", .html)]
+            urls = [
+                ((page > 1 ? "https://www.kanald.ro/page/\(page)/" : "https://www.kanald.ro/") + "?s=\(encoded)", .html, .primary, true),
+                ("https://www.kanald.ro/cautare?q=\(encoded)" + (page > 1 ? "&page=\(page)" : ""), .html, .fallback, true),
+            ]
         }
-        return urls.compactMap { string, format in URL(string: string).map { Endpoint(url: $0, format: format) } }
+        return urls.compactMap { string, format, strategy, requiresMatch in
+            URL(string: string).map { Endpoint(url: $0, format: format, strategy: strategy, requiresMatch: requiresMatch) }
+        }
     }
 
     /// Parses one response into articles (dates kept exactly; no cutoff).

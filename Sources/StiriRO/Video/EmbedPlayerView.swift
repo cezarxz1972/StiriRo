@@ -109,8 +109,8 @@ private struct EmbedWebView: NSViewRepresentable {
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.removeAllUserScripts()
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
-        // Unload the page (and its WebContent process work) right away.
-        if let blank = URL(string: "about:blank") { webView.load(URLRequest(url: blank)) }
+        // Unload the page (and its WebContent process work, media buffers) right away.
+        webView.loadHTMLString("", baseURL: nil)
         webView.removeFromSuperview()
     }
 }

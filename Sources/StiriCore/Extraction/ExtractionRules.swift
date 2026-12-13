@@ -71,5 +71,12 @@ struct ExtractionRules: Sendable {
         "[class*=comments]", "[class*=widget]", "[class*=sponsor]", "[class*=promo]", "[class*=taboola]",
         "[id*=taboola]", "[class*=outbrain]", "[class*=paywall]", "[class*=subscribe]", "[class*=follow]",
         "[class*=breadcrumb]", "[class*=tags]", "[class*=recommended]", "[class*=most-read]", "[class*=read-also]",
+        // Polls, comment placeholders, tag clouds, social embed wrappers and site footers.
+        "[class*=poll]", "[id*=poll]", "[class*=sondaj]", "[id*=sondaj]", "[class*=quiz]", "[class*=survey]",
+        "[class*=comment]", "#comments", "#disqus_thread", "[class*=disqus]", "[class*=tag-cloud]", "[class*=tagcloud]",
+        "[class*=post-tags]", "[class*=article-tags]", "[class*=citeste-si]", "[class*=vezi-si]", "[class*=alte-stiri]",
+        "[class*=google-news]", "[class*=gnews]", "[class*=whatsapp]", "[class*=telegram]", "[class*=app-download]",
+        "[class*=copyright]", "[class*=disclaimer]", "[class*=author-box]", "[class*=author-bio]", "[class*=avatar]",
+        ".twitter-tweet:not(:has(p))", ".instagram-media:not(:has(p))", ".tiktok-embed:not(:has(p))", ".fb-post",
     ]
 }
