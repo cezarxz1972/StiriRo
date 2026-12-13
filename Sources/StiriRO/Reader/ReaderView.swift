@@ -10,6 +10,9 @@ struct ReaderView: View {
     // is declared with the `State` property-wrapper type directly (see README).
     private let readerState: State<ReaderModel>
     private var reader: ReaderModel { readerState.wrappedValue }
+    /// Find in article (⌘F).
+    private let findState = State<ReaderFindModel>(initialValue: ReaderFindModel())
+    private var find: ReaderFindModel { findState.wrappedValue }
     /// Non-nil while web mode is on: the page and blocker profile it shows.
     private let webTargetState = State<WebModeTarget?>(initialValue: nil)
     private var webTarget: WebModeTarget? {
@@ -45,10 +48,22 @@ struct ReaderView: View {
                 WebModeContainer(url: webTarget.url, blocking: webTarget.blocking)
                     .id(webTarget)
             } else {
-                ReaderContent(article: article, reader: reader, story: model.story(containing: article)) {
+                ReaderContent(article: article, reader: reader, story: model.story(containing: article), find: find) {
                     isWebMode = true
                 }
+                .overlay(alignment: .top) {
+                    if find.isVisible {
+                        ReaderFindBar(find: find)
+                            .padding(.top, 10)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
             }
+        }
+        .onChange(of: model.findRequest) {
+            // ⌘F from the menu: only the reader on top of the stack answers.
+            guard model.currentArticle?.id == article.id, !isWebMode else { return }
+            withAnimation(.snappy(duration: 0.18)) { find.show() }
         }
         .background(Theme.canvas)
         .navigationTitle(article.source.displayName)
@@ -59,7 +74,9 @@ struct ReaderView: View {
             model.noteAuthor(reader.content?.author, for: article)
         }
         .onExitCommand {
-            if isWebMode {
+            if find.isVisible {
+                find.dismiss()
+            } else if isWebMode {
                 isWebMode = false
             } else if !model.path.isEmpty {
                 model.path.removeLast()
@@ -74,6 +91,14 @@ struct ReaderView: View {
                         .disabled(model.readerFontScale >= 1.6 || isWebMode)
                 }
                 .help("Dimensiunea textului (⌘− / ⌘+)")
+
+                Button("Caută în articol", systemImage: "magnifyingglass") {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        if find.isVisible { find.dismiss() } else { find.show() }
+                    }
+                }
+                .disabled(isWebMode)
+                .help("Caută în articol (⌘F)")
 
                 Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
                        systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
@@ -125,19 +150,42 @@ struct ReaderContent: View {
     let article: Article
     let reader: ReaderModel
     let story: RankedStory?
+    var find: ReaderFindModel?
     var onCleanWebMode: () -> Void = {}
 
     @Environment(AppModel.self) private var model
 
+    /// What the find bar searches: exactly the text on screen in this phase.
+    private var findSegments: [ArticleTextFinder.Segment] {
+        let title = reader.content?.title ?? article.title
+        switch reader.phase {
+        case .loading:
+            return ArticleTextFinder.segments(title: title, lead: article.summary, blocks: [])
+        case .loaded(let extracted):
+            return ArticleTextFinder.segments(title: title, blocks: extracted.blocks)
+        case .failed:
+            return ArticleTextFinder.segments(title: title, blocks: [.paragraph(article.summary)])
+        }
+    }
+
+    private func styled(_ text: String, _ segment: ArticleTextFinder.SegmentID) -> Text {
+        guard let find, find.bySegment[segment] != nil else { return Text(text) }
+        return Text(find.attributed(text, segment: segment))
+    }
+
     var body: some View {
         let scale = model.readerFontScale
         let content = reader.content
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 SourceWordmark(source: article.source, size: 14)
                     .padding(.top, 28)
+                    // Room for the floating find bar.
+                    .padding(.top, find?.isVisible == true ? 36 : 0)
 
-                Text(content?.title ?? article.title)
+                styled(content?.title ?? article.title, .title)
+                    .id(ReaderFindModel.scrollID(.title))
                     .displayFont(size: 34 * scale, weight: .bold)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -160,7 +208,8 @@ struct ReaderContent: View {
                 switch reader.phase {
                 case .loading:
                     if !article.summary.isEmpty {
-                        Text(article.summary)
+                        styled(article.summary, .lead)
+                            .id(ReaderFindModel.scrollID(.lead))
                             .font(.system(size: 19 * scale, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -169,7 +218,7 @@ struct ReaderContent: View {
                         Text("Se încarcă articolul complet…").foregroundStyle(.secondary)
                     }
                 case .loaded(let extracted):
-                    ReaderBlocksView(blocks: extracted.blocks, scale: scale)
+                    ReaderBlocksView(blocks: extracted.blocks, scale: scale, find: find)
                     if !extracted.gallery.isEmpty {
                         ReaderGallery(urls: extracted.gallery, source: article.source)
                     }
@@ -177,7 +226,7 @@ struct ReaderContent: View {
                         FallbackNotice(article: article)
                     }
                 case .failed:
-                    ReaderBlocksView(blocks: [.paragraph(article.summary)], scale: scale)
+                    ReaderBlocksView(blocks: [.paragraph(article.summary)], scale: scale, find: find)
                     FallbackNotice(article: article)
                 }
 
@@ -194,6 +243,15 @@ struct ReaderContent: View {
             .padding(.bottom, 60)
             .frame(maxWidth: .infinity)
         }
+        .onChange(of: find?.scrollRequest) {
+            guard let match = find?.currentMatch else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(ReaderFindModel.scrollID(match.segment), anchor: .center)
+            }
+        }
+        }
+        .onAppear { find?.setSegments(findSegments) }
+        .onChange(of: reader.phase) { find?.setSegments(findSegments) }
     }
 }
 

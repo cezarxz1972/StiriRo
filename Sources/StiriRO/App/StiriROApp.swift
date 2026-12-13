@@ -15,8 +15,9 @@ struct StiriROApp: App {
         // per-app AppKit accent preference is registered instead; users can still override it.
         UserDefaults.standard.register(defaults: ["AppleAccentColor": 0])
         // Memory budget (< 100 MB): every HTTP client in the app uses ephemeral sessions with no
-        // URLCache, so the shared cache (used only by system frameworks) is kept tiny.
-        URLCache.shared = URLCache(memoryCapacity: 1 * 1024 * 1024, diskCapacity: 8 * 1024 * 1024)
+        // URLCache, so the shared cache (used only by system frameworks) is capped at 4 MB in
+        // memory / 10 MB on disk, and emptied by the periodic cleanup.
+        URLCache.shared = URLCache(memoryCapacity: StorageBudget.httpMemoryBytes, diskCapacity: StorageBudget.httpDiskBytes)
     }
 
     var body: some Scene {
@@ -40,12 +41,27 @@ struct StiriROApp: App {
 
 /// Makes the SwiftPM executable behave like a regular app when launched outside a bundle.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Work to finish before quitting (a due cache cleanup, bounded to a few seconds).
+    @MainActor static var beforeTerminate: (@MainActor () async -> Void)?
+    private var isTerminating = false
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
+    }
+
+    /// Runs a due cleanup on quit, then terminates (never blocks longer than its time limit).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isTerminating, let work = Self.beforeTerminate else { return .terminateNow }
+        isTerminating = true
+        Task { @MainActor in
+            await work()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     /// Quits with the last window, unless background alert checks are on (Settings → Alerte):

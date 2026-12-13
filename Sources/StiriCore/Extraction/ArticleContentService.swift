@@ -26,7 +26,7 @@ public actor ArticleContentService {
         if extracted.leadImageURL == nil { extracted.leadImageURL = article.imageURL }
         if extracted.title.isEmpty { extracted.title = article.title }
         if extracted.method != .feedSummary {
-            await store?.storeExtracted(extracted, id: article.id)
+            await store?.storeExtracted(extracted, for: article)
         }
         return extracted
     }

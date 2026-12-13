@@ -10,6 +10,16 @@ import Foundation
 /// - Știrile ProTV `/cautare/?q=…`, Agerpres `/search?q=…`, Kanal D WordPress `/?s=…`: these paths
 ///   exist (robots rules name them) but could not be fetched from the build environment, so their
 ///   result markup is read by the generic listing parser, with a topic-archive fallback for ProTV.
+///
+/// Re-audited 13 Dec 2026 (for multi-page harvesting):
+/// - Digi24: 10 results per page, `&p=N` up to the last page (171 pages for "sedinta de guvern");
+///   diacritic-insensitive (`sedinta` and `ședința` both report 1,707 results, same order).
+/// - HotNews REST accepts `per_page=100` (the WordPress maximum); `sedinta` and `ședința` return
+///   the same posts, so its search is diacritic-insensitive.
+/// - Observator: 50 results per topic page, `?p=N`; the slug is folded so diacritics never matter.
+/// - ProTV `/cautare/` and Agerpres `/search` are robots-disallowed for the audit fetcher; Kanal D
+///   `/?s=` still answers with the homepage. Their diacritic handling is unknown, so a sparse
+///   answer to a query with diacritics is retried without them (see `ArchiveSearchService`).
 public enum ArchiveSearchProvider {
     public enum Format: Sendable, Equatable {
         case html
@@ -53,7 +63,7 @@ public enum ArchiveSearchProvider {
             urls = [("https://www.digi24.ro/cautare?q=\(encoded)" + (page > 1 ? "&p=\(page)" : ""), .html, .primary, false)]
         case .hotnews:
             urls = [
-                ("https://hotnews.ro/wp-json/wp/v2/posts?search=\(encoded)&page=\(page)&per_page=20&orderby=relevance"
+                ("https://hotnews.ro/wp-json/wp/v2/posts?search=\(encoded)&page=\(page)&per_page=\(hotnewsPageSize)&orderby=relevance"
                     + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json", .wordpressJSON, .primary, false),
                 // WordPress HTML search (verified December 2026), when the REST API is blocked.
                 ((page > 1 ? "https://hotnews.ro/page/\(page)/" : "https://hotnews.ro/") + "?s=\(encoded)", .html, .fallback, false),
@@ -76,6 +86,37 @@ public enum ArchiveSearchProvider {
         return urls.compactMap { string, format, strategy, requiresMatch in
             URL(string: string).map { Endpoint(url: $0, format: format, strategy: strategy, requiresMatch: requiresMatch) }
         }
+    }
+
+    /// HotNews REST page size: the WordPress maximum, so one request covers 100 posts.
+    public static let hotnewsPageSize = 100
+
+    /// Results a full page carries; a page with fewer means the outlet has no more.
+    /// Slightly below the real page size so a card the parser skips never ends paging early.
+    public static func fullPageThreshold(for source: NewsSource) -> Int {
+        switch source {
+        case .hotnews: hotnewsPageSize
+        case .observator: 40   // 50 per page (verified)
+        case .digi24: 8        // 10 per page (verified)
+        case .protv, .agerpres, .kanald: 8
+        }
+    }
+
+    /// Outlets whose server search may treat "ședința" and "sedinta" differently (not verified
+    /// insensitive), so a sparse answer is retried with the diacritic-free query.
+    public static func mayBeDiacriticSensitive(_ source: NewsSource) -> Bool {
+        switch source {
+        case .digi24, .hotnews, .observator: false
+        case .protv, .agerpres, .kanald: true
+        }
+    }
+
+    /// The query without diacritics, keeping its words ("Ședința Guvernului" → "sedinta guvernului"),
+    /// or nil when it has none to remove.
+    public static func asciiVariant(of query: String) -> String? {
+        let folded = RomanianText.normalize(query).split(separator: " ").joined(separator: " ")
+        let plain = query.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ")
+        return folded != plain && !folded.isEmpty ? folded : nil
     }
 
     /// Parses one response into articles (dates kept exactly; no cutoff).

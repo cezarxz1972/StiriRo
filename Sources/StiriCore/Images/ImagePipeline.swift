@@ -156,4 +156,13 @@ public actor ImagePipeline {
     public func diskBytes() async -> Int {
         await disk.totalBytes()
     }
+
+    /// Periodic maintenance: TTL + size cap on the thumbnail cache. Returns files removed.
+    public func trimDisk(maxBytes: Int, now: Date = .now) async -> Int {
+        await disk.trim(maxBytes: maxBytes, now: now)
+    }
+
+    public func clearDisk() async {
+        await disk.removeAll()
+    }
 }

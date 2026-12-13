@@ -25,6 +25,12 @@ struct AppCommands: Commands {
         }
 
         CommandMenu("Articol") {
+            Button("Caută în articol…") { model.requestFind() }
+                .keyboardShortcut("f")
+                .disabled(model.currentArticle == nil)
+
+            Divider()
+
             Button("Deschide în Safari") {
                 if let article = model.currentArticle { model.openInSafari(article) }
             }

@@ -1,13 +1,19 @@
 import CryptoKit
 import Foundation
 
-/// Compressed image bytes on disk with an LRU size cap (100 MB by default).
+/// Compressed image bytes on disk with an LRU size cap (25 MB by default) and a 3-day TTL:
+/// a thumbnail not shown for three days is deleted at the next trim.
 public actor DiskImageCache {
+    public static let defaultByteLimit = 25 * 1024 * 1024
+    public static let defaultTTL: TimeInterval = 3 * 24 * 3600
+
     private let directory: URL
-    private let byteLimit: Int
+    private var byteLimit: Int
+    private let ttl: TimeInterval
     private var writesSinceTrim = 0
 
-    public init(directory: URL, byteLimit: Int = 100 * 1024 * 1024) {
+    public init(directory: URL, byteLimit: Int = DiskImageCache.defaultByteLimit, ttl: TimeInterval = DiskImageCache.defaultTTL) {
+        self.ttl = ttl
         self.directory = directory
         self.byteLimit = byteLimit
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -34,24 +40,18 @@ public actor DiskImageCache {
         }
     }
 
-    /// Deletes least-recently-used files until the directory is under the byte limit.
-    public func trim() {
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: keys, options: .skipsHiddenFiles
-        ) else { return }
+    /// Deletes thumbnails unused for longer than the TTL, then least-recently-used files until
+    /// the directory is under the byte limit. Returns files removed.
+    @discardableResult
+    public func trim(now: Date = .now) -> Int {
+        CacheDirectoryJanitor.evict(directory, maxBytes: byteLimit, ttl: ttl, now: now).filesRemoved
+    }
 
-        var entries = files.compactMap { file -> (URL, Int, Date)? in
-            guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
-            return (file, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
-        }
-        var total = entries.reduce(0) { $0 + $1.1 }
-        guard total > byteLimit else { return }
-        entries.sort { $0.2 < $1.2 }
-        for (file, size, _) in entries where total > byteLimit {
-            try? FileManager.default.removeItem(at: file)
-            total -= size
-        }
+    /// Applies a new ceiling (Settings › Stocare) and trims to it.
+    @discardableResult
+    public func trim(maxBytes: Int, now: Date = .now) -> Int {
+        byteLimit = min(maxBytes, Self.defaultByteLimit)
+        return trim(now: now)
     }
 
     public func removeAll() {
@@ -60,8 +60,7 @@ public actor DiskImageCache {
     }
 
     public func totalBytes() -> Int {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        CacheDirectoryJanitor.totalBytes(directory)
     }
 
     private func fileURL(for url: URL) -> URL {

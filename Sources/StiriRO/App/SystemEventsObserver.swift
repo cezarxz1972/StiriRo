@@ -30,6 +30,14 @@ struct SystemEventsObserver: View {
                     await ImagePipeline.shared.purgeMemory()
                 }
             }
+            // Periodic cache cleanup piggybacks on the app going to the background (no timers).
+            for name in [NSApplication.didHideNotification, NSApplication.didResignActiveNotification] {
+                group.addTask {
+                    for await _ in center.notifications(named: name) {
+                        await model.storage.appWentToBackground()
+                    }
+                }
+            }
             // Latest auto-refresh and author enrichment run only while the app is visible and active.
             for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
                          NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,

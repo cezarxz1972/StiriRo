@@ -31,9 +31,14 @@ struct SearchResultsView: View {
                     }
                 } else {
                     ForEach(search.results) { article in
-                        ArticleRow(article: article) {
-                            Text(search.dateQuery == nil ? RomanianDate.smart(article.publishedAt) : RomanianDate.dayAndTime(article.publishedAt))
-                                .help(RomanianDate.full(article.publishedAt))
+                        VStack(alignment: .leading, spacing: 4) {
+                            ArticleRow(article: article) {
+                                Text(search.dateQuery == nil ? RomanianDate.smart(article.publishedAt) : RomanianDate.dayAndTime(article.publishedAt))
+                                    .help(RomanianDate.full(article.publishedAt))
+                            }
+                            if let snippet = search.snippets[article.id] {
+                                BodySnippetLine(snippet: snippet)
+                            }
                         }
                     }
                     footer(search)
@@ -129,7 +134,7 @@ struct SearchResultsView: View {
                     ProgressView().controlSize(.mini)
                     Text("arhive…").font(.caption).foregroundStyle(.secondary)
                 } else if !search.results.isEmpty {
-                    Text("\(search.results.count) rezultate · toate datele")
+                    Text("\(search.totalAcrossSources) rezultate · toate datele")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -142,11 +147,15 @@ struct SearchResultsView: View {
         VStack(alignment: .leading, spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    FilterChip(title: "Toate sursele", isOn: search.query.sources.isEmpty) {
+                    let counted = search.dateQuery == nil && !search.query.isEmpty
+                    FilterChip(title: counted ? "Toate (\(search.totalAcrossSources))" : "Toate sursele",
+                               isOn: search.query.sources.isEmpty) {
                         search.selectSource(nil)
                     }
                     ForEach(NewsSource.allCases) { source in
-                        FilterChip(title: source.displayName, source: source, isOn: search.query.sources == [source]) {
+                        FilterChip(title: counted ? "\(source.displayName) (\(search.countsBySource[source] ?? 0))" : source.displayName,
+                                   source: source, isOn: search.query.sources == [source],
+                                   status: counted ? search.sourceProgress[source]?.state : nil) {
                             search.selectSource(source)
                         }
                     }
@@ -168,13 +177,48 @@ struct SearchResultsView: View {
             .labelsHidden()
             if search.dateQuery != nil {
                 archiveNotes(search)
-            } else if !search.failedSources.isEmpty {
-                Text("Arhive indisponibile acum: \(search.failedSources.map(\.displayName).sorted().formatted())")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            } else if !search.query.isEmpty {
+                coverage(search)
             }
         }
         .padding(.bottom, 6)
+    }
+
+    /// Per-outlet coverage: one status per outlet (never a silent drop), "Reîncearcă" on a failure,
+    /// and the deep scan control with its live counter.
+    @ViewBuilder
+    private func coverage(_ search: SearchModel) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(NewsSource.allCases) { source in
+                if case .failed(let reason) = search.sourceProgress[source]?.state {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("\(source.displayName): \(reason)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Reîncearcă") { search.retry(source) }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                if search.isDeepScanning {
+                    ProgressView().controlSize(.small)
+                    Text("Scanare profundă: \(search.deepScanPages) pagini · \(search.totalAcrossSources) rezultate")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button("Oprește scanarea", systemImage: "stop.circle", action: search.stopDeepScan)
+                        .controlSize(.small)
+                } else if search.canDeepScan {
+                    Button("Scanează profund arhiva (toate paginile)", systemImage: "square.stack.3d.down.right") {
+                        search.startDeepScan()
+                    }
+                    .controlSize(.small)
+                    .help("Parcurge până la \(SearchModel.deepScanPages) pagini în plus de la fiecare sursă; rezultatele se indexează local (doar titlu, rezumat, autor, dată și link).")
+                }
+            }
+        }
     }
 
     /// A day has no relevance order unless keywords were typed.
@@ -224,18 +268,21 @@ struct SearchResultsView: View {
     }
 }
 
-/// Capsule filter pill with an optional provider mark.
+/// Capsule filter pill with an optional provider mark and archive status
+/// (spinner, ✓ complet, + mai multe pagini, ⚠ eșuat).
 struct FilterChip: View {
     let title: String
     var source: NewsSource?
     let isOn: Bool
+    var status: SourceHarvestState?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let source { SourceMark(source: source, size: 14) }
-                Text(title)
+                Text(title).monospacedDigit()
+                statusMark
             }
             .font(.callout.weight(isOn ? .semibold : .regular))
             .padding(.horizontal, 10)
@@ -246,6 +293,70 @@ struct FilterChip: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+        .help(statusHelp)
+    }
+
+    @ViewBuilder
+    private var statusMark: some View {
+        switch status {
+        case .loading:
+            ProgressView().controlSize(.mini)
+        case .complete:
+            Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(isOn ? Color.white : Color.green)
+        case .hasMore:
+            Image(systemName: "plus").font(.caption2.weight(.bold)).foregroundStyle(isOn ? Color.white : Color.secondary)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+        case .idle, nil:
+            EmptyView()
+        }
+    }
+
+    private var statusHelp: String {
+        switch status {
+        case .loading: "Se caută…"
+        case .complete: "✓ complet: toate rezultatele acestei surse"
+        case .hasMore: "+ mai multe pagini disponibile"
+        case .failed(let reason): "Sursa nu a răspuns: \(reason)"
+        case .idle, nil: ""
+        }
+    }
+}
+
+/// "În text: … context **match** context …" under a result found only in the cached body.
+struct BodySnippetLine: View {
+    let snippet: IndexedSearchHit.BodySnippet
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("În text")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.secondary, in: .capsule)
+            Text(highlighted)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.leading, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var highlighted: AttributedString {
+        let text = snippet.text
+        var attributed = AttributedString(text)
+        let characters = attributed.characters
+        let lowerOffset = text.distance(from: text.startIndex, to: snippet.highlight.lowerBound)
+        let length = text.distance(from: snippet.highlight.lowerBound, to: snippet.highlight.upperBound)
+        guard lowerOffset + length <= characters.count else { return attributed }
+        let lower = characters.index(characters.startIndex, offsetBy: lowerOffset)
+        let upper = characters.index(lower, offsetBy: length)
+        attributed[lower..<upper].backgroundColor = Color.yellow.opacity(0.38)
+        attributed[lower..<upper].foregroundColor = .primary
+        return attributed
     }
 }
 

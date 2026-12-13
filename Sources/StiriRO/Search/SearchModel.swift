@@ -2,9 +2,13 @@ import Foundation
 import Observation
 import StiriCore
 
-/// All-time search: instant local matches (feed cache, library, earlier archive hits) followed,
-/// after a 400 ms debounce, by every outlet's remote archive search. Typing, Esc or clearing
-/// cancels whatever is in flight.
+/// All-time search: instant local matches from the FTS5 index (feed cache, library, earlier
+/// archive hits, cached bodies; prefix and mid-word) followed, after a 400 ms debounce, by pages
+/// 1–3 of every outlet's remote archive search, fetched concurrently and stopping early per
+/// outlet. "Scanează profund arhiva" pages on (up to 15 pages per outlet) until stopped or
+/// exhausted. Every remote hit is indexed locally (metadata only). Typing, Esc or clearing
+/// cancels whatever is in flight. Each outlet shows its own count and status; a failing one
+/// gets "Reîncearcă" instead of disappearing.
 ///
 /// A query naming one calendar day ("5 dec 2023", "05.12.2023", "ieri", optionally with
 /// keywords) switches to the date archive: cached articles of that day at once, then every
@@ -26,15 +30,35 @@ final class SearchModel {
     private(set) var sourceStatuses: [NewsSource: SourceArchiveStatus] = [:]
     /// Date-archive matches before local paging.
     private(set) var totalCount = 0
+    /// Per-outlet paging state of the keyword search (chips and status row).
+    private(set) var sourceProgress: [NewsSource: SourceHarvestStatus] = [:]
+    /// Results per outlet across every outlet (chip counts), independent of the outlet filter.
+    private(set) var countsBySource: [NewsSource: Int] = [:]
+    private(set) var totalAcrossSources = 0
+    /// Body-only local matches: one highlighted context line per article id.
+    private(set) var snippets: [String: IndexedSearchHit.BodySnippet] = [:]
+    private(set) var isDeepScanning = false
+    /// Pages fetched during the running deep scan (live counter).
+    private(set) var deepScanPages = 0
 
     @ObservationIgnored private var local: [Article] = []
     @ObservationIgnored private var remote: [Article] = []
-    @ObservationIgnored private var page = 1
     @ObservationIgnored private var sourcesWithMore: Set<NewsSource> = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var moreTask: Task<Void, Never>?
     @ObservationIgnored private var visibleLimit = SearchModel.datePageSize
     private static let datePageSize = 40
+    /// Local index page size (LIMIT/OFFSET in SQLite; never the whole index in memory).
+    private static let localPageSize = 200
+    /// Pages per outlet on a normal search, and per deep-scan run.
+    static let initialPages = 3
+    static let deepScanPages = 15
+    @ObservationIgnored private var ledger = ArchiveHarvestLedger()
+    @ObservationIgnored private var localOffset = 0
+    @ObservationIgnored private var localHasMore = false
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var deepTask: Task<Void, Never>?
+    @ObservationIgnored private var retryTasks: [NewsSource: Task<Void, Never>] = [:]
 
     private let store: ArticleStore?
     private let service = ArchiveSearchService()
@@ -76,13 +100,9 @@ final class SearchModel {
         let sources: Set<NewsSource> = source.map { [$0] } ?? []
         guard sources != query.sources else { return }
         query.sources = sources
-        if dateQuery != nil {
-            // The whole day is already loaded for every outlet: filter locally.
-            visibleLimit = Self.datePageSize
-            recompute()
-        } else {
-            restart()
-        }
+        // Every outlet is searched (and the whole day loaded) regardless of the chip: filter locally.
+        visibleLimit = Self.datePageSize
+        recompute()
     }
 
     /// Search text for the same keywords `offset` days away, or nil past today.
@@ -96,8 +116,13 @@ final class SearchModel {
     func cancel() {
         task?.cancel()
         moreTask?.cancel()
+        cancelBackgroundWork()
         task = nil
         moreTask = nil
+        sourceProgress = [:]
+        countsBySource = [:]
+        totalAcrossSources = 0
+        snippets = [:]
         query.text = ""
         local = []
         remote = []
@@ -114,12 +139,26 @@ final class SearchModel {
 
     // MARK: Searching
 
+    private func cancelBackgroundWork() {
+        generation += 1
+        deepTask?.cancel()
+        deepTask = nil
+        for task in retryTasks.values { task.cancel() }
+        retryTasks = [:]
+        isDeepScanning = false
+        deepScanPages = 0
+    }
+
     private func restart() {
         task?.cancel()
         moreTask?.cancel()
+        cancelBackgroundWork()
         isLoadingMore = false
+        sourceProgress = [:]
+        snippets = [:]
+        localOffset = 0
+        localHasMore = false
         remote = []
-        page = 1
         sourcesWithMore = []
         failedSources = []
         canLoadMore = false
@@ -136,32 +175,133 @@ final class SearchModel {
         }
         dateQuery = nil
         totalCount = 0
-        let query = query
+        // Every outlet is searched; the chips filter locally.
+        var allSources = query
+        allSources.sources = []
+        let query = allSources
+        let sources = NewsSource.allCases
+        ledger = ArchiveHarvestLedger(sources: sources)
+        sourceProgress = ledger.statuses
+        let generation = generation
         isSearchingRemote = true
         task = Task { [weak self, store, service] in
-            // 1. Local, no date cutoff, after a tiny debounce: the store is an actor, so without
-            // it fast typing would queue one full local scan per keystroke behind each other.
+            // 1. Local index, no date cutoff, after a tiny debounce: the store is an actor, so
+            // without it fast typing would queue one query per keystroke behind each other.
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
-            let local: [Article]
             if let store {
-                local = await store.searchLocal(query)
+                let hits = await store.searchIndex(query, limit: Self.localPageSize)
+                guard !Task.isCancelled else { return }
+                self.applyLocal(hits, append: false)
             } else {
-                local = self.searchFallback(query)
+                self.local = self.searchFallback(query)
             }
-            guard !Task.isCancelled else { return }
-            self.local = local
             self.recompute()
 
-            // 2. Remote archives after the debounce (400 ms from the keystroke in all).
+            // 2. Remote archives after the debounce (400 ms from the keystroke in all):
+            // pages 1–3 per outlet, concurrently, each outlet stopping once it runs out.
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled else { return }
-            let page = await service.search(query, page: 1)
-            guard !Task.isCancelled else { return }
-            self.apply(page)
+            for source in sources { self.sourceProgress[source]?.state = .loading }
+            let ledger = await service.harvest(query, sources: sources, maxPages: Self.initialPages) { [weak self] update in
+                await self?.ingest(update, generation: generation)
+            }
+            guard !Task.isCancelled, generation == self.generation else { return }
+            self.finishHarvest(ledger)
             self.isSearchingRemote = false
             self.remoteFinished = true
-            await store?.storeArchive(page.articles)
+        }
+    }
+
+    private func applyLocal(_ hits: [IndexedSearchHit], append: Bool) {
+        let articles = hits.map(\.article)
+        local = append ? SearchMatcher.merge(local: local, remote: articles) : articles
+        for hit in hits { if let snippet = hit.bodySnippet { snippets[hit.article.id] = snippet } }
+        localOffset += hits.count
+        localHasMore = hits.count >= Self.localPageSize
+    }
+
+    /// One outlet's page landed: merge, index locally (metadata only), update its chip.
+    private func ingest(_ update: ArchiveHarvestUpdate, generation: Int) {
+        guard generation == self.generation, dateQuery == nil else { return }
+        sourceProgress[update.source] = update.status
+        if isDeepScanning { deepScanPages += 1 }
+        guard !update.articles.isEmpty else { return }
+        remote = SearchMatcher.merge(local: remote, remote: update.articles)
+        recompute()
+        let articles = update.articles
+        Task { [store] in await store?.storeArchive(articles) }
+    }
+
+    private func finishHarvest(_ ledger: ArchiveHarvestLedger) {
+        self.ledger = ledger
+        sourceProgress = ledger.statuses
+        failedSources = Set(ledger.statuses.filter { $0.value.state.isFailed }.map(\.key))
+        sourcesWithMore = Set(ledger.statuses.compactMap { $0.value.state == .hasMore ? $0.key : nil })
+        canLoadMore = !sourcesWithMore.isEmpty || localHasMore
+    }
+
+    // MARK: Deep scan and retry
+
+    /// "Scanează profund arhiva (toate paginile)": pages every outlet that still has more (or
+    /// failed) up to 15 more pages, with a live counter; "Oprește scanarea" cancels.
+    func startDeepScan() {
+        guard dateQuery == nil, !query.isEmpty, !isDeepScanning else { return }
+        let sources = NewsSource.allCases.filter { ledger.status($0).canContinue }
+        guard !sources.isEmpty else { return }
+        var allSources = query
+        allSources.sources = []
+        let query = allSources, generation = generation, start = ledger
+        isDeepScanning = true
+        deepScanPages = 0
+        for source in sources { sourceProgress[source]?.state = .loading }
+        deepTask = Task { [weak self, service] in
+            var ledger = start
+            for source in sources { ledger.resetFailure(source) }
+            let result = await service.harvest(query, sources: sources, ledger: ledger, maxPages: Self.deepScanPages) { [weak self] update in
+                await self?.ingest(update, generation: generation)
+            }
+            guard let self, generation == self.generation else { return }
+            self.finishHarvest(result)
+            self.isDeepScanning = false
+        }
+    }
+
+    func stopDeepScan() {
+        deepTask?.cancel()
+        deepTask = nil
+        isDeepScanning = false
+        // Outlets cut off mid-page show as resumable at once; the cancelled scan then hands
+        // back its ledger (pages already fetched are kept).
+        for (source, status) in sourceProgress where status.state == .loading {
+            sourceProgress[source]?.state = status.pagesFetched > 0 ? .hasMore : .idle
+        }
+    }
+
+    var canDeepScan: Bool {
+        dateQuery == nil && !query.isEmpty && remoteFinished
+            && NewsSource.allCases.contains { ledger.status($0).canContinue }
+    }
+
+    /// "Reîncearcă" on one outlet's chip: the page that failed, then onwards (3 pages).
+    func retry(_ source: NewsSource) {
+        guard dateQuery == nil, !query.isEmpty else { return }
+        var allSources = query
+        allSources.sources = []
+        let query = allSources, generation = generation
+        var start = ledger
+        start.resetFailure(source)
+        sourceProgress[source]?.state = .loading
+        failedSources.remove(source)
+        retryTasks[source]?.cancel()
+        retryTasks[source] = Task { [weak self, service] in
+            let result = await service.harvest(query, sources: [source], ledger: start, maxPages: Self.initialPages) { [weak self] update in
+                await self?.ingest(update, generation: generation)
+            }
+            guard let self, generation == self.generation else { return }
+            self.ledger.adopt(result, for: source)
+            self.finishHarvest(self.ledger)
+            self.retryTasks[source] = nil
         }
     }
 
@@ -199,7 +339,8 @@ final class SearchModel {
         }
     }
 
-    /// "Încarcă mai multe rezultate": the next page from outlets that still have more.
+    /// "Încarcă mai multe rezultate": the next local index page plus one more page from every
+    /// outlet that still has more.
     func loadMore() {
         if dateQuery != nil {
             guard canLoadMore else { return }
@@ -207,32 +348,31 @@ final class SearchModel {
             recompute()
             return
         }
-        guard canLoadMore, !isLoadingMore else { return }
+        guard canLoadMore, !isLoadingMore, !isDeepScanning else { return }
         isLoadingMore = true
-        page += 1
-        let query = query, next = page
-        let sources = query.activeSources.filter(sourcesWithMore.contains)
+        var allSources = query
+        allSources.sources = []
+        let query = allSources, generation = generation, offset = localOffset, start = ledger
+        let wantsLocal = localHasMore
+        let sources = NewsSource.allCases.filter(sourcesWithMore.contains)
         moreTask = Task { [weak self, store, service] in
-            let result = await service.search(query, page: next, sources: sources)
-            // A newer query (restart) cancels this task; the text check also covers a page that
-            // finished in the same main-actor turn as the keystroke.
-            guard !Task.isCancelled, let self, self.query.text == query.text, self.dateQuery == nil else { return }
-            self.sourcesWithMore = result.sourcesWithMore
-            self.failedSources.formUnion(result.failedSources)
-            self.remote = SearchMatcher.merge(local: self.remote, remote: result.articles)
-            self.canLoadMore = !result.sourcesWithMore.isEmpty
+            if wantsLocal, let store {
+                let hits = await store.searchIndex(query, limit: Self.localPageSize, offset: offset)
+                guard !Task.isCancelled, let self, generation == self.generation else { return }
+                self.applyLocal(hits, append: true)
+                self.recompute()
+            }
+            var ledger = start
+            if !sources.isEmpty {
+                ledger = await service.harvest(query, sources: sources, ledger: start, maxPages: 1) { [weak self] update in
+                    await self?.ingest(update, generation: generation)
+                }
+            }
+            // A newer query (restart) bumps the generation and cancels this task.
+            guard !Task.isCancelled, let self, generation == self.generation, self.dateQuery == nil else { return }
+            self.finishHarvest(ledger)
             self.isLoadingMore = false
-            self.recompute()
-            await store?.storeArchive(result.articles)
         }
-    }
-
-    private func apply(_ page: ArchiveSearchPage) {
-        remote = page.articles
-        sourcesWithMore = page.sourcesWithMore
-        failedSources = page.failedSources
-        canLoadMore = !page.sourcesWithMore.isEmpty
-        recompute()
     }
 
     private func recompute() {
@@ -240,12 +380,19 @@ final class SearchModel {
             recomputeDateArchive(dateQuery)
             return
         }
-        let filteredRemote = remote.filter { article in
-            guard query.sources.isEmpty || query.sources.contains(article.source) else { return false }
-            // Outlets matched "Toate" server-side (often on body text); title/author modes are strict.
-            return query.mode == .all || SearchMatcher.matches(article, query: query)
+        // Outlets matched "Toate" server-side (often on body text); title/author modes are strict.
+        let modeRemote = query.mode == .all ? remote : remote.filter { article in
+            var unfiltered = query
+            unfiltered.sources = []
+            return SearchMatcher.matches(article, query: unfiltered)
         }
-        results = SearchMatcher.sorted(SearchMatcher.merge(local: local, remote: filteredRemote), query: query)
+        let everything = SearchMatcher.merge(local: local, remote: modeRemote)
+        var counts: [NewsSource: Int] = [:]
+        for article in everything { counts[article.source, default: 0] += 1 }
+        countsBySource = counts
+        totalAcrossSources = everything.count
+        let filtered = query.sources.isEmpty ? everything : everything.filter { query.sources.contains($0.source) }
+        results = SearchMatcher.sorted(filtered, query: query)
     }
 
     private func recomputeDateArchive(_ date: DateQuery) {

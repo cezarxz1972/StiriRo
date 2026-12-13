@@ -1,15 +1,19 @@
 import StiriCore
 import SwiftUI
 
-/// Renders extracted article blocks with comfortable editorial typography.
+/// Renders extracted article blocks with comfortable editorial typography. With an active find
+/// (⌘F), matches are highlighted through `AttributedString` only: image and video views keep
+/// their identity, so finding text never reloads an image or resets a player.
 struct ReaderBlocksView: View {
     let blocks: [ArticleBlock]
     let scale: Double
+    var find: ReaderFindModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16 * scale) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                ReaderBlock(block: block, scale: scale)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                ReaderBlock(block: block, scale: scale, index: index, find: find)
+                    .id(ReaderFindModel.scrollID(.block(index)))
             }
         }
         .textSelection(.enabled)
@@ -19,23 +23,31 @@ struct ReaderBlocksView: View {
 private struct ReaderBlock: View {
     let block: ArticleBlock
     let scale: Double
+    var index = 0
+    var find: ReaderFindModel?
+
+    /// Plain text, or highlighted when this block has find matches.
+    private func styled(_ text: String) -> Text {
+        guard let find, find.bySegment[.block(index)] != nil else { return Text(text) }
+        return Text(find.attributed(text, segment: .block(index)))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             switch block {
             case .paragraph(let text):
-                Text(text)
+                styled(text)
                     .font(.system(size: 18 * scale))
                     .lineSpacing(6 * scale)
             case .heading(let text):
-                Text(text)
+                styled(text)
                     .displayFont(size: 22 * scale, weight: .bold)
                     .padding(.top, 6)
                     .accessibilityAddTraits(.isHeader)
             case .quote(let text):
                 HStack(alignment: .top, spacing: 12) {
                     Capsule().fill(Theme.accent).frame(width: 3)
-                    Text(text)
+                    styled(text)
                         .font(.system(size: 19 * scale, weight: .medium, design: .serif))
                         .italic()
                         .foregroundStyle(.secondary)
@@ -43,7 +55,7 @@ private struct ReaderBlock: View {
             case .listItem(let text):
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("•").foregroundStyle(Theme.accent)
-                    Text(text).font(.system(size: 18 * scale))
+                    styled(text).font(.system(size: 18 * scale))
                 }
             case .image(let url, let caption):
                 VStack(alignment: .leading, spacing: 6) {
@@ -51,7 +63,7 @@ private struct ReaderBlock: View {
                         .aspectRatio(16 / 10, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 10))
                     if let caption {
-                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                        styled(caption).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }

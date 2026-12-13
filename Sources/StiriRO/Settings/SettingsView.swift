@@ -16,6 +16,10 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") {
                 generalForm
             }
+            Tab("Stocare", systemImage: "internaldrive") {
+                StorageSettingsView()
+                    .frame(width: 560)
+            }
             Tab("Surse", systemImage: "antenna.radiowaves.left.and.right") {
                 SourceHealthView()
                     .frame(width: 560, height: 420)
@@ -58,15 +62,9 @@ struct SettingsView: View {
             Section("Spațiu local") {
                 LabeledContent("Imagini în cache", value: diskBytes.formatted(.byteCount(style: .file)))
                 HStack {
-                    Button("Golește cache-ul de imagini") {
-                        Task {
-                            await model.clearCaches()
-                            diskBytes = await ImagePipeline.shared.diskBytes()
-                        }
-                    }
                     Button("Golește istoricul", role: .destructive, action: model.clearHistory)
                 }
-                Text("Articolele mai vechi de 7 zile sunt șterse automat. Articolele salvate se păstrează.")
+                Text("Limitele de stocare și curățarea automată sunt în fila Stocare. Articolele salvate se păstrează mereu.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
