@@ -4,6 +4,7 @@ import SwiftUI
 /// Main window: translucent sidebar + detail navigation stack (feed → reader).
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var model = model
@@ -33,6 +34,11 @@ struct ContentView: View {
         .tint(Theme.accent)
         .frame(minWidth: 820, minHeight: 560)
         .task { await model.start() }
+        .onAppear {
+            // Lets a notification click reopen the window after it was closed (background alerts).
+            let openWindow = openWindow
+            model.openMainWindow = { openWindow(id: "main") }
+        }
         .background(SystemEventsObserver())
     }
 }

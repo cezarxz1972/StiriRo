@@ -31,16 +31,40 @@ struct AppCommands: Commands {
             .keyboardShortcut("o")
             .disabled(model.currentArticle == nil)
 
-            Button("Copiază link") {
-                if let article = model.currentArticle { model.copyLink(article) }
+            Button("Copiază referința") {
+                if let article = model.currentArticle { model.copy(.reference, article) }
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
             .disabled(model.currentArticle == nil)
 
-            Button(model.currentArticle.map(model.isSaved) == true ? "Elimină din salvate" : "Salvează") {
+            Button("Copiază link Markdown") {
+                if let article = model.currentArticle { model.copy(.markdownLink, article) }
+            }
+            .disabled(model.currentArticle == nil)
+
+            Button("Copiază textul curat al articolului") {
+                if let article = model.currentArticle { model.copy(.cleanText, article) }
+            }
+            .disabled(model.currentArticle == nil)
+
+            Button("Copiază link") {
+                if let article = model.currentArticle { model.copyLink(article) }
+            }
+            .keyboardShortcut("c", modifiers: [.command, .option])
+            .disabled(model.currentArticle == nil)
+
+            Divider()
+
+            Button(model.currentArticle.map(model.isSaved) == true ? "Șterge din salvate" : "Salvează pentru mai târziu") {
                 if let article = model.currentArticle { model.toggleSaved(article) }
             }
             .keyboardShortcut("s")
+            .disabled(model.currentArticle == nil)
+
+            Button(model.currentArticle.map(model.isRead) == true ? "Marchează ca necitit" : "Marchează ca citit") {
+                if let article = model.currentArticle { model.toggleRead(article) }
+            }
+            .keyboardShortcut("u", modifiers: [.command, .shift])
             .disabled(model.currentArticle == nil)
 
             Divider()

@@ -14,7 +14,9 @@ struct TodayLayout {
         var id: NewsCategory { category }
     }
 
-    var isEmpty: Bool { hero.isEmpty }
+    var isEmpty: Bool {
+        hero.isEmpty && split.isEmpty && multiSource.isEmpty && latest.isEmpty && categories.isEmpty
+    }
 
     init() {}
 

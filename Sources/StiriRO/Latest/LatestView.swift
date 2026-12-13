@@ -14,9 +14,15 @@ struct LatestView: View {
             LazyVStack(alignment: .leading, spacing: 8) {
                 header(autoRefresh: $model.latestAutoRefresh)
                 sourcePills
+                QuickFilterBar()
+                    .padding(.bottom, 6)
 
                 if items.isEmpty {
-                    if model.isRefreshingWire {
+                    if model.quickFilters.isActive && !model.wire.isEmpty {
+                        ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
+                                               description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
+                            .frame(maxWidth: .infinity, minHeight: 260)
+                    } else if model.isRefreshingWire {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("Se încarcă ultimele știri…").foregroundStyle(.secondary)

@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import StiriCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// App-wide state: feeds, ranking, library, navigation and settings.
 @Observable
@@ -71,6 +72,43 @@ final class AppModel {
     private(set) var saved: [LibraryEntry] = []
     private(set) var history: [LibraryEntry] = []
     private(set) var savedIDs: Set<String> = []
+    /// Articles marked read (persisted per canonical URL, newest 1,000).
+    private(set) var readIDs: Set<String> = [] {
+        didSet { if quickFilters.hideRead && readIDs != oldValue { applyFilters() } }
+    }
+
+    // MARK: Quick filters (Latest and Astăzi)
+
+    var quickFilters = QuickFilters() {
+        didSet { if quickFilters != oldValue { applyFilters() } }
+    }
+
+    // MARK: Briefing
+
+    var briefingPeriod: BriefingPeriod = .current()
+    private let briefingBuilder = DailyBriefingBuilder()
+
+    /// Built locally from the ranked stories (no network); cheap enough to compute on demand.
+    var briefing: DailyBriefing {
+        briefingBuilder.build(stories: stories, day: CalendarDay(containing: .now), period: briefingPeriod, sources: enabledSources)
+    }
+
+    // MARK: Alerts
+
+    let notifications = NotificationService()
+    /// Alert rules (persisted in SQLite); see `setAlertsEnabled` for the master switch.
+    var alertSettings = AlertSettings() {
+        didSet {
+            guard alertSettings != oldValue else { return }
+            let settings = alertSettings
+            Task { [store] in await store?.storeAlertSettings(settings) }
+            alertSettingsChanged()
+        }
+    }
+    @ObservationIgnored private var alertCheckTask: Task<Void, Never>?
+    @ObservationIgnored private var automaticTerminationDisabled = false
+    /// Opens the main window again after it was closed (set by the window's view).
+    @ObservationIgnored var openMainWindow: (() -> Void)?
 
     // MARK: Settings (persisted)
 
@@ -116,6 +154,8 @@ final class AppModel {
         static let enabledSources = "enabledSources"
         static let disabledSources = "disabledSources"
         static let readerFontScale = "readerFontScale"
+        /// Read by the app delegate: keep running without a window for background alerts.
+        static let keepRunningForAlerts = "keepRunningForAlerts"
     }
 
     init() {
@@ -135,6 +175,10 @@ final class AppModel {
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
+        // Installed before launch finishes, so a click that launched NewsRo is not lost.
+        notifications.installDelegate()
+        notifications.onOpenArticle = { [weak self] article in self?.openFromNotification(article) }
+        notifications.onOpenSummary = { [weak self] in self?.openAlertSummary() }
     }
 
     // MARK: Lifecycle
@@ -146,8 +190,12 @@ final class AppModel {
         if let store {
             await store.prune()
             cachedArticles = await store.cachedArticles()
+            readIDs = await store.readIDs()
+            alertSettings = await store.alertSettings()
             await reloadLibrary()
         }
+        await notifications.activate()
+        alertSettingsChanged()
         if !cachedArticles.isEmpty {
             await rerank()
         }
@@ -208,6 +256,7 @@ final class AppModel {
         }
         await rerank()
         scheduleEnrichment()
+        await evaluateAlerts()
     }
 
     /// Manual refresh: feeds and the Latest wire together, then a brief result pill.
@@ -263,13 +312,16 @@ final class AppModel {
             }
         }
         scheduleEnrichment()
+        await evaluateAlerts()
     }
 
     var visibleWire: [WireItem] {
-        wire.filter { item in
+        let filters = quickFilters
+        return wire.filter { item in
             enabledSources.contains(item.article.source)
                 && (latestSourceFilter == nil || item.article.source == latestSourceFilter)
                 && (!hideNoise || !item.article.isNoise)
+                && (!filters.isActive || filters.allows(item.article, hasVideo: hasVideo(item.article), isRead: readIDs.contains(item.article.id)))
         }
     }
 
@@ -356,7 +408,11 @@ final class AppModel {
         visibleStories = stories.filter { story in
             (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
         }
-        today = TodayLayout(stories: visibleStories)
+        // The quick filter bar lives on Astăzi and Latest only; other pages stay unfiltered.
+        let filters = quickFilters
+        today = TodayLayout(stories: filters.isActive ? visibleStories.filter { story in
+            filters.allows(story.lead, hasVideo: hasVideo(story.lead), isRead: readIDs.contains(story.lead.id))
+        } : visibleStories)
     }
 
     // MARK: Auto refresh (battery aware)
@@ -396,6 +452,8 @@ final class AppModel {
         switch item {
         case .today, .top:
             Array(visibleStories.prefix(60))
+        case .briefing:
+            []
         case .latest:
             visibleWire.map { RankedStory(article: $0.article) }
         case .saved:
@@ -416,10 +474,44 @@ final class AppModel {
         if path.last != article {
             path.append(article)
         }
+        readIDs.insert(article.id)
         Task {
             await store?.recordRead(article)
             await reloadLibrary()
         }
+    }
+
+    // MARK: Read / unread
+
+    func isRead(_ article: Article) -> Bool { readIDs.contains(article.id) }
+
+    func setRead(_ article: Article, _ read: Bool) {
+        if read { readIDs.insert(article.id) } else { readIDs.remove(article.id) }
+        Task { [store] in
+            if read { await store?.markRead(id: article.id) } else { await store?.markUnread(id: article.id) }
+        }
+    }
+
+    func toggleRead(_ article: Article) { setRead(article, !isRead(article)) }
+
+    // MARK: Author filter
+
+    /// Clicking a byline: all-time search in author mode (local cache, library and every
+    /// outlet's archive), shown with a dismissible "Autor: <Nume> ×" chip.
+    func filterByAuthor(_ name: String) {
+        guard let name = AuthorNormalizer.normalize(name) else { return }
+        path.removeAll()
+        search.setMode(.author)
+        searchText = name
+    }
+
+    func clearAuthorFilter() {
+        searchText = ""
+        search.setMode(.all)
+    }
+
+    var authorFilter: String? {
+        search.isActive && search.query.mode == .author ? search.query.trimmed : nil
     }
 
     func story(containing article: Article) -> RankedStory? {
@@ -473,8 +565,17 @@ final class AppModel {
     }
 
     func clearHistory() {
+        history = []
         Task {
             await store?.clearHistory()
+            await reloadLibrary()
+        }
+    }
+
+    func removeFromHistory(_ article: Article) {
+        history.removeAll { $0.id == article.id }
+        Task {
+            await store?.removeFromHistory(id: article.id)
             await reloadLibrary()
         }
     }
@@ -496,8 +597,163 @@ final class AppModel {
     }
 
     func copyLink(_ article: Article) {
+        writeToPasteboard(article.url.absoluteString)
+    }
+
+    // MARK: Citations & export
+
+    enum CopyFormat {
+        /// `Titlu — Autor, Sursă (DD.MM.YYYY HH:mm) | URL`.
+        case reference
+        /// `[Titlu](URL)`.
+        case markdownLink
+        /// Title, byline, link and the clean body text.
+        case cleanText
+    }
+
+    /// Copies an editorial citation of `article`; `content` is the reader's extracted body if any.
+    func copy(_ format: CopyFormat, _ article: Article, content: ExtractedArticle? = nil) {
+        let author = AuthorNormalizer.best([content?.author, author(for: article)])
+        switch format {
+        case .reference:
+            writeToPasteboard(Citation.reference(article, author: author, title: content?.title))
+            showPill("Referința a fost copiată")
+        case .markdownLink:
+            writeToPasteboard(Citation.markdownLink(article, title: content?.title))
+            showPill("Linkul Markdown a fost copiat")
+        case .cleanText:
+            if let content {
+                writeToPasteboard(Citation.cleanText(article, author: author, content: content))
+                showPill("Textul articolului a fost copiat")
+                return
+            }
+            // Cached body when available (no network); otherwise extracted once, like the reader.
+            Task { [contentService] in
+                let extracted = try? await contentService.content(for: article)
+                self.writeToPasteboard(Citation.cleanText(article, author: AuthorNormalizer.best([extracted?.author, author]), content: extracted))
+                self.showPill("Textul articolului a fost copiat")
+            }
+        }
+    }
+
+    func writeToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(article.url.absoluteString, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Native save panel for a Markdown document.
+    func exportMarkdown(_ markdown: String, fileName: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText]
+        panel.nameFieldStringValue = MarkdownExporter.fileName(fileName)
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try Data(markdown.utf8).write(to: url, options: .atomic)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    func exportSaved() {
+        let entries = saved.map { ExportEntry(article: $0.article, author: author(for: $0.article), date: $0.date) }
+        exportMarkdown(MarkdownExporter.collection(title: "Articole salvate", entries: entries),
+                       fileName: "NewsRo – Articole salvate \(CalendarDay(containing: .now).iso)")
+    }
+
+    func briefingMarkdown() -> String {
+        briefing.markdown { [weak self] article in self?.author(for: article) }
+    }
+
+    func exportBriefing() {
+        let briefing = briefing
+        exportMarkdown(briefingMarkdown(), fileName: "Briefing NewsRo \(briefing.day.iso) \(briefing.period.label)")
+    }
+
+    // MARK: Alerts
+
+    /// Master switch: turning it on asks macOS for permission first and stays off if refused.
+    func setAlertsEnabled(_ enabled: Bool) async {
+        guard enabled else {
+            alertSettings.isEnabled = false
+            return
+        }
+        if notifications.permission != .authorized {
+            guard await notifications.requestPermission() else { return }
+        }
+        var settings = alertSettings
+        settings.isEnabled = true
+        settings.enabledAt = .now
+        alertSettings = settings
+    }
+
+    func sendTestNotification() async {
+        await notifications.sendTest(sample: visibleWire.first?.article ?? visibleStories.first?.lead)
+    }
+
+    /// Matches fresh feed and Latest items against the rules, skips anything already notified
+    /// (SQLite log by canonical URL) and delivers at most three banners or one summary.
+    func evaluateAlerts() async {
+        let settings = alertSettings
+        guard settings.isEnabled, settings.hasRules, notifications.permission == .authorized, let store else { return }
+        if let quiet = settings.quietHours, quiet.contains(.now) { return }
+        let matches = AlertMatcher.candidates(in: cachedArticles + wire.map(\.article), settings: settings)
+        guard !matches.isEmpty else { return }
+        let claimed = Set(await store.claimUnsentAlerts(matches.map(\.article.id)))
+        let items = matches.filter { claimed.contains($0.article.id) }.map { AlertItem(article: $0.article, reason: $0.reason) }
+        await notifications.deliver(AlertDelivery.plan(items))
+    }
+
+    private func alertSettingsChanged() {
+        let settings = alertSettings
+        let keepRunning = settings.isEnabled && settings.backgroundCheck != .off
+        defaults.set(keepRunning, forKey: Keys.keepRunningForAlerts)
+        if keepRunning != automaticTerminationDisabled {
+            automaticTerminationDisabled = keepRunning
+            // The bundle opts into automatic termination; a windowless alert check must not be killed.
+            if keepRunning {
+                ProcessInfo.processInfo.disableAutomaticTermination("Alerte NewsRo")
+            } else {
+                ProcessInfo.processInfo.enableAutomaticTermination("Alerte NewsRo")
+            }
+        }
+        scheduleAlertChecks()
+    }
+
+    /// Optional background check (15/30 min) so alerts arrive while the window is hidden,
+    /// minimized or closed. Coalesced by the system (20% tolerance), skipped in Low Power
+    /// Mode, and skipped while the regular auto-refresh is already running.
+    private func scheduleAlertChecks() {
+        alertCheckTask?.cancel()
+        alertCheckTask = nil
+        guard alertSettings.isEnabled, let seconds = alertSettings.backgroundCheck.seconds else { return }
+        alertCheckTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(seconds), tolerance: .seconds(seconds * 0.2))
+                guard !Task.isCancelled, let self else { return }
+                if ProcessInfo.processInfo.isLowPowerModeEnabled { continue }
+                if self.canRefreshInBackground, self.refreshInterval.duration != nil { continue }
+                await self.refresh()
+            }
+        }
+    }
+
+    private func openFromNotification(_ article: Article) {
+        showMainWindowIfNeeded()
+        if search.isActive { searchText = "" }
+        path = []
+        open(article)
+    }
+
+    private func openAlertSummary() {
+        showMainWindowIfNeeded()
+        if search.isActive { searchText = "" }
+        selection = .latest
+    }
+
+    private func showMainWindowIfNeeded() {
+        if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { openMainWindow?() }
     }
 
     // MARK: Reader font size

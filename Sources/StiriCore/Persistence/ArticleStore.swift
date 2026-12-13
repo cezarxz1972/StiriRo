@@ -1,9 +1,16 @@
 import Foundation
 
-/// Local persistence: offline feed cache, saved stories, reading history, extracted
-/// article cache and HTTP validators. Everything older than `retention` is pruned.
+/// Local persistence: offline feed cache, saved stories, reading history, read/unread state,
+/// alert rules and sent-alert log, extracted article cache and HTTP validators. Everything
+/// older than `retention` is pruned.
 public actor ArticleStore {
     public static let retention: TimeInterval = 7 * 24 * 3600
+    /// Read markers kept (most recent first); keeps the database tiny.
+    public static let readLimit = 1000
+    /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
+    public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
+    /// Schema version stored in `PRAGMA user_version`.
+    static let schemaVersion = 1
 
     private let db: SQLiteDatabase
     private let encoder = JSONEncoder()
@@ -25,6 +32,30 @@ public actor ArticleStore {
         try db.execute("CREATE TABLE IF NOT EXISTS authors (id TEXT PRIMARY KEY, author TEXT NOT NULL)")
         // Remote archive search hits opened or seen by the user: searchable later, never date-pruned.
         try db.execute("CREATE TABLE IF NOT EXISTS archive (id TEXT PRIMARY KEY, published REAL NOT NULL, seen REAL NOT NULL, json BLOB NOT NULL)")
+        try Self.migrate(db)
+    }
+
+    /// Additive migrations keyed on `PRAGMA user_version`; existing rows are never touched.
+    private static func migrate(_ db: SQLiteDatabase) throws {
+        let version = (try db.query("PRAGMA user_version") { Int($0.double(0)) }).first ?? 0
+        if version < 1 {
+            // v1: read/unread markers per canonical URL and the alert deduplication log.
+            try db.transaction {
+                try db.execute("CREATE TABLE IF NOT EXISTS reads (id TEXT PRIMARY KEY, read REAL NOT NULL)")
+                try db.execute("CREATE INDEX IF NOT EXISTS reads_read ON reads(read)")
+                try db.execute("CREATE TABLE IF NOT EXISTS sent_alerts (id TEXT PRIMARY KEY, sent REAL NOT NULL)")
+                // Everything already in the reading history counts as read.
+                try db.execute("INSERT OR IGNORE INTO reads (id, read) SELECT id, date FROM history")
+            }
+        }
+        if version < schemaVersion {
+            try db.execute("PRAGMA user_version = \(schemaVersion)")
+        }
+    }
+
+    /// Current schema version (tests / diagnostics).
+    public func userVersion() -> Int {
+        (try? db.query("PRAGMA user_version") { Int($0.double(0)) })?.first ?? 0
     }
 
     /// Default location: ~/Library/Application Support/StiriRO/stiri.sqlite
@@ -145,6 +176,8 @@ public actor ArticleStore {
         try? db.execute("DELETE FROM articles WHERE published < ?", [.double(cutoff)])
         try? db.execute("DELETE FROM extracted WHERE date < ?", [.double(cutoff)])
         try? db.execute("DELETE FROM history WHERE date < ?", [.double(cutoff)])
+        try? db.execute("DELETE FROM sent_alerts WHERE sent < ?", [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
+        trimReads()
         // Fold the WAL back into the database and shrink it after the bulk deletes.
         try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }
@@ -156,8 +189,87 @@ public actor ArticleStore {
 
     public func save(_ article: Article, at date: Date = .now) { put(article, table: "saved", date: date) }
     public func unsave(id: String) { try? db.execute("DELETE FROM saved WHERE id = ?", [.text(id)]) }
-    public func recordRead(_ article: Article, at date: Date = .now) { put(article, table: "history", date: date) }
+    /// Opening an article: adds it to the history and marks it read.
+    public func recordRead(_ article: Article, at date: Date = .now) {
+        put(article, table: "history", date: date)
+        markRead(id: article.id, at: date)
+    }
+    public func removeFromHistory(id: String) { try? db.execute("DELETE FROM history WHERE id = ?", [.text(id)]) }
+    /// Empties the history list; read markers stay so cards remain dimmed.
     public func clearHistory() { try? db.execute("DELETE FROM history") }
+
+    // MARK: Read / unread
+
+    /// Canonical URLs of articles marked read (at most `readLimit`).
+    public func readIDs() -> Set<String> {
+        Set((try? db.query("SELECT id FROM reads") { $0.text(0) }) ?? [])
+    }
+
+    public func readDate(id: String) -> Date? {
+        (try? db.query("SELECT read FROM reads WHERE id = ?", [.text(id)]) { Date(timeIntervalSince1970: $0.double(0)) })?.first
+    }
+
+    public func markRead(id: String, at date: Date = .now) {
+        try? db.execute("INSERT OR REPLACE INTO reads (id, read) VALUES (?, ?)", [.text(id), .double(date.timeIntervalSince1970)])
+        trimReads()
+    }
+
+    public func markUnread(id: String) {
+        try? db.execute("DELETE FROM reads WHERE id = ?", [.text(id)])
+    }
+
+    /// Keeps only the newest `readLimit` read markers.
+    private func trimReads() {
+        try? db.execute("DELETE FROM reads WHERE id NOT IN (SELECT id FROM reads ORDER BY read DESC LIMIT \(Self.readLimit))")
+    }
+
+    // MARK: Alerts
+
+    public func alertSettings() -> AlertSettings {
+        guard let data = (try? db.query("SELECT value FROM meta WHERE key = 'alertSettings'") { $0.blob(0) })?.first,
+              let settings = try? decoder.decode(AlertSettings.self, from: data) else { return AlertSettings() }
+        return settings
+    }
+
+    public func storeAlertSettings(_ settings: AlertSettings) {
+        guard let data = try? encoder.encode(settings) else { return }
+        try? db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('alertSettings', ?)", [.blob(data)])
+    }
+
+    /// Records `ids` as notified and returns only those never notified before, in input
+    /// order: the same canonical URL can never produce two notifications.
+    public func claimUnsentAlerts(_ ids: [String], at date: Date = .now) -> [String] {
+        var claimed: [String] = []
+        try? db.transaction {
+            for id in ids where !claimed.contains(id) {
+                let exists = (try db.query("SELECT 1 FROM sent_alerts WHERE id = ?", [.text(id)]) { _ in true }).first ?? false
+                guard !exists else { continue }
+                try db.execute("INSERT INTO sent_alerts (id, sent) VALUES (?, ?)", [.text(id), .double(date.timeIntervalSince1970)])
+                claimed.append(id)
+            }
+        }
+        return claimed
+    }
+
+    /// Ids among `ids` already notified (read-only check).
+    public func sentAlertIDs(among ids: [String]) -> Set<String> {
+        Set(ids.filter { id in
+            ((try? db.query("SELECT 1 FROM sent_alerts WHERE id = ?", [.text(id)]) { _ in true })?.first) ?? false
+        })
+    }
+
+    /// Any stored copy of an article (feed cache, archive, saved, history), e.g. to open a
+    /// notification's story after a relaunch.
+    public func article(id: String) -> Article? {
+        for table in ["articles", "saved", "history", "archive"] {
+            if let article = (try? db.query("SELECT json FROM \(table) WHERE id = ?", [.text(id)]) { row in
+                row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+            })?.first {
+                return applyingAuthors([article]).first
+            }
+        }
+        return nil
+    }
 
     private func entries(table: String) -> [LibraryEntry] {
         (try? db.query("SELECT json, date FROM \(table) ORDER BY date DESC") { row in

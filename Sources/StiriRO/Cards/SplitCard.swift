@@ -4,6 +4,7 @@ import SwiftUI
 /// Horizontal card: full-bleed photo on the left half, text on the right half.
 struct SplitCard: View {
     let story: RankedStory
+    @Environment(AppModel.self) private var model
     var height: Double = 300
 
     var body: some View {
@@ -15,7 +16,7 @@ struct SplitCard: View {
                 SourceWordmark(source: story.lead.source)
                 Text(story.lead.title)
                     .displayFont(size: 17, weight: .bold)
-                    .foregroundStyle(.primary)
+                    .readHeadline(model.isRead(story.lead))
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
                 if !story.lead.summary.isEmpty {

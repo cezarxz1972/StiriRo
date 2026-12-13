@@ -55,11 +55,28 @@ struct ReaderView: View {
                 }
                 .help("Dimensiunea textului (⌘− / ⌘+)")
 
-                Button(model.isSaved(article) ? "Elimină din salvate" : "Salvează",
+                Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
                        systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
                     model.toggleSaved(article)
                 }
-                .help(model.isSaved(article) ? "Elimină din salvate" : "Salvează articolul")
+                .help(model.isSaved(article) ? "Șterge din salvate (⌘S)" : "Salvează pentru mai târziu (⌘S)")
+
+                Button(model.isRead(article) ? "Marchează ca necitit" : "Marchează ca citit",
+                       systemImage: model.isRead(article) ? "envelope.open" : "envelope.badge") {
+                    model.toggleRead(article)
+                }
+                .help(model.isRead(article) ? "Marchează ca necitit (⇧⌘U)" : "Marchează ca citit (⇧⌘U)")
+
+                Menu {
+                    Button("Copiază referință text") { model.copy(.reference, article, content: reader.content) }
+                    Button("Copiază link Markdown") { model.copy(.markdownLink, article, content: reader.content) }
+                    Button("Copiază textul curat al articolului") { model.copy(.cleanText, article, content: reader.content) }
+                } label: {
+                    Label("Copiază referința", systemImage: "text.quote")
+                } primaryAction: {
+                    model.copy(.reference, article, content: reader.content)
+                }
+                .help("Copiază referința: Titlu — Autor, Sursă (dată) | link (⇧⌘C)")
 
                 Toggle(isOn: isWebModeState.projectedValue) {
                     Label("Mod Web (fără reclame)", systemImage: "globe")
@@ -73,6 +90,9 @@ struct ReaderView: View {
 
                 Menu("Mai multe", systemImage: "ellipsis.circle") {
                     Button("Copiază link", systemImage: "link") { model.copyLink(article) }
+                    if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
+                        Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
+                    }
                     ShareLink(item: article.url) { Label("Partajează…", systemImage: "square.and.arrow.up") }
                 }
             }
@@ -166,7 +186,7 @@ struct ReaderByline: View {
         HStack(spacing: 6) {
             SourceMark(source: article.source, size: 18)
             if let author {
-                Text(author).fontWeight(.semibold).foregroundStyle(.primary)
+                AuthorLink(name: author).fontWeight(.semibold).foregroundStyle(.primary)
                 Text("·")
             }
             Text(RomanianDate.full(date))
