@@ -28,6 +28,8 @@ final class DateEditionModel {
 
     /// Called with bylines found while hydrating (already persisted), so every card shows them.
     @ObservationIgnored var onAuthorsFound: (([String: String]) -> Void)?
+    /// Called with publication dates read while hydrating (nil = the page prints none).
+    @ObservationIgnored var onDatesFound: (([String: VerifiedDate?]) -> Void)?
 
     @ObservationIgnored private var articles: [Article] = []
     @ObservationIgnored private var generation = 0
@@ -199,8 +201,11 @@ final class DateEditionModel {
 
     private func scheduleHydration() {
         guard hydrationTask == nil else { return }
+        // Headline, byline, thumbnail, and an exact time for leads whose date is unknown or only a
+        // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
         let candidates = stories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
-            !hydrated.contains(lead.id) && ArticleHydrator.needsHydration(lead, authors: false, images: true)
+            !hydrated.contains(lead.id)
+                && (ArticleHydrator.needsHydration(lead, authors: true, images: true) || lead.effectiveDatePrecision <= .day)
         }
         guard !candidates.isEmpty else { return }
         let ids = candidates.map(\.id)
@@ -208,10 +213,11 @@ final class DateEditionModel {
         hydrating.formUnion(ids)
         let generation = generation
         hydrationTask = Task { [weak self, hydrator, store] in
-            await hydrator.hydrate(candidates, authors: false, images: true) { [weak self] article in
-                // The page was read: its headline and byline ("none" included) are stored once.
-                await store?.storeDayArchive([article])
-                let stored = await store?.storeAuthors([AuthorResult(article: article, author: article.author)]) ?? [:]
+            await hydrator.hydrate(candidates, authors: true, images: true, relevance: nil) { [weak self] result in
+                // The page was read: headline, exact date and byline ("none" included) are stored
+                // together (search index, feed cache, bylines).
+                let article = result.article
+                let stored = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
                 await self?.applyHydrated(article, authors: stored, generation: generation)
             }
             guard let self, generation == self.generation else { return }
@@ -234,6 +240,16 @@ final class DateEditionModel {
                                breakdown: story.breakdown, homepageRank: story.homepageRank)
         }
         if !authors.isEmpty { onAuthorsFound?(authors) }
+        onDatesFound?([article.id: article.hasVerifiedDate
+            ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil])
+    }
+
+    /// Dates verified elsewhere (enrichment, Reader, search) for the day's copies.
+    func applyDates(_ found: [String: VerifiedDate]) {
+        guard day != nil, articles.contains(where: { found[$0.id] != nil }) else { return }
+        articles = articles.map { article in
+            found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
+        }
     }
 
     /// Bylines found elsewhere (enrichment, Reader) for the day's copies.

@@ -15,8 +15,13 @@ public struct ListingItem: Hashable, Sendable {
 /// pattern (the same one the homepage parsers use), so navigation links, ads and promos are
 /// ignored. Each article "owns" the HTML up to the next article link; its date, byline, image
 /// and teaser are read from that span.
+///
+/// Search, author and topic pages are read with `mainRegionOnly`: sidebars ("Ultimele știri",
+/// "Cele mai citite"), menus and the footer are cut first (`ListingRegion`), so site-wide widgets
+/// never leak into results and the last result's span never runs into the footer's store badges.
 public enum ArticleListingParser {
-    public static func items(html: String, source: NewsSource) -> [ListingItem] {
+    public static func items(html fullHTML: String, source: NewsSource, mainRegionOnly: Bool = false) -> [ListingItem] {
+        let html = mainRegionOnly ? ListingRegion.mainContent(fullHTML) : fullHTML
         let spans = ArticleSpans(html: html, source: source)
         let titles = HomepageFeedParser.anchorTitles(html: html, source: source)
         let images = HomepageImageParser.images(html: html, source: source)
@@ -81,14 +86,18 @@ public enum ArticleListingParser {
     }
 
     /// Converts listing items to `Article`s (category, noise and identity as for feeds).
+    /// A card that printed no date gets `.unknown` precision: `publishedAt` is then only the time
+    /// it was found (a sort key), never presented as its publication time.
     public static func articles(from items: [ListingItem], source: NewsSource, now: Date = .now) -> [Article] {
         items.map { item in
             article(url: item.url, title: item.title, summary: item.summary, imageURL: item.imageURL,
-                    published: min(item.published?.date ?? now, now), author: item.author, source: source)
+                    published: min(item.published?.date ?? now, now), author: item.author, source: source,
+                    precision: item.published.map { DatePrecision($0.precision) } ?? .unknown)
         }
     }
 
-    static func article(url: URL, title: String, summary: String, imageURL: URL?, published: Date, author: String?, source: NewsSource) -> Article {
+    static func article(url: URL, title: String, summary: String, imageURL: URL?, published: Date, author: String?,
+                        source: NewsSource, precision: DatePrecision = .second) -> Article {
         Article(
             id: URLCanonicalizer.canonical(url),
             source: source,
@@ -100,7 +109,8 @@ public enum ArticleListingParser {
             category: CategoryClassifier.classify(source: source, rawCategory: nil, url: url, title: title, summary: summary),
             rawCategory: nil,
             isNoise: NoiseFilter.isNoise(title: title, rawCategory: nil, url: url),
-            author: author
+            author: author,
+            datePrecision: precision
         )
     }
 }

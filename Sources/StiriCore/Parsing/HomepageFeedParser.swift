@@ -38,7 +38,8 @@ public enum HomepageFeedParser {
         var titles: [String: (text: String, location: String.Index)] = [:]
         for match in html.matches(of: /<a\b[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/.dotMatchesNewlines()) {
             guard let url = URL(string: String(match.output.1), relativeTo: source.homepageURL)?.absoluteURL else { continue }
-            let text = HTMLText.plainText(String(match.output.2))
+            // Widgets glue the time onto the headline ("21:55 Titlu", "Titlu 21:37").
+            let text = ListingTitle.clean(HTMLText.plainText(String(match.output.2)))
             guard !text.isEmpty, text.count > (titles[url.absoluteString]?.text.count ?? 0) else { continue }
             titles[url.absoluteString] = (text, match.range.lowerBound)
         }

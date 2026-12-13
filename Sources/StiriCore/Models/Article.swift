@@ -1,5 +1,33 @@
 import Foundation
 
+/// How much of an article's publication time is actually known.
+///
+/// `.unknown` means no source (feed, listing card, page) printed a date: `publishedAt` is then
+/// only a sort key (when the item was found) and must never be shown as a real time
+/// ("chiar acum"). `.day` means the calendar day is known but the time is an estimate.
+public enum DatePrecision: String, Codable, Sendable, Comparable, CaseIterable {
+    case unknown, day, minute, second
+
+    private var rank: Int {
+        switch self {
+        case .unknown: 0
+        case .day: 1
+        case .minute: 2
+        case .second: 3
+        }
+    }
+
+    public static func < (a: DatePrecision, b: DatePrecision) -> Bool { a.rank < b.rank }
+
+    public init(_ parsed: RomanianDateParser.Precision) {
+        switch parsed {
+        case .day: self = .day
+        case .minute: self = .minute
+        case .second: self = .second
+        }
+    }
+}
+
 /// A single news item parsed from an RSS feed.
 public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// Canonical URL string; stable identity across refreshes.
@@ -10,7 +38,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     public let url: URL
     /// Thumbnail; may be filled in later from the outlet's homepage.
     public var imageURL: URL?
-    public let publishedAt: Date
+    /// Publication time; only trustworthy when `hasVerifiedDate` (see `datePrecision`).
+    public var publishedAt: Date
     public let category: NewsCategory
     public let rawCategory: String?
     /// Advertorials, horoscopes and promo pieces.
@@ -25,6 +54,10 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     public var previousSummary: String?
     /// When a meaningful edit of the headline or summary was detected locally.
     public var contentUpdatedAt: Date?
+    /// How exact `publishedAt` is. Optional so rows cached before date certainty existed still
+    /// decode; nil (legacy) is read as a real date (see `ArticleStore` v5 cleanup for the rows
+    /// that were not).
+    public var datePrecision: DatePrecision?
 
     public init(
         id: String,
@@ -40,7 +73,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         author: String? = nil,
         previousTitle: String? = nil,
         previousSummary: String? = nil,
-        contentUpdatedAt: Date? = nil
+        contentUpdatedAt: Date? = nil,
+        datePrecision: DatePrecision? = .second
     ) {
         self.id = id
         self.source = source
@@ -56,6 +90,28 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.previousTitle = previousTitle
         self.previousSummary = previousSummary
         self.contentUpdatedAt = contentUpdatedAt
+        self.datePrecision = datePrecision
+    }
+
+    /// The precision to reason with (legacy rows count as exact).
+    public var effectiveDatePrecision: DatePrecision { datePrecision ?? .second }
+
+    /// A real publication date is known (from the feed, the listing or the page itself).
+    public var hasVerifiedDate: Bool { effectiveDatePrecision != .unknown }
+
+    /// Copy carrying a date read from the article itself (page metadata, Reader extraction).
+    /// A less precise date never replaces a more precise one of the same day.
+    public func withVerifiedDate(_ date: Date?, precision: DatePrecision = .second) -> Article {
+        guard let date, precision != .unknown else { return self }
+        let current = effectiveDatePrecision
+        if current != .unknown, precision < current, CalendarDay(containing: date) == CalendarDay(containing: publishedAt) {
+            return self
+        }
+        if current == precision, publishedAt == date { return self }
+        var copy = self
+        copy.publishedAt = date
+        copy.datePrecision = precision
+        return copy
     }
 
     /// The outlet edited the headline or summary after we first saw it ("ACTUALIZAT").
@@ -85,7 +141,14 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             url: primary.url, imageURL: primary.imageURL ?? secondary.imageURL, publishedAt: primary.publishedAt,
             category: primary.category, rawCategory: primary.rawCategory ?? secondary.rawCategory, isNoise: primary.isNoise,
             author: primary.author, previousTitle: primary.previousTitle, previousSummary: primary.previousSummary,
-            contentUpdatedAt: primary.contentUpdatedAt)
+            contentUpdatedAt: primary.contentUpdatedAt, datePrecision: primary.datePrecision)
+        // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
+        if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
+            if secondary.hasVerifiedDate {
+                result.publishedAt = secondary.publishedAt
+                result.datePrecision = secondary.datePrecision
+            }
+        }
         if let author = secondary.author { result = result.withAuthor(author) }
         if result.author == nil { result.author = secondary.author }
         return result

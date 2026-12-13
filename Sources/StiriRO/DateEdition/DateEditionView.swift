@@ -25,6 +25,8 @@ struct DateEditionView: View {
                     EditionCoverageStrip()
                     QuickFilterBar()
                     content(edition, layout: model.dateEditionLayout)
+                        // Exact date and time on every card ("13 Dec 2026 · 21:37"), never an age.
+                        .environment(\.exactCardDates, true)
                 } else {
                     Masthead(isRefreshing: false, dateText: "pe dată")
                     DatePromptCard()

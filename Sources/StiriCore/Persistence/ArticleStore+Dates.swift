@@ -1,0 +1,125 @@
+import Foundation
+
+/// Publication-date certainty in the store.
+///
+/// - A listing copy whose date is unknown never overwrites a verified date already stored for the
+///   same URL (`preferringStoredDates`).
+/// - Page facts (hydration, enrichment, Reader) are written back in one transaction: the index row
+///   (`catalog` JSON + `published`, and through its triggers `articles_fts`), the feed cache row
+///   (`articles`) and the byline (`authors`).
+/// - Schema v5 marks index rows whose "date" was really the moment they were found (listings
+///   before date certainty existed) as unknown, so they are re-read instead of shown as
+///   "chiar acum".
+extension ArticleStore {
+    // MARK: Schema (v5)
+
+    /// Seconds between `published` and `seen` under which a legacy row's date is taken to be a
+    /// fabricated "now" (the listing printed none).
+    static let fabricatedDateWindow: Double = 90
+
+    @discardableResult
+    static func markFabricatedDates(_ db: SQLiteDatabase) throws -> Int {
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        var fixed = 0
+        try db.transaction {
+            let rows = try db.query(
+                "SELECT id, json FROM catalog WHERE abs(published - seen) < ?", [.double(fabricatedDateWindow)]
+            ) { row -> (String, Data)? in
+                guard let id = row.text(0), let data = row.blob(1) else { return nil }
+                return (id, data)
+            }
+            for (id, data) in rows {
+                // Only legacy rows (no precision recorded) whose URL carries no date of its own.
+                guard var article = try? decoder.decode(Article.self, from: data), article.datePrecision == nil,
+                      DateArchiveProvider.urlDay(article.url) == nil else { continue }
+                article.datePrecision = .unknown
+                guard let json = try? encoder.encode(article) else { continue }
+                try db.execute("UPDATE catalog SET json = ? WHERE id = ?", [.blob(json), .text(id)])
+                fixed += 1
+            }
+        }
+        return fixed
+    }
+
+    // MARK: Reading
+
+    /// Copies whose date is unknown (or only a day estimate) take the more exact date already
+    /// stored for their URL, so re-finding an article in a listing never un-verifies it.
+    func preferringStoredDates(_ articles: [Article]) -> [Article] {
+        let weak = articles.filter { $0.effectiveDatePrecision <= .day }.map(\.id)
+        guard !weak.isEmpty else { return articles }
+        var stored: [String: Article] = [:]
+        for chunk in Self.chunks(Array(Set(weak))) {
+            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = (try? db.query("SELECT json FROM catalog WHERE id IN (\(marks))", chunk.map(SQLiteDatabase.Value.text)) { row in
+                row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+            }) ?? []
+            for article in rows { stored[article.id] = article }
+        }
+        guard !stored.isEmpty else { return articles }
+        return articles.map { article in
+            guard let known = stored[article.id], known.effectiveDatePrecision > article.effectiveDatePrecision else { return article }
+            return article.withVerifiedDate(known.publishedAt, precision: known.effectiveDatePrecision)
+        }
+    }
+
+    /// The stored copy's date for one URL (tests / diagnostics).
+    public func storedDate(id: String) -> (date: Date, precision: DatePrecision)? {
+        guard let article = (try? db.query("SELECT json FROM catalog WHERE id = ?", [.text(id)]) { row in
+            row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+        })?.first else { return nil }
+        return (article.publishedAt, article.effectiveDatePrecision)
+    }
+
+    // MARK: Writing
+
+    /// Write-back of what article pages said (hydration, background enrichment, Reader): the
+    /// verified date, headline, thumbnail and byline reach the search index (`catalog` →
+    /// `articles_fts`), the feed cache and `authors` in one transaction. `pageAuthors` records each
+    /// page's own byline ("none" included) for the negative cache; omitted ids keep theirs.
+    @discardableResult
+    public func storeHydrated(_ articles: [Article], pageAuthors: [String: String?] = [:], now: Date = .now) -> [String: String] {
+        guard !articles.isEmpty else { return [:] }
+        let articles = preferringStoredDates(articles)
+        let existing = authorLookup(ids: articles.map(\.id))
+        var stored: [String: String] = [:]
+        try? db.transaction {
+            for article in articles {
+                try Self.upsertMetadata(article, db: db, seen: now.timeIntervalSince1970)
+                // The offline feed cache keeps its own copy: refresh it when the URL is there.
+                if db.integer("SELECT count(*) FROM articles WHERE id = ?", [.text(article.id)]) > 0,
+                   let data = try? encoder.encode(article) {
+                    try db.execute("UPDATE articles SET published = ?, json = ? WHERE id = ?",
+                                   [.double(article.publishedAt.timeIntervalSince1970), .blob(data), .text(article.id)])
+                }
+                let pageSaid = pageAuthors[article.id]
+                guard pageSaid != nil || article.author != nil else { continue }
+                let candidate = pageSaid.map { $0 ?? article.author } ?? article.author
+                let previous = existing[article.id] ?? nil
+                let final = Self.preferredByline(new: candidate, previous: previous)
+                try db.execute("INSERT OR REPLACE INTO authors (id, author, checked) VALUES (?, ?, ?)",
+                               [.text(article.id), .text(final ?? ""), .double(now.timeIntervalSince1970)])
+                guard let final else { continue }
+                stored[article.id] = final
+                try db.execute("UPDATE catalog SET author_norm = ? WHERE id = ? AND author_norm != ?",
+                               [.text(Self.norm(final)), .text(article.id), .text(Self.norm(final))])
+            }
+        }
+        return stored
+    }
+
+    /// Reader write-back: the extracted date (and byline) of an opened article, everywhere.
+    /// Returns the article as now stored.
+    @discardableResult
+    public func recordPageFacts(for article: Article, publishedAt: Date?, author: String?, now: Date = .now) -> Article {
+        var updated = article
+        // A page's own date verifies an unknown one; a known date only takes the page's exact
+        // time on the same day (an "updated" stamp never moves the article to another day).
+        if let publishedAt, !article.hasVerifiedDate || CalendarDay(containing: publishedAt) == CalendarDay(containing: article.publishedAt) {
+            updated = article.withVerifiedDate(publishedAt, precision: .second)
+        }
+        updated = updated.withAuthor(author)
+        storeHydrated([updated], pageAuthors: [article.id: AuthorNormalizer.normalize(author)], now: now)
+        return updated
+    }
+}

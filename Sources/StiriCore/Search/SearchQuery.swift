@@ -52,6 +52,12 @@ public enum SearchMatcher {
         RomanianText.normalize(text).split(separator: " ").map(String.init).filter { !$0.isEmpty }
     }
 
+    /// Every term starts some word of already-folded `text` (page bodies, relevance checks).
+    public static func containsAll(_ terms: [String], in folded: String) -> Bool {
+        let words = Set(folded.split(separator: " ").map(String.init))
+        return terms.allSatisfy { term in words.contains(term) || words.contains { $0.hasPrefix(term) } }
+    }
+
     public static func matches(_ article: Article, query: SearchQuery) -> Bool {
         guard query.sources.isEmpty || query.sources.contains(article.source) else { return false }
         let terms = terms(query.text)

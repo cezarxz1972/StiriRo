@@ -13,7 +13,11 @@ enum RomanianDate {
         }.joined(separator: " ")
     }
 
-    /// "acum 25 min", "acum 3 ore", "ieri", "acum 4 zile".
+    /// Shown while an article's publication date is still being read from its page.
+    static let verifying = "Se verifică data…"
+
+    /// "acum 25 min", "acum 3 ore", "ieri", "acum 4 zile", for a *verified* date. "chiar acum"
+    /// only when the real publication time is less than 60 seconds old.
     static func relative(_ date: Date, now: Date = .now) -> String {
         let seconds = max(0, now.timeIntervalSince(date))
         let minutes = Int(seconds / 60)
@@ -59,6 +63,35 @@ enum RomanianDate {
         let month = months[max(0, min(11, (c.month ?? 1) - 1))]
         let day = "\(c.day ?? 1) \(month) \(c.year ?? 2000)"
         if c.hour == 12 && c.minute == 0 && c.second == 0 { return day }
+        return day + String(format: " · %02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    /// A verified date relative to now (a day-only date reads as its calendar date, never a
+    /// time), or nil when the date is unknown: callers then show `verifying` or nothing.
+    static func relative(_ verified: VerifiedDate?, now: Date = .now) -> String? {
+        guard let verified, verified.precision != .unknown else { return nil }
+        if verified.precision == .day { return exact(verified) }
+        return relative(verified.date, now: now)
+    }
+
+    /// `smart` for a verified date (nil when unknown).
+    static func smart(_ verified: VerifiedDate?, now: Date = .now) -> String? {
+        guard let verified, verified.precision != .unknown else { return nil }
+        if verified.precision == .day { return exact(verified) }
+        return smart(verified.date, now: now)
+    }
+
+    /// Exact Romanian date in Bucharest time: "13 Dec 2026 · 21:37", or "17 Mai 2026" when only
+    /// the day is known. nil when the date is unknown.
+    static func exact(_ verified: VerifiedDate?) -> String? {
+        guard let verified, verified.precision != .unknown else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = CalendarDay.timeZone
+        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: verified.date)
+        let months = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
+        let month = months[max(0, min(11, (c.month ?? 1) - 1))]
+        let day = "\(c.day ?? 1) \(month) \(c.year ?? 2000)"
+        if verified.precision == .day { return day }
         return day + String(format: " · %02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 

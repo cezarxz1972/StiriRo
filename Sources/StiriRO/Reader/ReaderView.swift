@@ -75,6 +75,10 @@ struct ReaderView: View {
             if let content = reader.content, content.author != nil || content.method != .feedSummary {
                 model.noteAuthor(content.author, for: article)
             }
+            // The page's own publication date verifies an unknown one on every card and row.
+            if let content = reader.content, content.method != .feedSummary {
+                model.notePublished(content.publishedAt, for: article)
+            }
         }
         .onExitCommand {
             if find.isVisible {
@@ -265,17 +269,19 @@ struct ReaderByline: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let date = content?.publishedAt ?? article.publishedAt
+        let date = content?.publishedAt ?? model.publishedDate(for: article)?.date
         let author = AuthorNormalizer.best([content?.author, model.author(for: article)])
         HStack(spacing: 6) {
             SourceMark(source: article.source, size: 18)
             if let author {
                 AuthorLink(name: author).fontWeight(.semibold).foregroundStyle(.primary)
-                Text("·")
+                if date != nil { Text("·") }
             }
-            Text(RomanianDate.full(date))
+            if let date {
+                Text(RomanianDate.full(date))
+            }
             if let minutes = content?.readingMinutes {
-                Text("·")
+                if author != nil || date != nil { Text("·") }
                 Text("\(minutes) min de citit")
             }
         }

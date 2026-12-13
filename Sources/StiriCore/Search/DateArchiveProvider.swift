@@ -149,7 +149,7 @@ public enum DateArchiveProvider {
             let folded = RomanianText.normalize(anchor)
             let title = anchor.count >= 15 && !folded.hasPrefix("citeste") ? anchor : SitemapParser.title(fromSlug: url)
             articles.append(ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
-                                                         published: noon(of: day), author: nil, source: .agerpres))
+                                                         published: noon(of: day), author: nil, source: .agerpres, precision: .day))
         }
         return articles
     }
@@ -171,7 +171,8 @@ public enum DateArchiveProvider {
     public static func filter(_ articles: [Article], to day: CalendarDay) -> [Article] {
         articles.filter { article in
             if let urlDay = urlDay(article.url) { return urlDay == day }
-            return day.contains(article.publishedAt)
+            // An unknown date is only when the item was found, not when it was published.
+            return article.hasVerifiedDate && day.contains(article.publishedAt)
         }
     }
 

@@ -5,6 +5,8 @@ public struct PageMetadata: Sendable, Equatable {
     public var title: String?
     public var summary: String?
     public var publishedAt: Date?
+    /// How exact the page's own date is (nil when it printed none).
+    public var publishedPrecision: DatePrecision?
     public var imageURL: URL?
     public var author: String?
 }
@@ -21,9 +23,34 @@ public enum PageMetadataParser {
         metadata.summary = meta(head, "og:description") ?? meta(head, "description")
         let published = meta(head, "article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
         metadata.publishedAt = published.flatMap(parseDate)
-        metadata.imageURL = meta(head, "og:image").flatMap { URL(string: $0) }
+        if metadata.publishedAt != nil { metadata.publishedPrecision = published.map(precision(of:)) }
+        // Never a store badge, logo or placeholder as the thumbnail.
+        metadata.imageURL = meta(head, "og:image").flatMap { URL(string: $0) }.flatMap { PromoImageFilter.isPromo($0) ? nil : $0 }
         metadata.author = AuthorExtractor.author(html: html, url: url)
         return metadata
+    }
+
+    /// "2026-12-13T21:37:05+02:00" → .second, "…T21:37" → .minute, "2026-12-13" → .day.
+    static func precision(of stamp: String) -> DatePrecision {
+        if stamp.contains(/[T ]\d{1,2}:\d{2}:\d{2}/) { return .second }
+        if stamp.contains(/[T ]\d{1,2}:\d{2}/) { return .minute }
+        return RomanianDateParser.parse(stamp).map { DatePrecision($0.precision) } ?? .day
+    }
+
+    /// Folded text of what the article itself says: headline, description, byline, JSON-LD
+    /// `articleBody` / `keywords`, meta keywords and the visible text of the page with its
+    /// sidebars, menus and footer removed (so a "latest news" widget never counts as a mention).
+    public static func ownText(html: String, metadata: PageMetadata) -> String {
+        var parts = [metadata.title ?? "", metadata.summary ?? "", metadata.author ?? ""]
+        let head = String(html.prefix(400_000))
+        for match in head.matches(of: /"(?:articleBody|keywords|description|headline)"\s*:\s*"((?:[^"\\]|\\.)*)"/) {
+            parts.append(String(match.output.1))
+        }
+        parts.append(meta(head, "keywords") ?? "")
+        parts.append(meta(head, "news_keywords") ?? "")
+        let main = ListingRegion.mainContent(head)
+        parts.append(HTMLText.plainText(main))
+        return RomanianText.normalize(parts.joined(separator: " "))
     }
 
     static func meta(_ html: String, _ name: String) -> String? {
@@ -75,10 +102,23 @@ public enum PageMetadataParser {
     }
 }
 
-/// Fills in what archive listings lack, for the rows on screen only: the real headline of a
-/// sitemap entry (whose title came from its URL slug), its exact time, summary, thumbnail and
-/// the journalist's name. At most 4 pages at once, 6 s each; cancelling the calling task (new
-/// date, new query, leaving search) stops it. Each URL is fetched once per session.
+/// What reading one article page produced.
+public struct HydrationResult: Sendable {
+    /// The row with the page's facts applied (real headline, exact date, byline, thumbnail).
+    public var article: Article
+    /// With a relevance query: whether the article itself (headline, description, byline, body;
+    /// never its sidebars) mentions every query word. nil when no query was given.
+    public var mentionsQuery: Bool?
+    /// The page's own byline ("none" = nil), for the negative byline cache.
+    public var pageAuthor: String?
+}
+
+/// Fills in what listings lack, for the rows on screen: the real headline of a sitemap entry
+/// (whose title came from its URL slug), its exact publication date (a listing card that printed
+/// none is `.unknown` and is never shown as "chiar acum"), summary, a real thumbnail (store
+/// badges and logos replaced) and the journalist's name. At most 4 pages at once, 6 s each;
+/// cancelling the calling task (new date, new query, leaving search) stops it. Each URL is
+/// fetched once per session (once per query when relevance is checked).
 public actor ArticleHydrator {
     private let client: any HTTPFetching
     private let maxConcurrent: Int
@@ -91,61 +131,122 @@ public actor ArticleHydrator {
         self.perArticleTimeout = perArticleTimeout
     }
 
-    /// Whether a row still needs its page read.
+    /// Whether a row still needs its page read: slug headline, no verified date, no byline
+    /// (when wanted), or no / a non-editorial thumbnail (when wanted).
     public static func needsHydration(_ article: Article, authors: Bool, images: Bool = false) -> Bool {
-        article.isPlaceholderTitle || (authors && article.author == nil) || (images && article.imageURL == nil)
+        article.isPlaceholderTitle || !article.hasVerifiedDate || (authors && article.author == nil)
+            || (article.imageURL.map(PromoImageFilter.isPromo) ?? images)
     }
 
     /// Reads the pages of `articles` (in order), delivering each improved copy as soon as it is known.
     public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false,
                         onHydrated: @escaping @Sendable (Article) async -> Void) async {
-        let queue = articles.filter { Self.needsHydration($0, authors: authors, images: images) && !attempted.contains($0.id) }
+        await hydrate(articles, authors: authors, images: images, relevance: nil) { result in
+            await onHydrated(result.article)
+        }
+    }
+
+    /// Reads the pages of `articles` in order (4 at once, 6 s each). Without `relevance`, only rows
+    /// that `needsHydration`; with it, every given row is read once for that query and the result
+    /// says whether the article really mentions it (search false-positive eviction).
+    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?,
+                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async {
+        let key = relevance.map { "|" + SearchMatcher.terms($0.text).joined(separator: " ") + "|\($0.mode)" } ?? ""
+        var seen = Set<String>()
+        let queue = articles.filter { article in
+            (relevance != nil || Self.needsHydration(article, authors: authors, images: images))
+                && !attempted.contains(article.id + key) && seen.insert(article.id).inserted
+        }
         guard !queue.isEmpty else { return }
-        for article in queue { attempted.insert(article.id) }
+        for article in queue { attempted.insert(article.id + key) }
         let client = client, timeout = perArticleTimeout
-        await withTaskGroup(of: Article?.self) { group in
+        await withTaskGroup(of: HydrationResult?.self) { group in
             var iterator = queue.makeIterator()
             func addNext() {
                 guard let article = iterator.next() else { return }
                 group.addTask {
                     guard !Task.isCancelled else { return nil }
                     let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
-                    guard let data = data ?? nil else { return nil }
+                    guard let data = data ?? nil, !data.isEmpty else { return nil }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-                    return Self.apply(PageMetadataParser.parse(html: html, url: article.url), to: article)
+                    return Self.result(html: html, for: article, relevance: relevance)
                 }
             }
             for _ in 0..<maxConcurrent { addNext() }
             while let result = await group.next() {
-                if let result { await onHydrated(result) }
+                if let result { await onResult(result) }
                 if Task.isCancelled { group.cancelAll(); break }
                 addNext()
             }
         }
     }
 
+    /// Applies one fetched page to its row (and checks relevance when asked). Pure; tests use it.
+    public static func result(html: String, for article: Article, relevance: SearchQuery?) -> HydrationResult {
+        let metadata = PageMetadataParser.parse(html: html, url: article.url)
+        let updated = apply(metadata, to: article)
+        var mentions: Bool?
+        if let relevance {
+            mentions = RelevanceCheck.mentions(updated, pageText: PageMetadataParser.ownText(html: html, metadata: metadata), query: relevance)
+        }
+        return HydrationResult(article: updated, mentionsQuery: mentions, pageAuthor: AuthorNormalizer.normalize(metadata.author))
+    }
+
     /// Forget failed attempts (Reîncearcă).
     public func reset() { attempted = [] }
 
-    /// The article with the page's metadata applied. The publication time is taken from the
-    /// page only when it is on the same Bucharest day as the listing said (or the listing only
-    /// had an estimate), so a page's "updated" stamp never moves an article to another day.
+    /// The article with the page's metadata applied.
+    ///
+    /// Dates: a row whose date is unknown takes the page's date outright (now verified). A row
+    /// that only knows its day (sitemap estimate) or its minute takes the page's exact time when
+    /// it is on the same Bucharest day, so a page's "updated" stamp never moves an article to
+    /// another day.
     public static func apply(_ metadata: PageMetadata, to article: Article) -> Article {
         let title = article.isPlaceholderTitle ? (metadata.title.flatMap { $0.count >= 8 ? $0 : nil } ?? article.title) : article.title
         let summary = article.summary.isEmpty ? (metadata.summary ?? "") : article.summary
         var published = article.publishedAt
-        if let exact = metadata.publishedAt, CalendarDay(containing: exact) == CalendarDay(containing: article.publishedAt) {
-            published = exact
+        var precision = article.datePrecision
+        if let exact = metadata.publishedAt {
+            let pagePrecision = metadata.publishedPrecision ?? .second
+            if !article.hasVerifiedDate {
+                published = exact
+                precision = pagePrecision
+            } else if CalendarDay(containing: exact) == CalendarDay(containing: article.publishedAt),
+                      pagePrecision >= article.effectiveDatePrecision || article.effectiveDatePrecision == .day {
+                published = exact
+                precision = max(pagePrecision, .minute)
+            }
         }
+        let currentImage = article.imageURL.flatMap { PromoImageFilter.isPromo($0) ? nil : $0 }
         var updated = Article(
             id: article.id, source: article.source, title: title, summary: summary, url: article.url,
-            imageURL: article.imageURL ?? metadata.imageURL, publishedAt: published,
+            imageURL: currentImage ?? metadata.imageURL, publishedAt: published,
             category: title == article.title ? article.category
                 : CategoryClassifier.classify(source: article.source, rawCategory: article.rawCategory, url: article.url, title: title, summary: summary),
             rawCategory: article.rawCategory, isNoise: NoiseFilter.isNoise(title: title, rawCategory: article.rawCategory, url: article.url),
             author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
-            contentUpdatedAt: article.contentUpdatedAt)
+            contentUpdatedAt: article.contentUpdatedAt, datePrecision: precision)
         updated = updated.withAuthor(metadata.author)
         return updated
+    }
+}
+
+/// Whether a search hit really is about the query, once its page is known.
+///
+/// Outlet search and topic pages can list unrelated stories (site-wide widgets); a hydrated hit
+/// is kept only when its byline, headline, summary or own body mentions every query word
+/// (diacritics and case ignored, word prefixes like the search itself).
+public enum RelevanceCheck {
+    public static func mentions(_ article: Article, pageText: String, query: SearchQuery) -> Bool {
+        var unfiltered = query
+        unfiltered.sources = []
+        // "Autor" / "După titlu": only that field counts; "Toate": any field or the body.
+        if query.mode != .all { return SearchMatcher.matches(article, query: unfiltered) }
+        if SearchMatcher.matches(article, query: SearchQuery(text: query.text, mode: .all, sort: query.sort, sources: [])) {
+            return true
+        }
+        let terms = SearchMatcher.terms(query.text)
+        guard !terms.isEmpty else { return true }
+        return SearchMatcher.containsAll(terms, in: pageText)
     }
 }

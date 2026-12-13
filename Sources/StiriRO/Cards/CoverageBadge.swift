@@ -36,6 +36,7 @@ struct CoverageBadge: View {
                     isPresented = false
                     model.open(article)
                 }
+                .environment(model)
             }
         }
     }
@@ -70,6 +71,8 @@ struct CoverageList: View {
     let story: RankedStory
     let onSelect: (Article) -> Void
 
+    @Environment(AppModel.self) private var model
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Acoperit de \(story.sourceCount) surse")
@@ -83,9 +86,11 @@ struct CoverageList: View {
                         HStack {
                             SourceWordmark(source: article.source, size: 11)
                             Spacer()
-                            Text(RomanianDate.relative(article.publishedAt))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            if let age = RomanianDate.relative(model.publishedDate(for: article)) {
+                                Text(age)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         Text(article.title)
                             .font(.callout.weight(.medium))

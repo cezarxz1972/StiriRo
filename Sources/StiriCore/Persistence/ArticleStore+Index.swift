@@ -188,7 +188,8 @@ extension ArticleStore {
         guard !articles.isEmpty else { return }
         // Bylines already found for these URLs are indexed too (a feed copy carries none, or only
         // the desk), so `author_norm` never goes stale when a row is first inserted or refreshed.
-        let articles = applyingAuthors(articles)
+        // A dateless listing copy never replaces a verified date already known for the URL.
+        let articles = preferringStoredDates(applyingAuthors(articles))
         let seen = now.timeIntervalSince1970
         try? db.transaction {
             for article in articles {
