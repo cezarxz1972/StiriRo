@@ -32,7 +32,7 @@ public enum FeedItemMapper {
                 url: url,
                 imageURL: imageURL,
                 publishedAt: published,
-                category: CategoryClassifier.classify(source: source, rawCategory: raw, url: url),
+                category: CategoryClassifier.classify(source: source, rawCategory: raw, url: url, title: title, summary: summary),
                 rawCategory: raw,
                 isNoise: NoiseFilter.isNoise(title: title, rawCategory: raw, url: url),
                 author: AuthorNormalizer.normalize(item.author)

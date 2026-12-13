@@ -59,10 +59,16 @@ final class SearchModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var deepTask: Task<Void, Never>?
     @ObservationIgnored private var retryTasks: [NewsSource: Task<Void, Never>] = [:]
+    @ObservationIgnored private var hydrationTasks: [Task<Void, Never>] = []
+    /// Rows whose page is being read right now (real headline / byline on the way).
+    private(set) var hydratingIDs: Set<String> = []
 
     private let store: ArticleStore?
     private let service = ArchiveSearchService()
     private let dateService = DateArchiveService()
+    /// Reads the pages of the rows on screen: real headlines for sitemap entries, exact times,
+    /// thumbnails and bylines (max 4 at once, 6 s each, cancelled with the query).
+    private let hydrator = ArticleHydrator()
     /// In-memory articles to search when no database is available.
     @ObservationIgnored var fallbackArticles: () -> [Article] = { [] }
 
@@ -141,6 +147,9 @@ final class SearchModel {
 
     private func cancelBackgroundWork() {
         generation += 1
+        for task in hydrationTasks { task.cancel() }
+        hydrationTasks = []
+        hydratingIDs = []
         deepTask?.cancel()
         deepTask = nil
         for task in retryTasks.values { task.cancel() }
@@ -164,6 +173,8 @@ final class SearchModel {
         canLoadMore = false
         remoteFinished = false
         sourceStatuses = [:]
+        countsBySource = [:]
+        totalAcrossSources = 0
         visibleLimit = Self.datePageSize
         guard !query.isEmpty else {
             cancel()
@@ -305,14 +316,18 @@ final class SearchModel {
         }
     }
 
-    /// Date archive: the day's cached articles at once, then every outlet's archive for that day.
+    /// Date archive: the day's cached articles at once, then every outlet's archive for that day,
+    /// streamed outlet by outlet (each chip shows its live count and status), then the rows on
+    /// screen are hydrated (real headlines, bylines). Everything found is indexed locally.
     private func restartDateArchive(_ date: DateQuery) {
         dateQuery = date
         local = []
         // Newest first by default for a day; relevance only means something with keywords.
         if !date.hasKeywords && query.sort == .relevance { query.sort = .newest }
         isSearchingRemote = true
+        for source in NewsSource.allCases { sourceStatuses[source] = .loading }
         recompute()
+        let generation = generation
         task = Task { [weak self, store, dateService] in
             guard let self else { return }
             let local: [Article]
@@ -328,15 +343,105 @@ final class SearchModel {
             // Short debounce so stepping or typing through dates does not fire every request.
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            let result = await dateService.articles(on: date.day)
-            guard !Task.isCancelled else { return }
-            self.remote = result.articles
+            let result = await dateService.articles(on: date.day) { [weak self] update in
+                await self?.ingestDay(update, generation: generation)
+            }
+            guard !Task.isCancelled, generation == self.generation else { return }
+            self.remote = SearchMatcher.merge(local: self.remote, remote: result.articles)
             self.sourceStatuses = result.statuses
-            self.failedSources = Set(result.statuses.compactMap { $0.value == .failed ? $0.key : nil })
+            self.failedSources = Set(result.statuses.compactMap { $0.value.isFailure ? $0.key : nil })
             self.isSearchingRemote = false
             self.remoteFinished = true
             self.recompute()
+            let found = result.articles
+            Task { [store] in await store?.storeDayArchive(found) }
         }
+    }
+
+    /// One outlet's batch or final status landed.
+    private func ingestDay(_ update: DateArchiveUpdate, generation: Int) {
+        guard generation == self.generation, dateQuery != nil else { return }
+        sourceStatuses[update.source] = update.status
+        if update.status.isFailure { failedSources.insert(update.source) } else { failedSources.remove(update.source) }
+        guard !update.articles.isEmpty else { return }
+        remote = SearchMatcher.merge(local: remote, remote: update.articles)
+        recompute()
+    }
+
+    /// "Reîncearcă" for one outlet of the date archive.
+    func retryDay(_ source: NewsSource) {
+        guard let date = dateQuery else { return }
+        let generation = generation
+        sourceStatuses[source] = .loading
+        failedSources.remove(source)
+        retryTasks[source]?.cancel()
+        retryTasks[source] = Task { [weak self, store, dateService, hydrator] in
+            await hydrator.reset()
+            let result = await dateService.articles(on: date.day, sources: [source]) { [weak self] update in
+                await self?.ingestDay(update, generation: generation)
+            }
+            guard let self, generation == self.generation else { return }
+            if let status = result.statuses[source] { self.sourceStatuses[source] = status }
+            self.retryTasks[source] = nil
+            let found = result.articles
+            Task { [store] in await store?.storeDayArchive(found) }
+        }
+    }
+
+    // MARK: Hydration (real headlines and bylines for the rows on screen)
+
+    /// Low Power Mode keeps headline hydration (a slug is not readable) but skips byline-only
+    /// lookups unless the user is searching by author.
+    private var wantsAuthors: Bool {
+        !ProcessInfo.processInfo.isLowPowerModeEnabled || query.mode == .author || (dateQuery?.hasKeywords ?? false)
+    }
+
+    /// Debounced: hydrates the visible batch (and, for "date + reporter" or author searches,
+    /// the day's / results' authorless rows so a byline match is never missed).
+    private func scheduleHydration() {
+        let authors = wantsAuthors
+        var candidates = results.prefix(visibleLimit).filter { ArticleHydrator.needsHydration($0, authors: authors) && !hydratingIDs.contains($0.id) }
+        if let date = dateQuery, date.hasKeywords || query.mode == .author {
+            // The keyword may be a reporter's name that only the page knows.
+            let day = SearchMatcher.merge(local: local, remote: remote)
+                .filter { $0.author == nil && (query.sources.isEmpty || query.sources.contains($0.source)) }
+                .sorted { $0.publishedAt > $1.publishedAt }
+            candidates += day.prefix(150).filter { !hydratingIDs.contains($0.id) }
+        } else if dateQuery == nil, query.mode == .author {
+            candidates += remote.filter { $0.author == nil && !hydratingIDs.contains($0.id) }.prefix(60)
+        }
+        var seen = Set<String>()
+        candidates = candidates.filter { seen.insert($0.id).inserted }
+        guard !candidates.isEmpty else { return }
+        hydratingIDs.formUnion(candidates.map(\.id))
+        let generation = generation
+        let previous = hydrationTasks.last
+        let task = Task { [weak self, hydrator, store] in
+            // Let the previous batch finish its in-flight pages instead of restarting them.
+            await previous?.value
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await hydrator.hydrate(candidates, authors: authors) { [weak self] article in
+                await self?.applyHydrated(article, generation: generation)
+                await store?.storeArchive([article])
+                if let author = article.author { await store?.storeAuthor(author, for: article.id) }
+            }
+            self?.finishHydration(candidates.map(\.id), generation: generation)
+        }
+        hydrationTasks.append(task)
+    }
+
+    private func applyHydrated(_ article: Article, generation: Int) {
+        guard generation == self.generation else { return }
+        remote = SearchMatcher.merge(local: [article], remote: remote)
+        local = local.map { $0.id == article.id ? article : $0 }
+        hydratingIDs.remove(article.id)
+        recompute(hydrate: false)
+    }
+
+    private func finishHydration(_ ids: [String], generation: Int) {
+        guard generation == self.generation else { return }
+        hydratingIDs.subtract(ids)
     }
 
     /// "Încarcă mai multe rezultate": the next local index page plus one more page from every
@@ -375,7 +480,8 @@ final class SearchModel {
         }
     }
 
-    private func recompute() {
+    private func recompute(hydrate: Bool = true) {
+        defer { if hydrate { scheduleHydrationIfIdle() } }
         if let dateQuery {
             recomputeDateArchive(dateQuery)
             return
@@ -395,12 +501,23 @@ final class SearchModel {
         results = SearchMatcher.sorted(filtered, query: query)
     }
 
+    /// Starts hydration for rows that need it unless a batch is already queued for them.
+    private func scheduleHydrationIfIdle() {
+        guard !query.isEmpty else { return }
+        scheduleHydration()
+    }
+
     private func recomputeDateArchive(_ date: DateQuery) {
-        let keywordQuery = SearchQuery(text: date.keywords, mode: query.mode, sort: query.sort, sources: query.sources)
-        let merged = SearchMatcher.merge(local: local, remote: remote).filter { article in
-            guard query.sources.isEmpty || query.sources.contains(article.source) else { return false }
-            return !date.hasKeywords || SearchMatcher.matches(article, query: keywordQuery)
+        let keywordQuery = SearchQuery(text: date.keywords, mode: query.mode, sort: query.sort, sources: [])
+        let day = SearchMatcher.merge(local: local, remote: remote).filter { article in
+            !date.hasKeywords || SearchMatcher.matches(article, query: keywordQuery)
         }
+        // Chip counts: every outlet, independent of the selected chip.
+        var counts: [NewsSource: Int] = [:]
+        for article in day { counts[article.source, default: 0] += 1 }
+        countsBySource = counts
+        totalAcrossSources = day.count
+        let merged = day.filter { query.sources.isEmpty || query.sources.contains($0.source) }
         let sorted: [Article]
         switch query.sort {
         case .oldest: sorted = merged.sorted { ($0.publishedAt, $0.id) < ($1.publishedAt, $1.id) }

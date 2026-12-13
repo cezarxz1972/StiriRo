@@ -64,7 +64,7 @@ public enum ArchiveSearchProvider {
         case .hotnews:
             urls = [
                 ("https://hotnews.ro/wp-json/wp/v2/posts?search=\(encoded)&page=\(page)&per_page=\(hotnewsPageSize)&orderby=relevance"
-                    + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json", .wordpressJSON, .primary, false),
+                    + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely", .wordpressJSON, .primary, false),
                 // WordPress HTML search (verified December 2026), when the REST API is blocked.
                 ((page > 1 ? "https://hotnews.ro/page/\(page)/" : "https://hotnews.ro/") + "?s=\(encoded)", .html, .fallback, false),
             ]
@@ -128,6 +128,49 @@ public enum ArchiveSearchProvider {
             let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             return ArticleListingParser.articles(from: ArticleListingParser.items(html: html, source: source), source: source, now: now)
         }
+    }
+
+    // MARK: Author archives
+
+    public static func hasAuthorArchive(_ source: NewsSource) -> Bool {
+        [.hotnews, .digi24, .protv].contains(source)
+    }
+
+    /// "Adriana Stere" → "adriana-stere" (the outlets' author slugs carry no diacritics).
+    public static func authorSlug(_ name: String) -> String {
+        RomanianText.normalize(name).split(separator: " ").joined(separator: "-")
+    }
+
+    public static func authorArchiveURL(source: NewsSource, name: String, page: Int) -> URL? {
+        let slug = authorSlug(name)
+        guard slug.contains("-") else { return nil } // a full name, not one word
+        switch source {
+        case .digi24: return URL(string: "https://www.digi24.ro/autor/\(slug)" + (page > 1 ? "?p=\(page)" : ""))
+        case .protv: return URL(string: "https://stirileprotv.ro/autor/\(slug)/" + (page > 1 ? "?page=\(page)" : ""))
+        default: return nil
+        }
+    }
+
+    /// Posts mentioning the name, with their `autori` term and Parse.ly author.
+    public static func hotNewsAuthorLookupURL(name: String) -> URL? {
+        URL(string: "https://hotnews.ro/wp-json/wp/v2/posts?search=\(encode(name))&per_page=30&_fields=id,autori,parsely")
+    }
+
+    public static func hotNewsAuthorPostsURL(termID: Int, page: Int) -> URL? {
+        URL(string: "https://hotnews.ro/wp-json/wp/v2/posts?autori=\(termID)&per_page=\(hotnewsPageSize)&page=\(max(1, page))"
+            + "&_fields=id,date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely")
+    }
+
+    /// The `autori` term of the first post whose Parse.ly author is `name` (diacritics, case and
+    /// middle initials ignored).
+    public static func hotNewsAuthorTerm(in data: Data, name: String) -> Int? {
+        guard let posts = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        for post in posts {
+            guard let author = WordPressPostsParser.author(of: post), AuthorFilter.matches(author, name: name) else { continue }
+            if let terms = post["autori"] as? [Int], terms.count == 1 { return terms[0] }
+            if let terms = post["autori"] as? [Any], let first = terms.first as? Int, terms.count == 1 { return first }
+        }
+        return nil
     }
 
     static func encode(_ query: String) -> String {

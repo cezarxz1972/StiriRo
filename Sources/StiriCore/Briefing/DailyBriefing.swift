@@ -39,7 +39,7 @@ public enum BriefingPeriod: String, CaseIterable, Sendable, Identifiable, Hashab
 
 /// Editorial domains of the briefing.
 public enum BriefingDomain: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case politic, economie, extern, socialSiguranta, altele
+    case politic, economie, extern, socialSiguranta, sanatateEducatie, altele
 
     public var id: String { rawValue }
 
@@ -49,6 +49,7 @@ public enum BriefingDomain: String, CaseIterable, Sendable, Identifiable, Hashab
         case .economie: "Economie"
         case .extern: "Extern"
         case .socialSiguranta: "Social & Siguranță"
+        case .sanatateEducatie: "Sănătate & Educație"
         case .altele: "Altele"
         }
     }
@@ -59,6 +60,7 @@ public enum BriefingDomain: String, CaseIterable, Sendable, Identifiable, Hashab
         case .economie: "chart.line.uptrend.xyaxis"
         case .extern: "globe.europe.africa"
         case .socialSiguranta: "shield.lefthalf.filled"
+        case .sanatateEducatie: "cross.case"
         case .altele: "square.grid.2x2"
         }
     }
@@ -72,6 +74,11 @@ public enum BriefingDomain: String, CaseIterable, Sendable, Identifiable, Hashab
         case .politica: return .politic
         case .economie: return .economie
         case .extern: return .extern
+        case .sanatate, .educatie:
+            // A minister's resignation is politics; a vaccination campaign or the BAC is not.
+            let text = " " + SoftNewsClassifier.fold(article.title) + " "
+            let political = ["demisi", "demite", "motiune", "partid", "coalitie", "alegeri", "remaniere"]
+            return political.contains { text.contains(" " + $0) } ? .politic : .sanatateEducatie
         case .actualitate, .divers, .sport, .techStiinta:
             let text = " " + SoftNewsClassifier.fold(article.title + " " + article.summary) + " "
             func has(_ words: [String]) -> Bool { words.contains { text.contains(" " + $0) } }

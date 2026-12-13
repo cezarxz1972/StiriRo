@@ -3,11 +3,18 @@ import Foundation
 /// Anything that can perform a GET like `HTTPClient` (a stub in tests).
 public protocol HTTPFetching: Sendable {
     func get(_ url: URL, validators: HTTPValidators?, policy: HTTPClient.FetchPolicy) async throws -> HTTPClient.Response
+    /// The first `maxBytes` of a resource (cheap probes of large sitemaps).
+    func prefix(_ url: URL, maxBytes: Int) async throws -> Data
 }
 
 extension HTTPClient: HTTPFetching {}
 
 extension HTTPFetching {
+    /// Default: the whole body, cut (stubs and simple clients).
+    public func prefix(_ url: URL, maxBytes: Int) async throws -> Data {
+        try await data(from: url).prefix(maxBytes)
+    }
+
     /// Body of a GET (empty on 304).
     public func data(from url: URL, policy: HTTPClient.FetchPolicy = .standard) async throws -> Data {
         switch try await get(url, validators: nil, policy: policy) {

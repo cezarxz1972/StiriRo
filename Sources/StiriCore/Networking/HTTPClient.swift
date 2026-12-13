@@ -37,6 +37,7 @@ public struct HTTPClient: Sendable {
         configuration.httpAdditionalHeaders = [
             "User-Agent": Self.userAgent,
             "Accept-Language": "ro-RO,ro;q=0.9,en;q=0.5",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8",
         ]
         session = URLSession(configuration: configuration)
     }
@@ -99,5 +100,31 @@ public struct HTTPClient: Sendable {
         guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         return data
+    }
+
+    /// The first `maxBytes` of a resource: a `Range` request, and on Apple platforms a streamed
+    /// read that stops after `maxBytes` even when the server ignores `Range` and sends the whole
+    /// file (so a probe never downloads a multi-megabyte sitemap).
+    public func prefix(_ url: URL, maxBytes: Int) async throws -> Data {
+        var request = Self.request(for: url)
+        request.setValue("bytes=0-\(max(0, maxBytes - 1))", forHTTPHeaderField: "Range")
+        #if canImport(Darwin)
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
+        var data = Data()
+        data.reserveCapacity(maxBytes)
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count >= maxBytes { break }
+        }
+        bytes.task.cancel()
+        return data
+        #else
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
+        return data.prefix(maxBytes)
+        #endif
     }
 }

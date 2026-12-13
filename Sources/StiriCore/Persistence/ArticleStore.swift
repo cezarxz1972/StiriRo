@@ -266,6 +266,24 @@ public actor ArticleStore {
         indexMetadata(articles)
     }
 
+    /// Date-archive results: rows with a real headline are stored (or refreshed); rows whose
+    /// headline is still a URL-slug placeholder are only added when the index does not know the
+    /// URL yet, so they never overwrite a real headline from a feed or an earlier visit.
+    public func storeDayArchive(_ articles: [Article]) {
+        let real = articles.filter { !$0.isPlaceholderTitle }
+        let placeholders = articles.filter(\.isPlaceholderTitle)
+        indexMetadata(real)
+        guard !placeholders.isEmpty else { return }
+        var known = Set<String>()
+        let ids = placeholders.map(\.id)
+        for chunk in stride(from: 0, to: ids.count, by: 400).map({ Array(ids[$0..<min($0 + 400, ids.count)]) }) {
+            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = (try? db.query("SELECT id FROM catalog WHERE id IN (\(marks))", chunk.map(SQLiteDatabase.Value.text)) { $0.text(0) }) ?? []
+            known.formUnion(rows.compactMap { $0 })
+        }
+        indexMetadata(placeholders.filter { !known.contains($0.id) })
+    }
+
     /// Instant local search with no date cutoff over the whole index (feed cache, saved,
     /// history, earlier remote hits, cached bodies). See `searchIndex` for paging and snippets.
     public func searchLocal(_ query: SearchQuery, limit: Int = 300, offset: Int = 0) -> [Article] {

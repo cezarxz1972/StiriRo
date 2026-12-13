@@ -147,7 +147,8 @@ struct SearchResultsView: View {
         VStack(alignment: .leading, spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    let counted = search.dateQuery == nil && !search.query.isEmpty
+                    // Keyword searches and date archives both show live per-outlet counts.
+                    let counted = !search.query.isEmpty
                     FilterChip(title: counted ? "Toate (\(search.totalAcrossSources))" : "Toate sursele",
                                isOn: search.query.sources.isEmpty) {
                         search.selectSource(nil)
@@ -155,7 +156,7 @@ struct SearchResultsView: View {
                     ForEach(NewsSource.allCases) { source in
                         FilterChip(title: counted ? "\(source.displayName) (\(search.countsBySource[source] ?? 0))" : source.displayName,
                                    source: source, isOn: search.query.sources == [source],
-                                   status: counted ? search.sourceProgress[source]?.state : nil) {
+                                   status: counted ? chipStatus(search, source) : nil) {
                             search.selectSource(source)
                         }
                     }
@@ -227,23 +228,53 @@ struct SearchResultsView: View {
         return search.query.sort == .relevance ? SearchQuery.Sort.allCases : [.newest, .oldest]
     }
 
-    /// One quiet line per outlet that could not deliver this day (never an alert).
+    /// The chip mark: the archive status of the day, or the keyword search's paging state.
+    private func chipStatus(_ search: SearchModel, _ source: NewsSource) -> SourceHarvestState? {
+        guard search.dateQuery != nil else { return search.sourceProgress[source]?.state }
+        switch search.sourceStatuses[source] {
+        case .loading: return .loading
+        case .found, .empty, .unavailable: return .complete
+        case .partial: return .failed("timp depășit, rezultate parțiale")
+        case .failed: return .failed("arhiva nu a răspuns")
+        case nil: return nil
+        }
+    }
+
+    /// One quiet line per outlet that is still loading or could not deliver this day (never an
+    /// alert), with "Reîncearcă" on a failure or a partial answer.
     @ViewBuilder
     private func archiveNotes(_ search: SearchModel) -> some View {
-        let notes: [String] = search.query.activeSources.compactMap { source in
+        let loading = search.query.activeSources.filter { search.sourceStatuses[$0] == .loading }
+        let notes: [(NewsSource, String, Bool)] = search.query.activeSources.compactMap { source in
             switch search.sourceStatuses[source] {
-            case .failed: "\(source.displayName): arhiva nu a răspuns acum"
-            case .unavailable(let reason): "\(source.displayName): \(reason)"
-            case .empty: "\(source.displayName): nicio știre în arhiva publică pentru această zi"
-            case .found, nil: nil
+            case .failed: (source, "\(source.displayName): arhiva nu a răspuns acum", true)
+            case .partial(let count): (source, "\(source.displayName): doar \(count) știri încărcate (timp depășit)", true)
+            case .unavailable(let reason): (source, "\(source.displayName): \(reason)", false)
+            case .empty: (source, "\(source.displayName): nicio știre în arhiva publică pentru această zi", false)
+            case .found, .loading, nil: nil
             }
         }
-        if !notes.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(notes, id: \.self) { note in
-                    Label(note, systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        if !notes.isEmpty || !loading.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                if !loading.isEmpty {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Se încarcă: " + loading.map(\.displayName).joined(separator: ", "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(notes, id: \.0) { source, note, canRetry in
+                    HStack(spacing: 6) {
+                        Label(note, systemImage: canRetry ? "exclamationmark.triangle.fill" : "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if canRetry {
+                            Button("Reîncearcă") { search.retryDay(source) }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
         }

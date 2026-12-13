@@ -97,7 +97,7 @@ public enum ArticleListingParser {
             url: url,
             imageURL: imageURL,
             publishedAt: published,
-            category: CategoryClassifier.classify(source: source, rawCategory: nil, url: url),
+            category: CategoryClassifier.classify(source: source, rawCategory: nil, url: url, title: title, summary: summary),
             rawCategory: nil,
             isNoise: NoiseFilter.isNoise(title: title, rawCategory: nil, url: url),
             author: author

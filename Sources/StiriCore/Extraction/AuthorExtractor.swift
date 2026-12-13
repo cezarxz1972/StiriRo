@@ -2,30 +2,46 @@ import Foundation
 import SwiftSoup
 
 /// Multi-layer byline extraction from an article page:
-/// 1. JSON-LD `NewsArticle` / `Article` → `author.name` (string, object or array)
-/// 2. `<meta name="author">`, `<meta property="article:author">` (names only, not profile URLs)
-/// 3. Source-specific HTML byline selectors, then generic ones (`[rel=author]`, `.author`).
+/// 1. JSON-LD `NewsArticle` / `Article` / `@graph` → `author` (string, object, array, `@id` ref).
+/// 2. Meta tags: `author`, `article:author`, `parsely-author`, `cXenseParse:author`,
+///    `sailthru.author`, `dc.creator` (names only; numeric / hex ids and profile URLs rejected).
+/// 3. Author-archive links (`/autor/…`, `/autori/…`, `/author/…`): the link `title`, its text,
+///    or, when the text is only initials ("M.I."), the name in the link's slug.
+/// 4. Agerpres credit line "AGERPRES/(AS - autor: Ion Pop, editor: Maria Nica, editor online: …)".
+/// 5. Source-specific HTML selectors, then generic ones (`[rel=author]`, `.author`).
 ///
-/// A named journalist always wins over a desk byline ("Redacția Digi24"), which is kept only
-/// as the fallback. (RSS `dc:creator` is layer 0 and handled by the feed parser.)
+/// A named journalist always wins over initials, and both over a desk byline ("Redacția
+/// Digi24", "agerpres.ro"), which is kept only as the last fallback.
+///
+/// Live bylines verified December 2026:
+/// - Digi24: "Editor : <a href="/autor/maria-isopescu">M.I.</a>"; cXenseParse:author is a number.
+/// - Știrile ProTV: JSON-LD `author: [{"@type":"Person","name":…}]` + "autor <a href="/autor/…/">Nume</a>".
+/// - Observator: "Editor <a href="/autori/iulia-iancu-id133.html" title="Iulia Iancu">I.I.</a>".
+/// - Agerpres: meta author "agerpres.ro" (desk) + credit line at the end of the text.
+/// - Kanal D: `article:author` / `cXenseParse:author` "Cristina Mocanu", "Autor: <a>…</a>".
+/// - HotNews: `parsely-author` (REST: `parsely.meta.author`).
 public enum AuthorExtractor {
-    /// Fast path for enrichment: regex over the raw HTML for JSON-LD and meta tags; the DOM is
-    /// parsed only when neither names a journalist.
+    /// Fast path for enrichment: regex over the raw HTML; the DOM is parsed only when none of the
+    /// regex layers names a journalist.
     public static func author(html: String, url: URL) -> String? {
-        let jsonLD = jsonLDAuthors(html: html)
-        let metas = metaAuthors(html: html)
-        if let named = AuthorNormalizer.best(jsonLD + metas), !AuthorNormalizer.isDesk(named) { return named }
+        let fast = jsonLDAuthors(html: html) + metaAuthors(html: html) + linkAuthors(html: html) + [agerpresCredit(html: html)]
+        if let named = AuthorNormalizer.best(fast), !AuthorNormalizer.isDesk(named), !AuthorNormalizer.isInitials(named) { return named }
         let selectors = (try? SwiftSoup.parse(html, url.absoluteString)).map { selectorAuthors(document: $0, url: url) } ?? []
-        return AuthorNormalizer.best(jsonLD + metas + selectors)
+        return AuthorNormalizer.best(fast + selectors)
     }
 
     /// Same layers on an already parsed document (used by `ArticleExtractor`).
     static func author(document: Document, url: URL, structuredAuthor: String?) -> String? {
-        let metas = ["author", "article:author", "dc.creator", "parsely-author", "sailthru.author"].compactMap { name in
+        let metas = metaNames.compactMap { name in
             (try? document.select("meta[name=\(name)], meta[property=\(name)]").first()?.attr("content")).flatMap(nonURL)
         }
-        return AuthorNormalizer.best([structuredAuthor] + metas + selectorAuthors(document: document, url: url))
+        let html = (try? document.outerHtml()) ?? ""
+        let links = linkAuthors(html: html)
+        return AuthorNormalizer.best([structuredAuthor] + metas + links + [agerpresCredit(html: html)]
+            + selectorAuthors(document: document, url: url))
     }
+
+    static let metaNames = ["author", "article:author", "dc.creator", "parsely-author", "sailthru.author", "cXenseParse:author"]
 
     static func selectorAuthors(document: Document, url: URL) -> [String?] {
         let rules = ExtractionRules.rules(for: NewsSource(articleURL: url))
@@ -39,23 +55,75 @@ public enum AuthorExtractor {
             guard let data = String(match.output.1).data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
                   let article = StructuredData.findArticle(in: json) else { continue }
-            names.append(StructuredData.name(from: article["author"]))
+            let author = article["author"]
+            // `{"@id": "#/schema/person/…"}` points into the @graph: resolve it.
+            if let reference = (author as? [String: Any])?["@id"] as? String, (author as? [String: Any])?["name"] == nil,
+               let person = StructuredData.node(withID: reference, in: json) {
+                names.append(StructuredData.name(from: person))
+            } else if let list = author as? [Any] {
+                // Several people: keep them all in one byline ("Ion Pop, Ana Ene").
+                let people = list.compactMap { StructuredData.name(from: $0) }.compactMap(AuthorNormalizer.normalize)
+                    .filter { !AuthorNormalizer.isDesk($0) }
+                names.append(people.isEmpty ? StructuredData.name(from: author) : people.joined(separator: ", "))
+            } else {
+                names.append(StructuredData.name(from: author))
+            }
         }
         return names
     }
 
     static func metaAuthors(html: String) -> [String?] {
         var names: [String?] = []
+        let wanted = metaNames.map { "\"\($0.lowercased())\"" }
         for match in html.matches(of: /<meta\b[^>]*>/.ignoresCase()) {
             let tag = match.output
             let lower = tag.lowercased()
-            guard lower.contains("\"author\"") || lower.contains("\"article:author\"") || lower.contains("\"parsely-author\"")
-                    || lower.contains("\"dc.creator\"") else { continue }
+            guard wanted.contains(where: lower.contains) else { continue }
             if let content = tag.firstMatch(of: /content\s*=\s*"([^"]*)"/.ignoresCase()) {
                 names.append(nonURL(String(content.output.1)))
             }
         }
         return names
+    }
+
+    /// Names from author-archive links: `title` attribute, link text, or the slug when the text
+    /// is only initials.
+    static func linkAuthors(html: String) -> [String?] {
+        var names: [String?] = []
+        let pattern = /<a\b([^>]*?href="[^"]*\/(?:autor|autori|author)\/([^"?#]+)[^"]*"[^>]*)>(.*?)<\/a>/.dotMatchesNewlines().ignoresCase()
+        for match in html.matches(of: pattern).prefix(6) {
+            let attributes = String(match.output.1)
+            let slug = String(match.output.2)
+            let text = HTMLText.plainText(String(match.output.3))
+            if let title = attributes.firstMatch(of: /title="([^"]+)"/)?.output.1,
+               let name = AuthorNormalizer.normalize(String(title)), !AuthorNormalizer.isInitials(name) {
+                names.append(name)
+            } else if let name = AuthorNormalizer.normalize(text), !AuthorNormalizer.isInitials(name), text.count < 60 {
+                names.append(name)
+            } else {
+                names.append(AuthorNormalizer.name(fromAuthorSlug: slug))
+            }
+        }
+        return names
+    }
+
+    /// Agerpres credit line: the reporter ("autor:") first, else the editor.
+    static func agerpresCredit(html: String) -> String? {
+        guard let match = html.firstMatch(of: /AGERPRES\s*\/\s*\(([^)]{3,200})\)/) else { return nil }
+        let credit = HTMLText.plainText(String(match.output.1))
+        let parts = credit.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        func value(_ label: String) -> String? {
+            for part in parts {
+                let folded = RomanianText.foldKeepingPunctuation(part)
+                guard let range = folded.range(of: label + ":") else { continue }
+                // "editor online:" is the web editor, not the "editor:" we look for.
+                if label == "editor", folded.contains("editor online") { continue }
+                let offset = folded.distance(from: folded.startIndex, to: range.upperBound)
+                return String(part.dropFirst(offset)).trimmingCharacters(in: .whitespaces)
+            }
+            return nil
+        }
+        return value("autor") ?? value("redactor") ?? value("editor") ?? value("editor online")
     }
 
     private static func nonURL(_ value: String) -> String? {

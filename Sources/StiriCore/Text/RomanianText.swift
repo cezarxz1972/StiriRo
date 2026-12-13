@@ -31,6 +31,21 @@ public enum RomanianText {
     }
 
     /// Splits text into normalized word tokens, dropping stopwords and very short words.
+    /// Lowercased, Romanian diacritics folded, punctuation and spacing kept ("Autor:" → "autor:").
+    public static func foldKeepingPunctuation(_ text: String) -> String {
+        var result = ""
+        for character in text.lowercased() {
+            switch character {
+            case "ă", "â": result.append("a")
+            case "î": result.append("i")
+            case "ș", "ş": result.append("s")
+            case "ț", "ţ": result.append("t")
+            default: result.append(character)
+            }
+        }
+        return result
+    }
+
     public static func tokens(_ text: String) -> [String] {
         normalize(text)
             .split(separator: " ", omittingEmptySubsequences: true)

@@ -54,7 +54,7 @@ public enum DateArchiveProvider {
         }
         var urls: [URL] = []
         if today.adding(days: -3) <= day { urls.append(kanalDNewsSitemap) }
-        urls += ["sitemap_stiri.xml.gz", "sitemap_actualitate.xml.gz"].compactMap { URL(string: base + $0) }
+        urls += kanalDSections.compactMap { URL(string: base + "sitemap_\($0).xml.gz") }
         return urls
     }
 
@@ -189,7 +189,8 @@ public enum DateArchiveProvider {
         case .observator: return path.hasSuffix(".html")
         case .digi24, .kanald: return path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
         case .protv: return path.split(separator: "/").count >= 2 && !path.hasPrefix("/video/") && !path.hasPrefix("/stiri-despre/")
-        case .agerpres, .hotnews: return true
+        case .hotnews: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/")
+        case .agerpres: return true
         }
     }
 

@@ -1,0 +1,235 @@
+import Foundation
+
+/// Endpoints and parsing added after the December 2026 re-probe (live checks with three
+/// historical dates: 10 days ago, 2025-05-14 and 2023-12-05):
+///
+/// - HotNews: `wp-json/wp/v2/posts?after=…&before=…` answers any day (5 Dec 2023: 100+ posts,
+///   exact `date_gmt`, Parse.ly author such as "Viorela Marin"). The heavy `yoast_head_json`
+///   field (~9 KB per post) made four pages exceed the time budget, so it is no longer requested.
+///   Second tier: the per-day sitemap `sitemap.xml?yyyy=2023&mm=12&dd=05` (≈100 URLs of that
+///   Bucharest day; `lastmod` is UTC and may be a later edit).
+/// - Digi24: `google_news.xml` news sitemap (last ~2 days, titles + exact times) before the
+///   monthly `sitemaps/sitemap-articles-YYYY-MM.xml` (2012 →, `lastmod` + image).
+/// - Observator: `sitemap-news.php` (last ~36 h, titles + exact times). Older days: the 25
+///   numbered `sitemap_articole_N.xml` files are ordered by article id, but `lastmod` is the
+///   last edit (an article from 2010 edited in 2022 carries 2022), so a day is matched by its
+///   dated entries and then completed by article-id range (`idBracket`).
+/// - Kanal D: the current year is split into per-section gzip sitemaps (`sitemap_actualitate`,
+///   `sitemap_social`, `sitemap_politica`, …) plus `news-rss.xml` (last ~36 h); earlier years
+///   have one `sitemap_YYYY.xml.gz` each.
+/// - Agerpres: no sitemap (robots.txt lists none). Weekday digest `/stirile-zilei/<n>` (≈15
+///   links) plus section listings `/<section>/<page>` (15 articles per page, newest first,
+///   e.g. `/politic/300` = 12 May 2026) located by interpolation search on the page number.
+/// - Știrile ProTV: monthly `/sitemap/YYYY.MM.xml`, unchanged (it already worked).
+extension DateArchiveProvider {
+    // MARK: HotNews
+
+    /// Lighter REST window: no Yoast block, the WordPress maximum of 100 posts per page.
+    public static func hotNewsLightURL(for day: CalendarDay, page: Int, perPage: Int = 100) -> URL? {
+        let after = localStamp(day.start.addingTimeInterval(-3 * 3600))
+        let before = localStamp(day.nextStart.addingTimeInterval(3 * 3600))
+        let fields = "id,date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely"
+        return URL(string: "https://hotnews.ro/wp-json/wp/v2/posts?after=\(after)&before=\(before)"
+            + "&per_page=\(perPage)&page=\(max(1, page))&orderby=date&order=desc&_fields=\(fields)")
+    }
+
+    /// Per-day sitemap (verified for 2023-12-05: 100 URLs of that day).
+    public static func hotNewsDaySitemapURL(for day: CalendarDay) -> URL? {
+        URL(string: String(format: "https://hotnews.ro/sitemap.xml?yyyy=%04d&mm=%02d&dd=%02d", day.year, day.month, day.day))
+    }
+
+    // MARK: News sitemaps (last ~2 days, with titles and exact times)
+
+    public static let digi24NewsSitemap = URL(string: "https://www.digi24.ro/rss_files/google_news.xml")!
+    public static let observatorNewsSitemap = URL(string: "https://observatornews.ro/sitemap-news.php")!
+
+    /// News sitemaps only cover roughly the last two days.
+    public static func isRecent(_ day: CalendarDay, now: Date) -> Bool {
+        CalendarDay(containing: now).adding(days: -2) <= day
+    }
+
+    // MARK: Kanal D
+
+    /// Current-year section sitemaps that carry news articles (programme, promo, film and
+    /// regulation pages are left out).
+    public static let kanalDSections = [
+        "actualitate", "stiri", "social", "politica", "economie", "international", "vremea-meteo",
+        "inedit", "sanatate-frumusete", "monden", "vedete", "divertisment", "sport", "interviuri",
+    ]
+
+    // MARK: Article ids
+
+    /// The outlet's numeric article id at the end of the URL (Digi24 `-2633479`, Observator
+    /// `-670311.html`, Kanal D `-20552473`, HotNews `-1537427`, Agerpres `--1621956`).
+    /// Ids grow with publication time. ProTV URLs carry none.
+    public static func articleID(_ url: URL) -> Int? {
+        let last = url.deletingPathExtension().lastPathComponent
+        guard let match = last.firstMatch(of: /-(\d{4,9})$/) else { return nil }
+        return Int(match.output.1)
+    }
+
+    /// Sitemap entries of `day`, completed by article-id range: the ids of entries dated on the
+    /// day (robust band, outliers edited years later dropped) bracket the entries edited on a
+    /// later day, which are kept with an interpolated time. Entries dated on the day whose id
+    /// is far outside the band (an old article re-saved that day) are dropped.
+    public static func bracketedArticles(from entries: [SitemapEntry], day: CalendarDay, source: NewsSource) -> [Article] {
+        let candidates = entries.filter { isArticle($0.url, source: source) }
+        var dated: [(id: Int, entry: SitemapEntry, date: Date)] = []
+        for entry in candidates {
+            guard let date = entry.date, day.contains(date), let id = articleID(entry.url) else { continue }
+            dated.append((id, entry, date))
+        }
+        guard let band = idBand(dated.map(\.id)) else {
+            return articles(from: entries, day: day, source: source)
+        }
+        let anchors = dated.filter { band.contains($0.id) }.sorted { $0.id < $1.id }
+        var seen = Set<String>()
+        var result: [Article] = []
+        for entry in candidates {
+            guard let id = articleID(entry.url), band.contains(id) else { continue }
+            let published: Date
+            if let date = entry.date, day.contains(date) {
+                published = date
+            } else if let date = entry.date, date < day.start {
+                continue // dated before the day: belongs to an earlier day
+            } else {
+                published = interpolate(id: id, anchors: anchors.map { ($0.id, $0.date) }, day: day)
+            }
+            guard seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
+            result.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+                                                       summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source))
+        }
+        // Dated entries without an id (rare) are kept as they are.
+        for entry in candidates where articleID(entry.url) == nil {
+            guard let date = entry.date, day.contains(date), seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
+            result.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+                                                       summary: "", imageURL: entry.imageURL, published: date, author: nil, source: source))
+        }
+        return result
+    }
+
+    /// The id range of one day's articles: the largest run of dated ids without a big jump
+    /// (a gap over 20× the median gap splits runs), or nil with too few dated ids. An old article
+    /// re-saved that day sits far away from the run and is left out.
+    static func idBand(_ ids: [Int]) -> ClosedRange<Int>? {
+        guard ids.count >= 5 else { return nil }
+        let sorted = Array(Set(ids)).sorted()
+        guard sorted.count >= 5 else { return nil }
+        let gaps = zip(sorted.dropFirst(), sorted).map { $0 - $1 }
+        let medianGap = max(1, gaps.sorted()[gaps.count / 2])
+        let limit = max(50, medianGap * 20)
+        var best = sorted[0]...sorted[0], runStart = sorted[0], bestCount = 1, count = 1
+        for (index, gap) in gaps.enumerated() {
+            if gap > limit {
+                runStart = sorted[index + 1]
+                count = 1
+            } else {
+                count += 1
+            }
+            if count > bestCount {
+                bestCount = count
+                best = runStart...sorted[index + 1]
+            }
+        }
+        return best
+    }
+
+    /// Publication time of an article edited later, from the ids around it.
+    static func interpolate(id: Int, anchors: [(id: Int, date: Date)], day: CalendarDay) -> Date {
+        let fallback = noon(of: day)
+        guard let after = anchors.firstIndex(where: { $0.id >= id }) else { return anchors.last?.date ?? fallback }
+        guard after > 0 else { return anchors[after].date }
+        let a = anchors[after - 1], b = anchors[after]
+        guard b.id > a.id else { return a.date }
+        let fraction = Double(id - a.id) / Double(b.id - a.id)
+        let time = a.date.timeIntervalSince1970 + fraction * (b.date.timeIntervalSince1970 - a.date.timeIntervalSince1970)
+        let date = Date(timeIntervalSince1970: time)
+        return day.contains(date) ? date : fallback
+    }
+
+    /// A per-day sitemap (HotNews): every entry belongs to the day; a `lastmod` outside it is a
+    /// later edit (or a UTC stamp near midnight) and gets an interpolated time.
+    public static func daySitemapArticles(from entries: [SitemapEntry], day: CalendarDay, source: NewsSource) -> [Article] {
+        let anchors = entries.compactMap { entry -> (Int, Date)? in
+            guard let date = entry.date, day.contains(date), let id = articleID(entry.url) else { return nil }
+            return (id, date)
+        }.sorted { $0.0 < $1.0 }
+        var seen = Set<String>()
+        return entries.compactMap { entry in
+            guard seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { return nil }
+            let published: Date
+            if let date = entry.date, day.contains(date) {
+                published = date
+            } else if let id = articleID(entry.url) {
+                published = interpolate(id: id, anchors: anchors, day: day)
+            } else {
+                published = noon(of: day)
+            }
+            return ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+                                                summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source)
+        }
+    }
+
+    // MARK: Agerpres section listings
+
+    /// Sections paged as `/<section>/<page>` (verified: `/politic/300`, 15 articles per page).
+    public static let agerpresSections = ["politic", "social", "economic"]
+
+    /// Pages per day, measured December 2026 (politic: 300 pages ≈ 215 days).
+    static func agerpresPagesPerDay(_ section: String) -> Double {
+        switch section {
+        case "politic": 1.4
+        case "economic": 1.6
+        default: 2.0
+        }
+    }
+
+    public static func agerpresSectionURL(_ section: String, page: Int) -> URL? {
+        URL(string: "https://agerpres.ro/\(section)/\(max(1, page))")
+    }
+
+    /// The listing's own articles (links under `/<section>/YYYY/MM/DD/`), with their day.
+    public static func agerpresListing(html: String, section: String) -> [(day: CalendarDay, article: Article)] {
+        var seen = Set<String>()
+        var items: [(CalendarDay, Article)] = []
+        for match in html.matches(of: /<a\b[^>]*?href="([^"]+)"[^>]*>(.*?)<\/a>/.dotMatchesNewlines()) {
+            var href = String(match.output.1)
+            if href.hasPrefix("/") { href = "https://agerpres.ro" + href }
+            guard let url = URL(string: href), url.host()?.hasSuffix("agerpres.ro") == true,
+                  url.path().hasPrefix("/\(section)/"), let day = urlDay(url),
+                  seen.insert(URLCanonicalizer.canonical(url)).inserted else { continue }
+            let anchor = HTMLText.plainText(String(match.output.2))
+            let title = anchor.count >= 15 && !RomanianText.normalize(anchor).hasPrefix("citeste") ? anchor : SitemapParser.title(fromSlug: url)
+            items.append((day, ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
+                                                            published: noon(of: day), author: nil, source: .agerpres)))
+        }
+        return items
+    }
+
+    /// The day a listing page stands for: the median of its own links (sidebar "latest news"
+    /// links are a minority and cannot move it).
+    public static func medianDay(_ days: [CalendarDay]) -> CalendarDay? {
+        guard !days.isEmpty else { return nil }
+        return days.sorted()[days.count / 2]
+    }
+
+    /// Next page to probe in an interpolation search for `target` on a newest-first listing.
+    /// `observed` = (page, its median day) so far; `bounds` keeps the search inside pages known
+    /// to be too new (below) and too old (above).
+    public static func nextListingPage(target: CalendarDay, today: CalendarDay, observed: [(page: Int, day: CalendarDay)],
+                                       pagesPerDay: Double, bounds: ClosedRange<Int>) -> Int {
+        // Rate from the observation closest to the target (pages per day back from today).
+        var rate = pagesPerDay
+        if let best = observed.filter({ $0.day < today }).min(by: { abs(daysBetween($0.day, target)) < abs(daysBetween($1.day, target)) }) {
+            let span = Double(daysBetween(best.day, today))
+            if span > 0 { rate = max(0.05, Double(best.page - 1) / span) }
+        }
+        let estimate = 1 + Int((Double(daysBetween(target, today)) * rate).rounded())
+        return min(max(estimate, bounds.lowerBound), bounds.upperBound)
+    }
+
+    /// Whole days from `a` to `b` (negative when `b` is earlier).
+    static func daysBetween(_ a: CalendarDay, _ b: CalendarDay) -> Int {
+        Int(((b.start.timeIntervalSince1970 - a.start.timeIntervalSince1970) / 86_400).rounded())
+    }
+}
