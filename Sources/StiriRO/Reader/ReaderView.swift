@@ -70,8 +70,11 @@ struct ReaderView: View {
         .task(id: article.id) {
             await reader.load(using: model.contentService)
             if reader.content?.video != nil { model.noteVideo(in: article) }
-            // Always refresh and persist the byline when an article is opened.
-            model.noteAuthor(reader.content?.author, for: article)
+            // Write-back: the byline the Reader shows reaches every card, the feed cache and the
+            // search index at once ("none" only counts when the page itself was read).
+            if let content = reader.content, content.author != nil || content.method != .feedSummary {
+                model.noteAuthor(content.author, for: article)
+            }
         }
         .onExitCommand {
             if find.isVisible {

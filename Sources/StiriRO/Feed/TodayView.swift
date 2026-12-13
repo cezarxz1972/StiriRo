@@ -29,44 +29,7 @@ struct TodayView: View {
                         FeedPlaceholder(isLoading: model.isRefreshing)
                     }
                 } else {
-                    SectionHeader(title: "Cele mai importante")
-                    ForEach(layout.hero.chunked(into: metrics.heroColumns), id: \.first?.id) { row in
-                        CardRow(stories: row, columns: metrics.heroColumns, spacing: FeedMetrics.spacing) { story in
-                            HeroCard(story: story)
-                        }
-                    }
-                    ForEach(layout.split.chunked(into: metrics.splitColumns), id: \.first?.id) { row in
-                        CardRow(stories: row, columns: metrics.splitColumns, spacing: FeedMetrics.spacing) { story in
-                            SplitCard(story: story)
-                        }
-                    }
-
-                    if !layout.multiSource.isEmpty {
-                        SectionHeader(title: "Acoperit de mai multe surse", subtitle: "Aceeași știre, mai multe redacții")
-                        ForEach(layout.multiSource.chunked(into: metrics.heroColumns), id: \.first?.id) { row in
-                            CardRow(stories: row, columns: metrics.heroColumns, spacing: FeedMetrics.spacing) { story in
-                                HeroCard(story: story, headlineSize: 17)
-                            }
-                        }
-                    }
-
-                    if !layout.latest.isEmpty {
-                        SectionHeader(title: "Ultimele ore")
-                        ForEach(layout.latest.chunked(into: metrics.compactColumns), id: \.first?.id) { row in
-                            CardRow(stories: row, columns: metrics.compactColumns, spacing: FeedMetrics.spacing) { story in
-                                CompactCard(story: story)
-                            }
-                        }
-                    }
-
-                    ForEach(layout.categories) { section in
-                        SectionHeader(title: section.category.displayName)
-                        ForEach(section.stories.chunked(into: metrics.gridColumns), id: \.first?.id) { row in
-                            CardRow(stories: row, columns: metrics.gridColumns, spacing: FeedMetrics.spacing) { story in
-                                HeroCard(story: story, headlineSize: 16)
-                            }
-                        }
-                    }
+                    EditorialSections(layout: layout, metrics: metrics)
                 }
             }
             .padding(.horizontal, FeedMetrics.horizontalPadding)
@@ -83,5 +46,54 @@ struct TodayView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
         .refreshable { await model.forceRefresh() }
+    }
+}
+
+/// The editorial grid shared by Astăzi and "Ediție pe dată": 3-up hero row, 2-up split row,
+/// multi-source coverage, the latest hours and the category sections.
+struct EditorialSections: View {
+    let layout: TodayLayout
+    let metrics: FeedMetrics
+    var latestTitle = "Ultimele ore"
+
+    var body: some View {
+        SectionHeader(title: "Cele mai importante")
+        ForEach(layout.hero.chunked(into: metrics.heroColumns), id: \.first?.id) { row in
+            CardRow(stories: row, columns: metrics.heroColumns, spacing: FeedMetrics.spacing) { story in
+                HeroCard(story: story)
+            }
+        }
+        ForEach(layout.split.chunked(into: metrics.splitColumns), id: \.first?.id) { row in
+            CardRow(stories: row, columns: metrics.splitColumns, spacing: FeedMetrics.spacing) { story in
+                SplitCard(story: story)
+            }
+        }
+
+        if !layout.multiSource.isEmpty {
+            SectionHeader(title: "Acoperit de mai multe surse", subtitle: "Aceeași știre, mai multe redacții")
+            ForEach(layout.multiSource.chunked(into: metrics.heroColumns), id: \.first?.id) { row in
+                CardRow(stories: row, columns: metrics.heroColumns, spacing: FeedMetrics.spacing) { story in
+                    HeroCard(story: story, headlineSize: 17)
+                }
+            }
+        }
+
+        if !layout.latest.isEmpty {
+            SectionHeader(title: latestTitle)
+            ForEach(layout.latest.chunked(into: metrics.compactColumns), id: \.first?.id) { row in
+                CardRow(stories: row, columns: metrics.compactColumns, spacing: FeedMetrics.spacing) { story in
+                    CompactCard(story: story)
+                }
+            }
+        }
+
+        ForEach(layout.categories) { section in
+            SectionHeader(title: section.category.displayName)
+            ForEach(section.stories.chunked(into: metrics.gridColumns), id: \.first?.id) { row in
+                CardRow(stories: row, columns: metrics.gridColumns, spacing: FeedMetrics.spacing) { story in
+                    HeroCard(story: story, headlineSize: 16)
+                }
+            }
+        }
     }
 }

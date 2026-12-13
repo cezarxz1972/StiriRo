@@ -52,5 +52,7 @@ struct ArticleRow<DateLabel: View>: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .storyCard(article)
+        // Priority 1 enrichment for Latest and search rows too.
+        .onAppear { model.cardAppeared(article) }
     }
 }

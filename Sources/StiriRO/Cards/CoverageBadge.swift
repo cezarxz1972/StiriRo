@@ -18,29 +18,19 @@ struct CoverageBadge: View {
             Button {
                 isPresented.toggle()
             } label: {
-                HStack(spacing: 4) {
-                    HStack(spacing: -3) {
-                        ForEach(story.sources) { source in
-                            SourceMark(source: source, size: 16)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 4).stroke(Theme.card, lineWidth: 1.5)
-                                }
-                        }
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        Text("Acoperit de \(story.sourceCount) surse")
-                        Text("\(story.sourceCount) surse")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
-                    .lineLimit(1)
+                // Gives way to the byline first: full text, short text, then the count alone.
+                ViewThatFits(in: .horizontal) {
+                    label(logos: true, text: "Acoperit de \(story.sourceCount) surse")
+                    label(logos: true, text: "\(story.sourceCount) surse")
+                    label(logos: false, text: "\(story.sourceCount) surse")
+                    label(logos: false, text: "\(story.sourceCount)")
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(Theme.accent.opacity(0.12), in: .capsule)
             }
             .buttonStyle(.plain)
-            .help("Compară relatările")
+            .help("Compară relatările: \(story.sourceCount) surse")
             .popover(isPresented: isPresentedState.projectedValue, arrowEdge: .bottom) {
                 CoverageList(story: story) { article in
                     isPresented = false
@@ -48,6 +38,30 @@ struct CoverageBadge: View {
                 }
             }
         }
+    }
+}
+
+extension CoverageBadge {
+    fileprivate func label(logos: Bool, text: String) -> some View {
+        HStack(spacing: 4) {
+            if logos {
+                HStack(spacing: -3) {
+                    ForEach(story.sources) { source in
+                        SourceMark(source: source, size: 16)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 4).stroke(Theme.card, lineWidth: 1.5)
+                            }
+                    }
+                }
+            } else {
+                Image(systemName: "square.stack.3d.up.fill").font(.caption2)
+            }
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Theme.accent)
+        .fixedSize()
     }
 }
 

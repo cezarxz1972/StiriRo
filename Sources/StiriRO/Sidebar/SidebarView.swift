@@ -23,13 +23,30 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        // The pinned Latest button and "Actualizat" footer sit below the scrolling list (not over
+        // it), on an opaque sidebar material, so category rows never show through them.
+        VStack(spacing: 0) {
+            list
+            Divider()
+            VStack(spacing: 0) {
+                LatestSidebarButton()
+                SidebarFooter()
+            }
+            .background(.regularMaterial)
+        }
+        .navigationSplitViewColumnWidth(min: 210, ideal: 235, max: 320)
+    }
+
+    private var list: some View {
         @Bindable var model = model
-        List(selection: $model.selection) {
+        return List(selection: $model.selection) {
             Section {
                 SidebarRow(title: "Astăzi", symbol: "newspaper.fill", tint: Theme.accent)
                     .tag(SidebarItem.today)
                 SidebarRow(title: "Briefing", symbol: "list.bullet.rectangle.portrait.fill", tint: Theme.accent)
                     .tag(SidebarItem.briefing)
+                SidebarRow(title: "Ediție pe dată", symbol: "calendar", tint: Theme.accent)
+                    .tag(SidebarItem.dateEdition)
                 SidebarRow(title: "Cele mai importante", symbol: "flame.fill", tint: Theme.accent)
                     .tag(SidebarItem.top)
             }
@@ -57,14 +74,6 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .tint(Theme.accent)
-        .navigationSplitViewColumnWidth(min: 210, ideal: 235, max: 320)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Pinned: never scrolls out of sight, directly above the "Actualizat" footer.
-            VStack(spacing: 0) {
-                LatestSidebarButton()
-                SidebarFooter()
-            }
-        }
     }
 }
 

@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 3
+    static let schemaVersion = 4
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -49,6 +49,8 @@ public actor ArticleStore {
         // Bylines found by enrichment; '' marks "looked, none found" so each URL is fetched at most once.
         try db.execute("CREATE TABLE IF NOT EXISTS authors (id TEXT PRIMARY KEY, author TEXT NOT NULL)")
         try Self.migrate(db)
+        // Bylines known from enrichment or cached Reader extractions always reach the search index.
+        Self.syncAuthorIndex(db)
     }
 
     /// Additive migrations keyed on `PRAGMA user_version`; existing rows are never touched.
@@ -82,6 +84,11 @@ public actor ArticleStore {
             // v3: compact full-text index. Additive: feeds, saved items, read history, revisions
             // and alert rules are untouched; the old `archive` table is folded into the index.
             try migrateToSearchIndex(db)
+        }
+        if version < 4 {
+            // v4: when each URL was inspected for a byline, so it is fetched at most once across
+            // launches (a row with author '' means "looked, none found"). Additive only.
+            try addAuthorCheckedColumn(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -223,41 +230,6 @@ public actor ArticleStore {
         }
     }
 
-    // MARK: Authors
-
-    /// Stored bylines for these ids; a value of nil means "already looked, none found".
-    public func authorLookup(ids: [String]) -> [String: String?] {
-        guard !ids.isEmpty else { return [:] }
-        var result: [String: String?] = [:]
-        for chunk in stride(from: 0, to: ids.count, by: 400).map({ Array(ids[$0..<min($0 + 400, ids.count)]) }) {
-            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let rows = (try? db.query("SELECT id, author FROM authors WHERE id IN (\(placeholders))", chunk.map(SQLiteDatabase.Value.text)) { row -> (String, String)? in
-                guard let id = row.text(0) else { return nil }
-                return (id, row.text(1) ?? "")
-            }) ?? []
-            for (id, author) in rows { result[id] = author.isEmpty ? String?.none : author }
-        }
-        return result
-    }
-
-    public func storeAuthor(_ author: String?, for id: String) {
-        try? db.execute("INSERT OR REPLACE INTO authors (id, author) VALUES (?, ?)", [.text(id), .text(author ?? "")])
-        // Enriched bylines are searchable too ("După autor").
-        if let author, !author.isEmpty {
-            try? db.execute("UPDATE catalog SET author_norm = ? WHERE id = ?", [.text(Self.norm(author)), .text(id)])
-        }
-    }
-
-    /// Fills `author` from enrichment results where the feed had none (or only a desk byline).
-    public func applyingAuthors(_ articles: [Article]) -> [Article] {
-        let lookup = authorLookup(ids: articles.map(\.id))
-        guard !lookup.isEmpty else { return articles }
-        return articles.map { article in
-            guard let found = lookup[article.id], let name = found else { return article }
-            return article.withAuthor(name)
-        }
-    }
-
     // MARK: Archive search
 
     /// Keeps remote search results (lightweight metadata only) in the search index so they are
@@ -336,6 +308,10 @@ public actor ArticleStore {
             DELETE FROM revisions WHERE id NOT IN (SELECT id FROM saved)
                 AND id NOT IN (SELECT id FROM revisions ORDER BY published DESC LIMIT \(Self.revisionLimit))
             """)
+        // "Looked, no byline" markers outlive the feed by far (only recent articles are ever
+        // queued); found bylines stay, since they feed author search.
+        try? db.execute("DELETE FROM authors WHERE author = '' AND checked > 0 AND checked < ?",
+                        [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         try? db.execute("DELETE FROM sent_alerts WHERE sent < ?", [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         trimReads()
         // Plain-text bodies of unsaved articles: rolling 7 days / 150 articles.
