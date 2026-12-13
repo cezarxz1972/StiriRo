@@ -39,8 +39,18 @@ struct StructuredData {
         if let dict = value as? [String: Any] { return dict["name"] as? String }
         if let array = value as? [Any] {
             let names = array.compactMap { name(from: $0) }
-            return names.isEmpty ? nil : names.formatted()
+            // Romanian multi-author byline: "Ion Pop, Ana Ene".
+            return names.isEmpty ? nil : names.joined(separator: ", ")
         }
+        return nil
+    }
+
+    /// The `@graph` node whose `@id` is `id` (Yoast-style `author: {"@id": …}` references).
+    static func node(withID id: String, in json: Any) -> [String: Any]? {
+        if let array = json as? [Any] { return array.lazy.compactMap { node(withID: id, in: $0) }.first }
+        guard let dict = json as? [String: Any] else { return nil }
+        if dict["@id"] as? String == id, dict["name"] != nil { return dict }
+        if let graph = dict["@graph"] { return node(withID: id, in: graph) }
         return nil
     }
 

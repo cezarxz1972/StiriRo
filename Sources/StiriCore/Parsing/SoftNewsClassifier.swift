@@ -85,9 +85,17 @@ public enum AuthorFilter {
         RomanianText.normalize(name).split(separator: " ").joined(separator: " ")
     }
 
+    /// Same journalist, ignoring diacritics, case, spacing and middle initials ("Ion C. Popescu"
+    /// is "Ion Popescu"); one name of a multi-author byline is enough.
     public static func matches(_ author: String?, name: String) -> Bool {
         guard let author else { return false }
-        let wanted = key(name)
-        return !wanted.isEmpty && key(author) == wanted
+        let wanted = significant(name)
+        guard !wanted.isEmpty else { return false }
+        return AuthorNormalizer.split(author).contains { significant($0) == wanted } || significant(author) == wanted
+    }
+
+    /// Name words without one-letter initials.
+    static func significant(_ name: String) -> [String] {
+        RomanianText.normalize(name).split(separator: " ").map(String.init).filter { $0.count > 1 }
     }
 }

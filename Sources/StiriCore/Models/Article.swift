@@ -70,6 +70,27 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         return copy
     }
 
+    /// The headline was derived from the URL slug (sitemap without titles) and still needs the
+    /// real one from the page ("hydration").
+    public var isPlaceholderTitle: Bool { title == SitemapParser.title(fromSlug: url) }
+
+    /// Combines two copies of the same URL: a real headline (and its exact time) beats a slug
+    /// one, a journalist beats a desk, and missing summary / image / author are filled in.
+    public func merged(with other: Article) -> Article {
+        let takeOther = isPlaceholderTitle && !other.isPlaceholderTitle
+        let primary = takeOther ? other : self, secondary = takeOther ? self : other
+        var result = Article(
+            id: primary.id, source: primary.source, title: primary.title,
+            summary: primary.summary.count >= secondary.summary.count ? primary.summary : secondary.summary,
+            url: primary.url, imageURL: primary.imageURL ?? secondary.imageURL, publishedAt: primary.publishedAt,
+            category: primary.category, rawCategory: primary.rawCategory ?? secondary.rawCategory, isNoise: primary.isNoise,
+            author: primary.author, previousTitle: primary.previousTitle, previousSummary: primary.previousSummary,
+            contentUpdatedAt: primary.contentUpdatedAt)
+        if let author = secondary.author { result = result.withAuthor(author) }
+        if result.author == nil { result.author = secondary.author }
+        return result
+    }
+
     /// The last path component without extension, used to match homepage links to feed items.
     public var slug: String { URLCanonicalizer.slug(of: url) }
 

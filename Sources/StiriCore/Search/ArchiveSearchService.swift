@@ -18,6 +18,8 @@ public actor ArchiveSearchService {
     let client: any HTTPFetching
     let perSourceTimeout: Duration
     let health: SourceHealthTracker
+    /// HotNews `autori` taxonomy ids by folded journalist name.
+    var hotNewsAuthorIDs: [String: Int] = [:]
 
     /// 10 s per request; a page may try a secondary route, so it gets a little more in all.
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(14),

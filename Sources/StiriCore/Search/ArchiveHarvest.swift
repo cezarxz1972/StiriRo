@@ -97,8 +97,14 @@ extension ArchiveSearchService {
     /// One page from one outlet within the time budget, with the diacritic-free retry when an
     /// outlet that may be diacritic-sensitive answers a query with diacritics sparsely.
     /// nil = failed or timed out.
-    public func fetchPage(source: NewsSource, query: String, page: Int) async -> (articles: [Article]?, usedFallback: Bool) {
+    public func fetchPage(source: NewsSource, query: String, page: Int,
+                          mode: SearchQuery.MatchMode = .all) async -> (articles: [Article]?, usedFallback: Bool) {
         let client = client, timeout = perSourceTimeout, health = health
+        // "După autor": the outlet's own author archive first (exact byline), then its search.
+        if mode == .author, ArchiveSearchProvider.hasAuthorArchive(source) {
+            let byAuthor = await withTimeout(timeout) { await self.authorArchivePage(source: source, name: query, page: page) }
+            if let articles = byAuthor ?? nil, !articles.isEmpty { return (articles, false) }
+        }
         let result = await withTimeout(timeout) {
             await Self.fetchReporting(source: source, query: query, page: page, client: client)
         }
@@ -121,6 +127,36 @@ extension ArchiveSearchService {
             }
         }
         return (articles, usedFallback)
+    }
+
+    /// One page of a journalist's archive on the outlet (verified December 2026):
+    /// HotNews `posts?autori=<term id>` (the id is read from a search hit whose Parse.ly author
+    /// is that journalist), Digi24 `/autor/<slug>?p=N`, ProTV `/autor/<slug>/?page=N`.
+    /// Every result is stamped with the journalist's name. nil = no archive / failed.
+    func authorArchivePage(source: NewsSource, name: String, page: Int) async -> [Article]? {
+        switch source {
+        case .hotnews:
+            let key = AuthorFilter.key(name)
+            var termID = hotNewsAuthorIDs[key]
+            if termID == nil, let url = ArchiveSearchProvider.hotNewsAuthorLookupURL(name: name),
+               let data = try? await client.data(from: url) {
+                termID = ArchiveSearchProvider.hotNewsAuthorTerm(in: data, name: name)
+                if let termID { hotNewsAuthorIDs[key] = termID }
+            }
+            guard let termID, let url = ArchiveSearchProvider.hotNewsAuthorPostsURL(termID: termID, page: page),
+                  let data = try? await client.data(from: url) else { return nil }
+            return WordPressPostsParser.articles(from: data, source: .hotnews)
+        case .digi24, .protv:
+            guard let url = ArchiveSearchProvider.authorArchiveURL(source: source, name: name, page: page),
+                  let data = try? await client.data(from: url) else { return nil }
+            let html = String(decoding: data, as: UTF8.self)
+            var articles = ArchiveSearchProvider.parse(data, format: .html, source: source)
+            if articles.isEmpty { articles = GenericListingParser.articles(html: html, source: source) }
+            let display = HTMLText.collapseWhitespace(name.trimmingCharacters(in: .whitespacesAndNewlines))
+            return articles.map { $0.author == nil || AuthorNormalizer.isDesk($0.author ?? "") ? $0.withAuthor(display) : $0 }
+        default:
+            return nil
+        }
     }
 
     /// Fewer results than this on a page triggers the diacritic-free retry.
@@ -150,7 +186,7 @@ extension ArchiveSearchService {
                     let first = local.status(source).nextPage
                     for page in first..<(first + maxPages) {
                         if Task.isCancelled { break }
-                        let (articles, usedFallback) = await self.fetchPage(source: source, query: text, page: page)
+                        let (articles, usedFallback) = await self.fetchPage(source: source, query: text, page: page, mode: query.mode)
                         if Task.isCancelled { break }
                         let fresh = local.record(source, page: page, articles: articles,
                                                  failure: "Sursa nu a răspuns (timp depășit sau limită de cereri)",

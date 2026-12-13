@@ -3,11 +3,15 @@ import Foundation
 /// Cleans byline strings into a person's (or desk's) name.
 ///
 /// "De Ion Popescu" → "Ion Popescu", "Autor: Ana Ionescu" → "Ana Ionescu",
-/// "  Redactor:   Maria  Pop " → "Maria Pop". Rejects URLs, e-mails, dates and long sentences.
+/// "  Redactor:   Maria  Pop " → "Maria Pop", "Reporter: Ion Pop | 12.12.2026" → "Ion Pop".
+/// Rejects URLs, e-mails, dates, numeric ids (cXense "717") and long sentences.
 public enum AuthorNormalizer {
+    /// Longest first, so "editor online:" wins over "editor".
     private static let prefixes = [
-        "scris de", "articol de", "autor:", "autori:", "autorul:", "autor", "redactor:", "redactor",
-        "editor:", "de către", "de catre", "by", "de", "text:", "text de", "foto:", "sursa:",
+        "scris de", "articol de", "articol scris de", "text si foto", "autor articol", "autori:", "autorul:", "autor:", "autor",
+        "redactor online:", "redactor online", "redactor:", "redactor", "editor online:", "editor online", "editor:", "editor",
+        "reporter:", "reporter", "reporteri:", "corespondent:", "corespondent", "corespondenta:", "corespondenta",
+        "realizator:", "realizat de", "semnat de", "de către", "de catre", "de:", "by", "de", "text:", "text de", "foto:", "sursa:",
     ]
 
     public static func normalize(_ raw: String?) -> String? {
@@ -17,7 +21,7 @@ public enum AuthorNormalizer {
         var changed = true
         while changed {
             changed = false
-            let lower = name.lowercased()
+            let lower = RomanianText.foldKeepingPunctuation(name)
             for prefix in prefixes where lower.hasPrefix(prefix) {
                 let rest = name.dropFirst(prefix.count)
                 // A word prefix must be followed by a separator ("De Ion", not "Decebal").
@@ -28,29 +32,68 @@ public enum AuthorNormalizer {
             }
         }
         // Drop trailing "| 12.12.2026" style noise and the "Publicat..." tail some sites append.
-        if let cut = name.firstIndex(where: { $0 == "|" || $0 == "•" }) { name = String(name[..<cut]) }
-        if let range = name.range(of: " publicat", options: .caseInsensitive) { name = String(name[..<range.lowerBound]) }
-        name = HTMLText.collapseWhitespace(name.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:-–—").union(.whitespaces)))
+        if let cut = name.firstIndex(where: { $0 == "|" || $0 == "•" || $0 == "\n" }) { name = String(name[..<cut]) }
+        for tail in [" publicat", " actualizat", " data publicarii", " data publicării"] {
+            if let range = name.range(of: tail, options: .caseInsensitive) { name = String(name[..<range.lowerBound]) }
+        }
+        // A trailing date ("Ion Pop 12.12.2026", "Ion Pop, 5 decembrie 2023 14:20").
+        if let range = name.range(of: #"[,\s]+\d{1,2}[./ ]\S+[./ ]\d{4}.*$"#, options: .regularExpression) {
+            name.removeSubrange(range)
+        }
+        name = HTMLText.collapseWhitespace(name.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:-–—[]()").union(.whitespaces)))
         guard name.count >= 2, name.count <= 80 else { return nil }
         let lower = name.lowercased()
         // A bare prefix word ("De", "Autor") is not a name.
-        if prefixes.contains(where: { $0.trimmingCharacters(in: CharacterSet(charactersIn: ":")) == lower }) { return nil }
+        if prefixes.contains(where: { $0.trimmingCharacters(in: CharacterSet(charactersIn: ":")) == RomanianText.foldKeepingPunctuation(lower) }) { return nil }
         if lower.contains("http") || lower.contains("www.") || lower.contains("@") { return nil }
         if name.split(separator: " ").count > 8 { return nil }
         if name.allSatisfy({ $0.isNumber || $0.isPunctuation || $0.isWhitespace }) { return nil }
+        // cXense / Parse.ly ids ("717", "c0d5469e40"): one token mixing digits, no spaces.
+        if !name.contains(" "), name.contains(where: \.isNumber) { return nil }
         return name
     }
 
     /// True for editorial-desk bylines ("Redacția Digi24", "Agerpres", "HotNews.ro").
     public static func isDesk(_ name: String) -> Bool {
         let folded = RomanianText.normalize(name)
-        let deskWords = ["redactia", "redactie", "agerpres", "digi24", "hotnews", "observator", "kanal d", "stirile protv", "protv", "desk"]
-        return deskWords.contains { folded.contains($0) }
+        let deskWords = ["redactia", "redactie", "redactiei", "agerpres", "digi24", "digi 24", "hotnews", "observator", "kanal d",
+                         "kanald", "stirile protv", "protv", "pro tv", "antena", "desk", "editorial", "staff", "admin", "news ro"]
+        if deskWords.contains(where: { folded.contains($0) }) { return true }
+        return ["stiri", "stirile", "redactie"].contains(folded.trimmingCharacters(in: .whitespaces))
     }
 
-    /// Prefers a named journalist over a desk byline; falls back to the desk.
+    /// "M.I.", "A.C", "I. I.": initials only (Digi24 / Observator link texts).
+    public static func isInitials(_ name: String) -> Bool {
+        let letters = name.filter(\.isLetter)
+        guard !letters.isEmpty, letters.count <= 4 else { return false }
+        return name.contains(".") || letters.allSatisfy(\.isUppercase)
+    }
+
+    /// "maria-isopescu" / "iulia-iancu-id133.html" → "Maria Isopescu" / "Iulia Iancu"
+    /// (author archive slugs; diacritics are not in the slug).
+    public static func name(fromAuthorSlug slug: String) -> String? {
+        var stem = slug.split(separator: "/").last.map(String.init) ?? slug
+        if let dot = stem.firstIndex(of: ".") { stem = String(stem[..<dot]) }
+        if let range = stem.range(of: #"-id\d+$|-\d+$"#, options: .regularExpression) { stem.removeSubrange(range) }
+        let words = stem.split(separator: "-").filter { !$0.isEmpty && !$0.allSatisfy(\.isNumber) }
+        guard (2...5).contains(words.count) else { return nil }
+        return words.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " ")
+    }
+
+    /// Individual names of a multi-author byline: "Ion Popescu, Maria Ionescu" / "Ion Pop și Ana Ene".
+    public static func split(_ byline: String) -> [String] {
+        let separated = byline
+            .replacingOccurrences(of: #"\s+(și|si|and|&)\s+"#, with: ",", options: [.regularExpression, .caseInsensitive])
+            .split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "/" })
+        let names = separated.compactMap { normalize(String($0)) }
+        return names.isEmpty ? [byline] : names
+    }
+
+    /// Prefers a named journalist over initials, and both over a desk byline.
     public static func best(_ candidates: [String?]) -> String? {
         let names = candidates.compactMap(normalize)
-        return names.first { !isDesk($0) } ?? names.first
+        return names.first { !isDesk($0) && !isInitials($0) }
+            ?? names.first { !isDesk($0) }
+            ?? names.first
     }
 }

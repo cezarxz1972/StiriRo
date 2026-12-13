@@ -97,15 +97,14 @@ public enum SearchMatcher {
     }
 
     /// Local results first (instant), remote merged in, deduplicated by canonical URL.
-    /// A remote copy fills in a missing author/image on the local one.
+    /// A remote copy fills in a missing author/image on the local one, and a real headline
+    /// replaces a slug placeholder.
     public static func merge(local: [Article], remote: [Article]) -> [Article] {
         var order: [String] = []
         var byID: [String: Article] = [:]
         for article in local + remote {
-            if var existing = byID[article.id] {
-                if existing.author == nil { existing = existing.withAuthor(article.author) }
-                if existing.imageURL == nil { existing.imageURL = article.imageURL }
-                byID[article.id] = existing
+            if let existing = byID[article.id] {
+                byID[article.id] = existing.merged(with: article)
             } else {
                 order.append(article.id)
                 byID[article.id] = article
