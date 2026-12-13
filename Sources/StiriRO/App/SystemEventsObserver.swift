@@ -34,6 +34,7 @@ struct SystemEventsObserver: View {
             for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
                          NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                          NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                          Notification.Name.NSProcessInfoPowerStateDidChange] {
                 group.addTask {
                     for await _ in center.notifications(named: name) {
@@ -48,6 +49,9 @@ struct SystemEventsObserver: View {
         for await _ in NotificationCenter.default.notifications(named: NSApplication.didChangeOcclusionStateNotification) {
             if NSApp.occlusionState.contains(.visible) {
                 model.windowBecameVisible()
+            } else {
+                // Fully covered: stop clocks, enrichment and Latest auto-refresh.
+                model.appActivityChanged()
             }
         }
     }

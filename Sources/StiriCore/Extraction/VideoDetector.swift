@@ -3,6 +3,7 @@ import SwiftSoup
 
 /// Finds the main video of an article page, verified against live pages (December 2026):
 ///
+/// - Digi24 also has a player config whose transcoded 720p MP4 is preferred (see `Digi24Video`).
 /// - Digi24, Știrile ProTV and Kanal D publish a JSON-LD `VideoObject` whose `contentUrl` is an MP4.
 /// - Știrile ProTV and Kanal D also give an `embedUrl` (`/video/play/.../EMBED/`, `/video-embed/<id>`).
 /// - Observator gives only an `embedUrl` (`guid.php?guid=...`) plus an `.ivmWrapper[data-guid]` slot;
@@ -12,10 +13,34 @@ import SwiftSoup
 /// Must run before junk removal strips iframes and `<video>` tags.
 public enum VideoDetector {
     public static func detect(in document: Document, baseURL: URL) -> ArticleVideo? {
+        if Digi24Video.isDigi24(baseURL), let video = fromDigi24Player(document, baseURL: baseURL) { return video }
         if let video = fromStructuredData(document, baseURL: baseURL) { return video }
         if let video = fromVideoTags(document, baseURL: baseURL) { return video }
         if let video = fromIframes(document, baseURL: baseURL) { return video }
         return fromObservatorWrapper(document)
+    }
+
+    // MARK: Digi24 player config
+
+    /// Digi24: the player's transcoded rendition first; the JSON-LD `contentUrl` (the original
+    /// upload, which stalls in AVPlayer) only as a fallback. See `Digi24Video`.
+    static func fromDigi24Player(_ document: Document, baseURL: URL) -> ArticleVideo? {
+        guard let config = Digi24Video.playerConfig(in: document, baseURL: baseURL),
+              let main = config.streams.first else { return nil }
+        let structured = fromStructuredData(document, baseURL: baseURL)
+        var alternates = Array(config.streams.dropFirst())
+        if let content = structured?.kind == .stream ? structured?.url : nil,
+           !config.streams.contains(content) {
+            alternates.append(content)
+        }
+        return ArticleVideo(
+            kind: .stream,
+            url: main,
+            alternateURLs: alternates,
+            embedURL: config.embedURL ?? structured?.embedURL,
+            posterURL: structured?.posterURL ?? config.posterURL,
+            title: structured?.title
+        )
     }
 
     // MARK: JSON-LD

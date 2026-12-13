@@ -19,6 +19,14 @@ public struct CalendarDay: Hashable, Sendable, Comparable, CustomStringConvertib
         self.day = day
     }
 
+    /// A day written in source code (known valid). Never traps: an impossible literal falls
+    /// back to the day containing noon of the 1st of that month.
+    static func literal(_ year: Int, _ month: Int, _ day: Int) -> CalendarDay {
+        CalendarDay(year: year, month: month, day: day)
+            ?? CalendarDay(year: year, month: month, day: 1)
+            ?? CalendarDay(containing: Date(timeIntervalSince1970: 0))
+    }
+
     /// The Bucharest calendar day that contains `date`.
     public init(containing date: Date) {
         let parts = Self.calendar.dateComponents([.year, .month, .day], from: date)

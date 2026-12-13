@@ -79,11 +79,11 @@ public actor DateArchiveService {
         switch source {
         case .hotnews: return await hotNews(day)
         case .digi24: return await sitemapDay([DateArchiveProvider.digi24SitemapURL(for: day)].compactMap { $0 }, day: day, source: .digi24,
-                                              earliest: CalendarDay(year: 2012, month: 6, day: 1)!)
+                                              earliest: CalendarDay.literal(2012, 6, 1))
         case .protv: return await sitemapDay([DateArchiveProvider.proTVSitemapURL(for: day)].compactMap { $0 }, day: day, source: .protv,
-                                             earliest: CalendarDay(year: 2017, month: 1, day: 1)!)
+                                             earliest: CalendarDay.literal(2017, 1, 1))
         case .kanald: return await sitemapDay(DateArchiveProvider.kanalDSitemapURLs(for: day, now: now), day: day, source: .kanald,
-                                              earliest: CalendarDay(year: 2017, month: 1, day: 1)!)
+                                              earliest: CalendarDay.literal(2017, 1, 1))
         case .observator: return await observator(day)
         case .agerpres: return await agerpres(day)
         }

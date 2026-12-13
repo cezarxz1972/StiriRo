@@ -20,7 +20,7 @@ struct StiriROApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("ȘtiriRO", id: "main") {
+        WindowGroup("NewsRo", id: "main") {
             ContentView()
                 .environment(model)
         }

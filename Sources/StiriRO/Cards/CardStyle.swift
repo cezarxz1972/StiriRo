@@ -27,13 +27,19 @@ struct CardContainer: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(Theme.card)
             .clipShape(.rect(cornerRadius: Theme.cornerRadius))
+            // The shadow is cast by a plain rounded rectangle behind the card, not by the card's
+            // content: a `.shadow` on the whole card (photos, text) forces an offscreen render
+            // pass per card on every scroll frame, which costs GPU time and battery in long lists.
+            .background {
+                RoundedRectangle(cornerRadius: Theme.cornerRadius)
+                    .fill(Theme.card)
+                    .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .strokeBorder(contrast == .increased ? Color.primary.opacity(0.35) : Theme.cardBorder, lineWidth: 1)
             }
-            .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
             .scaleEffect(scale)
             .brightness(isPressed ? -0.03 : 0)
             .animation(isPressed ? Motion.press(reduceMotion: reduceMotion) : Motion.standard(reduceMotion: reduceMotion), value: isPressed)

@@ -36,6 +36,10 @@ final class SQLiteDatabase {
         try execute("PRAGMA synchronous=NORMAL")
         // Keep SQLite's page cache small: ~1 MB.
         try execute("PRAGMA cache_size=-1024")
+        // Checkpoint every ~1000 pages (the default, made explicit) and truncate the WAL file
+        // back to at most 4 MB afterwards so it never grows without bound.
+        try execute("PRAGMA wal_autocheckpoint=1000")
+        try execute("PRAGMA journal_size_limit=4194304")
     }
 
     deinit {

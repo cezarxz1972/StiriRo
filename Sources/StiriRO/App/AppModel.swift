@@ -256,7 +256,12 @@ final class AppModel {
         }
         wireFailed = snapshot.failedSources
         wireRefreshedAt = snapshot.refreshedAt
-        if selection != .latest { latestUnread += snapshot.newCount }
+        // Badge: new items the user would actually see in Latest (enabled outlets, no noise).
+        if selection != .latest {
+            latestUnread += snapshot.items.count { item in
+                item.isNew && enabledSources.contains(item.article.source) && (!hideNoise || !item.article.isNoise)
+            }
+        }
         scheduleEnrichment()
     }
 
@@ -296,10 +301,17 @@ final class AppModel {
         }
     }
 
-    /// Called when the app or window visibility changes: stop or resume the Latest timer.
+    /// Live clocks (Latest ages) tick only while the app is active, its window visible and
+    /// focused, and Low Power Mode is off.
+    private(set) var clocksRunning = true
+
+    /// Called when the app or window visibility changes: stop or resume the Latest timer,
+    /// author enrichment and the live clocks.
     func appActivityChanged() {
         scheduleLatestAutoRefresh()
         if !canRefreshInBackground { enrichmentTask?.cancel() } else { scheduleEnrichment() }
+        let running = canRefreshInBackground && NSApp.isActive && NSApp.keyWindow != nil
+        if running != clocksRunning { clocksRunning = running }
     }
 
     // MARK: Author enrichment
@@ -371,11 +383,11 @@ final class AppModel {
 
     /// Called when the window becomes visible again: catch up if a refresh was skipped.
     func windowBecameVisible() {
+        appActivityChanged()
         guard let interval = refreshInterval.duration, canRefreshInBackground else { return }
         let seconds = Double(interval.components.seconds)
         if let lastRefresh, Date.now.timeIntervalSince(lastRefresh) < seconds { return }
         Task { await refresh() }
-        appActivityChanged()
     }
 
     // MARK: Lists per destination

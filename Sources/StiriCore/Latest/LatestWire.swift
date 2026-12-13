@@ -39,7 +39,7 @@ public enum LatestWire {
     ) -> [WireItem] {
         var best: [String: WireCandidate] = [:]
         for candidate in candidates {
-            let id = candidate.article.id
+            let id = dedupeKey(candidate.article)
             guard let existing = best[id] else {
                 best[id] = candidate
                 continue
@@ -69,6 +69,15 @@ public enum LatestWire {
             )
         }
         return sortNewestFirst(items)
+    }
+
+    /// Canonical URL, except that a long, specific slug identifies the article across section
+    /// paths: Știrile ProTV publishes the same story as `/stiri/actualitate/<slug>.html` in RSS
+    /// and `/stiri/social/<slug>.html` in its listing, which would show it twice.
+    static func dedupeKey(_ article: Article) -> String {
+        let slug = URLCanonicalizer.slug(of: article.url)
+        guard slug.count >= 24, slug.contains("-") else { return article.id }
+        return "\(article.source.rawValue)|\(slug)"
     }
 
     public static func sortNewestFirst(_ items: [WireItem]) -> [WireItem] {

@@ -5,6 +5,11 @@ import SwiftUI
 /// (no preload, no autoplay); then a native AVPlayerView for MP4/HLS streams, or the outlet's
 /// embed player otherwise. Every failure ends in an inline fallback card, never a crash or an
 /// endless spinner, and leaving the article stops playback and releases the player.
+///
+/// The player controller is created only when the user presses play and lives in `State`, so
+/// SwiftUI re-renders (author enrichment, feed refreshes, layout passes) never recreate it,
+/// never reassign `AVPlayerView.player` and never replace the item. The parent keys this view
+/// by article (`.id(article.id)`), so another article always gets a fresh section.
 struct ReaderVideoSection: View {
     let video: ArticleVideo
     let article: Article
@@ -24,8 +29,12 @@ struct ReaderVideoSection: View {
         get { embedLoadState.wrappedValue }
         nonmutating set { embedLoadState.wrappedValue = newValue }
     }
-    private let controllerState = State<StreamPlayerController>(initialValue: StreamPlayerController())
-    private var controller: StreamPlayerController { controllerState.wrappedValue }
+    /// nil until play is pressed; dropped (with its AVPlayer) when playback stops.
+    private let controllerState = State<StreamPlayerController?>(initialValue: nil)
+    private var controller: StreamPlayerController? {
+        get { controllerState.wrappedValue }
+        nonmutating set { controllerState.wrappedValue = newValue }
+    }
     private let resolveTaskState = State<Task<Void, Never>?>(initialValue: nil)
     private var resolveTask: Task<Void, Never>? {
         get { resolveTaskState.wrappedValue }
@@ -61,11 +70,14 @@ struct ReaderVideoSection: View {
                     Color.black
                     loadingOverlay
                 case .stream:
-                    if let player = controller.player {
+                    if let player = controller?.player {
                         StreamPlayerView(player: player)
                     }
-                    if controller.state == .loading {
+                    if controller?.state == .loading {
                         loadingOverlay
+                    }
+                    if controller?.state == .stalled {
+                        stalledBanner
                     }
                 case .embed(let url):
                     EmbedPlayerView(url: url) { state in embedLoad = state }
@@ -107,19 +119,11 @@ struct ReaderVideoSection: View {
                 .help("Dacă sursa blochează redarea în aplicație")
             }
         }
-        .onChange(of: controller.state) { _, state in
-            // A stream that refuses to play falls back to the outlet's embed player, then to the card.
+        .onChange(of: controller?.state) { _, state in
+            // A stream that refuses to play (every candidate failed) falls back to the outlet's
+            // embed player, then to the card. A stall keeps the player and shows the banner.
             guard state == .failed, mode == .stream else { return }
-            controller.reset()
-            if let guid = observatorGUID {
-                embedLoad = .loading
-                mode = .observatorEmbed(guid)
-            } else if let embed = safeVideo?.embedURL {
-                embedLoad = .loading
-                mode = .embed(embed)
-            } else {
-                mode = .unavailable
-            }
+            switchToWebPlayer()
         }
         .onChange(of: embedLoad) { _, state in
             guard state == .failed else { return }
@@ -130,16 +134,66 @@ struct ReaderVideoSection: View {
         }
         .onChange(of: video) { _, _ in
             // Switching article in place: drop the old player before showing the new poster.
-            resolveTask?.cancel()
-            resolveTask = nil
-            controller.reset()
+            stopPlayback()
             mode = .poster
         }
         .onDisappear {
-            resolveTask?.cancel()
-            resolveTask = nil
-            controller.reset()
+            stopPlayback()
             mode = .poster
+        }
+    }
+
+    /// Pauses, removes observers, empties and releases the AVPlayer (no buffers kept).
+    private func stopPlayback() {
+        resolveTask?.cancel()
+        resolveTask = nil
+        controller?.reset()
+        controller = nil
+    }
+
+    /// The outlet's own player in a web view (Observator: the ad-free host page), or the card.
+    private func switchToWebPlayer() {
+        stopPlayback()
+        if let guid = observatorGUID {
+            embedLoad = .loading
+            mode = .observatorEmbed(guid)
+        } else if let embed = safeVideo?.embedURL {
+            embedLoad = .loading
+            mode = .embed(embed)
+        } else {
+            mode = .unavailable
+        }
+    }
+
+    private var hasWebPlayer: Bool { observatorGUID != nil || safeVideo?.embedURL != nil }
+
+    /// Shown over a stream that stopped advancing and has no other stream to try. The player
+    /// stays: if it recovers on its own the banner disappears.
+    private var stalledBanner: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                Text("Videoclipul s-a blocat.")
+                    .font(.callout.weight(.semibold))
+                Spacer(minLength: 8)
+                if hasWebPlayer {
+                    Button("Încearcă player web", systemImage: "play.rectangle", action: switchToWebPlayer)
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.accent)
+                }
+                Button("Deschide videoclipul în Safari", systemImage: "safari") {
+                    stopPlayback()
+                    model.openInSafari(article)
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.callout)
+            .foregroundStyle(.white)
+            .padding(10)
+            .background(.black.opacity(0.75), in: .rect(cornerRadius: 10))
+            .padding(10)
         }
     }
 
@@ -199,9 +253,7 @@ struct ReaderVideoSection: View {
     /// Runs on the main actor (SwiftUI button action). Never force-unwraps: a video whose URLs
     /// cannot be made safe goes straight to the fallback card.
     private func start() {
-        resolveTask?.cancel()
-        resolveTask = nil
-        controller.reset()
+        stopPlayback()
         guard let video = safeVideo else {
             mode = .unavailable
             return
@@ -212,8 +264,16 @@ struct ReaderVideoSection: View {
         }
         switch video.kind {
         case .stream:
-            controller.play(video.url, referer: article.url)
-            mode = controller.state == .failed ? .unavailable : .stream
+            // Best stream first (Digi24: the 720p rendition), alternates after it, each with
+            // the outlet's Referer and a Safari User-Agent (see `StreamPlayback.headers`).
+            let player = StreamPlayerController()
+            player.play(video.streamCandidates, articleURL: article.url)
+            if player.state == .failed {
+                if video.embedURL != nil { switchToWebPlayer() } else { mode = .unavailable }
+            } else {
+                controller = player
+                mode = .stream
+            }
         case .embed:
             embedLoad = .loading
             mode = .embed(video.url)
@@ -229,12 +289,14 @@ struct ReaderVideoSection: View {
             let stream = await ObservatorStreamResolver().resolve(guid: guid)
             guard !Task.isCancelled, mode == .resolving else { return }
             if let stream {
-                controller.play(stream, referer: ObservatorVideo.referer, headers: ObservatorVideo.requestHeaders)
-                if controller.state != .failed {
+                let player = StreamPlayerController()
+                player.play([stream], articleURL: ObservatorVideo.referer, headers: ObservatorVideo.requestHeaders)
+                if player.state != .failed {
+                    controller = player
                     mode = .stream
                     return
                 }
-                controller.reset()
+                player.reset()
             }
             embedLoad = .loading
             mode = .observatorEmbed(guid)

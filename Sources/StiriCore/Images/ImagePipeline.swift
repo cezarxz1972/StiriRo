@@ -4,7 +4,8 @@ import FoundationNetworking
 #endif
 
 /// Actor-based image loader: memory cache → disk cache → network, always downsampled
-/// to the requested pixel size. Concurrent requests for the same image share one task.
+/// to the requested pixel size. Concurrent requests for the same image share one task, at most
+/// `maxConcurrentLoads` loads run at once, and a load nobody waits for any more is cancelled.
 public actor ImagePipeline {
     /// App-wide pipeline with a tight decoded-bitmap budget (12 MB / 32 thumbnails) so the
     /// whole app stays well under 100 MB while browsing.
@@ -48,32 +49,98 @@ public actor ImagePipeline {
         memory.image(forKey: Self.key(url, maxPixelSize))
     }
 
+    /// At most this many downloads/decodes run at once, so scrolling a long list never spikes
+    /// the CPU (and the battery) with dozens of parallel JPEG decodes.
+    public static let maxConcurrentLoads = 4
+
+    private var activeLoads = 0
+    private var slotWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Callers still interested in each in-flight load; at zero the load is cancelled.
+    private var interest: [String: Int] = [:]
+
     public func image(for url: URL, maxPixelSize: Int) async -> DecodedImage? {
         let size = Self.bucket(maxPixelSize)
         let key = Self.key(url, size)
         if let cached = memory.image(forKey: key) { return cached }
-        if let task = inFlight[key] { return await task.value }
 
-        let disk = disk, session = session, memory = memory
-        let task = Task<DecodedImage?, Never> {
-            let data: Data
-            if let cached = await disk.data(for: url) {
-                data = cached
-            } else {
-                guard let (downloaded, response) = try? await session.data(from: url),
-                      let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                      !downloaded.isEmpty else { return nil }
-                await disk.store(downloaded, for: url)
-                data = downloaded
+        let task: Task<DecodedImage?, Never>
+        if let existing = inFlight[key] {
+            task = existing
+        } else {
+            let disk = disk, session = session, memory = memory
+            task = Task<DecodedImage?, Never> { [weak self] in
+                guard let self else { return nil }
+                await self.acquireSlot()
+                defer { Task { await self.releaseSlot() } }
+                guard !Task.isCancelled else { return nil }
+                let data: Data
+                if let cached = await disk.data(for: url) {
+                    data = cached
+                } else {
+                    guard let (downloaded, response) = try? await session.data(from: url),
+                          let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                          !downloaded.isEmpty else { return nil }
+                    await disk.store(downloaded, for: url)
+                    data = downloaded
+                }
+                guard !Task.isCancelled, let image = await Self.decode(data, maxPixelSize: size) else { return nil }
+                memory.insert(image, forKey: key)
+                return image
             }
-            guard !Task.isCancelled, let image = ImageDownsampler.downsample(data, maxPixelSize: size) else { return nil }
-            memory.insert(image, forKey: key)
-            return image
+            inFlight[key] = task
         }
-        inFlight[key] = task
-        let result = await task.value
-        inFlight[key] = nil
+        interest[key, default: 0] += 1
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { await self.loseInterest(in: key) }
+        }
+        if !Task.isCancelled { finishInterest(in: key) }
+        if inFlight[key] == task, interest[key, default: 0] <= 0 {
+            inFlight[key] = nil
+            interest[key] = nil
+        }
         return result
+    }
+
+    /// Decodes off the actor so cache hits and other requests are never blocked by a decode.
+    @concurrent
+    private nonisolated static func decode(_ data: Data, maxPixelSize: Int) async -> DecodedImage? {
+        ImageDownsampler.downsample(data, maxPixelSize: maxPixelSize)
+    }
+
+    private func finishInterest(in key: String) {
+        interest[key, default: 1] -= 1
+    }
+
+    /// The last interested caller went away (cell scrolled off): stop the download/decode.
+    private func loseInterest(in key: String) {
+        guard inFlight[key] != nil else {
+            interest[key] = nil
+            return
+        }
+        interest[key, default: 1] -= 1
+        guard interest[key, default: 0] <= 0, let task = inFlight[key] else { return }
+        task.cancel()
+        inFlight[key] = nil
+        interest[key] = nil
+    }
+
+    private func acquireSlot() async {
+        if activeLoads < Self.maxConcurrentLoads {
+            activeLoads += 1
+            return
+        }
+        await withCheckedContinuation { slotWaiters.append($0) }
+    }
+
+    /// Hands the slot to the next waiter (the count stays), or frees it.
+    private func releaseSlot() {
+        if slotWaiters.isEmpty {
+            activeLoads = max(0, activeLoads - 1)
+        } else {
+            slotWaiters.removeFirst().resume()
+        }
     }
 
     /// Drops all decoded bitmaps (low memory, app hidden, window minimized).

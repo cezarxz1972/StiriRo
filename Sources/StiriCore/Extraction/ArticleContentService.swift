@@ -11,7 +11,7 @@ public actor ArticleContentService {
     }
 
     public func content(for article: Article) async throws -> ExtractedArticle {
-        if let cached = await store?.extracted(id: article.id), cached.method != .feedSummary {
+        if let cached = await store?.extracted(id: article.id), cached.method != .feedSummary, cached.isCurrentFormat {
             return cached
         }
         let data = try await client.getData(article.url)

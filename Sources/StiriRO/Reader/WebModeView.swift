@@ -68,12 +68,15 @@ struct WebModeView: NSViewRepresentable {
     static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
         coordinator.detach()
         webView.pauseAllMediaPlayback()
+        webView.closeAllMediaPresentations {}
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeAllContentRuleLists()
         webView.configuration.userContentController.removeAllUserScripts()
-        webView.loadHTMLString("", baseURL: nil)
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        // Unload the page so its WebContent process can be reclaimed right away.
+        if let blank = URL(string: "about:blank") { webView.load(URLRequest(url: blank)) }
         webView.removeFromSuperview()
     }
 }

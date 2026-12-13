@@ -12,6 +12,15 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var video: ArticleVideo?
     /// Which strategy produced the body (useful for diagnostics and tests).
     public var method: ExtractionMethod
+    /// Extractor version that produced this value; nil in caches written before versioning.
+    /// Cached articles from an older extractor are extracted again (e.g. to pick up Digi24's
+    /// 720p stream instead of the original upload).
+    public var formatVersion: Int?
+
+    /// Bump when extraction output changes in a way cached articles should pick up.
+    public static let currentFormatVersion = 2
+
+    public var isCurrentFormat: Bool { (formatVersion ?? 1) >= Self.currentFormatVersion }
 
     public init(
         title: String,
@@ -31,6 +40,7 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
         self.gallery = gallery
         self.video = video
         self.method = method
+        formatVersion = Self.currentFormatVersion
     }
 
     public var wordCount: Int { blocks.reduce(0) { $0 + $1.wordCount } }

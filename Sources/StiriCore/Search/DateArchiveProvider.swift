@@ -50,12 +50,11 @@ public enum DateArchiveProvider {
         let today = CalendarDay(containing: now)
         let base = "https://cdn.knd.ro/media/sitemaps/kanald.ro/"
         if day.year < today.year {
-            return [URL(string: base + "sitemap_\(day.year).xml.gz")!]
+            return [URL(string: base + "sitemap_\(day.year).xml.gz")].compactMap { $0 }
         }
         var urls: [URL] = []
         if today.adding(days: -3) <= day { urls.append(kanalDNewsSitemap) }
-        urls.append(URL(string: base + "sitemap_stiri.xml.gz")!)
-        urls.append(URL(string: base + "sitemap_actualitate.xml.gz")!)
+        urls += ["sitemap_stiri.xml.gz", "sitemap_actualitate.xml.gz"].compactMap { URL(string: base + $0) }
         return urls
     }
 
@@ -102,7 +101,7 @@ public enum DateArchiveProvider {
     // MARK: Agerpres
 
     /// Known digest: number 2274 is "Ştirile zilei - 11 decembrie 2026".
-    public static let agerpresAnchor = (number: 2274, day: CalendarDay(year: 2026, month: 12, day: 11)!)
+    public static let agerpresAnchor = (number: 2274, day: CalendarDay.literal(2026, 12, 11))
 
     public static func agerpresDigestURL(number: Int) -> URL? {
         URL(string: "https://agerpres.ro/stirile-zilei/\(number)")
