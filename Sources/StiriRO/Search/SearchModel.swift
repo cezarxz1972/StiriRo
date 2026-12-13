@@ -53,6 +53,8 @@ final class SearchModel {
     func update(text: String) {
         guard text != query.text else { return }
         query.text = text
+        // A cleared search starts over in "Toate" (e.g. after an author filter).
+        if query.isEmpty { query.mode = .all }
         restart()
     }
 

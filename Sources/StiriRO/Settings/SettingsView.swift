@@ -12,15 +12,28 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        TabView {
+            Tab("General", systemImage: "gearshape") {
+                generalForm
+            }
+            Tab("Alerte & Notificări", systemImage: "bell.badge") {
+                AlertSettingsView()
+                    .frame(width: 560, height: 640)
+            }
+        }
+        .scenePadding()
+    }
+
+    private var generalForm: some View {
         @Bindable var model = model
-        Form {
+        return Form {
             Section("Actualizare") {
                 Picker("Reîmprospătare automată", selection: $model.refreshInterval) {
                     ForEach(RefreshInterval.allCases) { interval in
                         Text(interval.label).tag(interval)
                     }
                 }
-                Text("Nu se face nicio actualizare în fundal când fereastra e ascunsă, minimizată sau în modul Economie energie.")
+                Text("Nu se face nicio actualizare în fundal când fereastra e ascunsă, minimizată sau în modul Economie energie (în afară de verificarea opțională pentru alerte).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -47,7 +60,7 @@ struct SettingsView: View {
                             diskBytes = await ImagePipeline.shared.diskBytes()
                         }
                     }
-                    Button("Șterge istoricul", role: .destructive, action: model.clearHistory)
+                    Button("Golește istoricul", role: .destructive, action: model.clearHistory)
                 }
                 Text("Articolele mai vechi de 7 zile sunt șterse automat. Articolele salvate se păstrează.")
                     .font(.caption)

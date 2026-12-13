@@ -28,6 +28,8 @@ struct SidebarView: View {
             Section {
                 SidebarRow(title: "Astăzi", symbol: "newspaper.fill", tint: Theme.accent)
                     .tag(SidebarItem.today)
+                SidebarRow(title: "Briefing", symbol: "list.bullet.rectangle.portrait.fill", tint: Theme.accent)
+                    .tag(SidebarItem.briefing)
                 SidebarRow(title: "Cele mai importante", symbol: "flame.fill", tint: Theme.accent)
                     .tag(SidebarItem.top)
             }

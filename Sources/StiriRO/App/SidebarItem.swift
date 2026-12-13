@@ -3,6 +3,7 @@ import StiriCore
 /// Sidebar destinations.
 enum SidebarItem: Hashable, Identifiable {
     case today
+    case briefing
     case latest
     case top
     case saved
@@ -13,6 +14,7 @@ enum SidebarItem: Hashable, Identifiable {
     var id: String {
         switch self {
         case .today: "today"
+        case .briefing: "briefing"
         case .latest: "latest"
         case .top: "top"
         case .saved: "saved"
@@ -25,6 +27,7 @@ enum SidebarItem: Hashable, Identifiable {
     var title: String {
         switch self {
         case .today: "Astăzi"
+        case .briefing: "Briefing"
         case .latest: "Latest"
         case .top: "Cele mai importante"
         case .saved: "Articole salvate"

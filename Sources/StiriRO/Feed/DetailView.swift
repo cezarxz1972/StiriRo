@@ -12,6 +12,8 @@ struct DetailView: View {
             switch model.selection ?? .today {
             case .today:
                 TodayView()
+            case .briefing:
+                BriefingView()
             case .latest:
                 LatestView()
             case .top:
@@ -21,11 +23,9 @@ struct DetailView: View {
                     stories: model.stories(for: .top)
                 )
             case .saved:
-                StoryGridView(title: "Articole salvate", stories: model.stories(for: .saved),
-                              emptyMessage: "Nu ai salvat niciun articol")
+                LibraryView(kind: .saved)
             case .history:
-                StoryGridView(title: "Istoric", subtitle: "Ultimele 7 zile", stories: model.stories(for: .history),
-                              emptyMessage: "Nu ai citit niciun articol încă")
+                LibraryView(kind: .history)
             case .source(let source):
                 StoryGridView(title: source.displayName, subtitle: RomanianDate.masthead(.now),
                               stories: model.stories(for: .source(source)))

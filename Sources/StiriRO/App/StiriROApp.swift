@@ -48,7 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    /// Quits with the last window, unless background alert checks are on (Settings → Alerte):
+    /// then NewsRo keeps running windowless so notifications still arrive.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !UserDefaults.standard.bool(forKey: "keepRunningForAlerts")
     }
 }

@@ -118,9 +118,13 @@ struct SearchResultsView: View {
                 .font(.system(size: 34, weight: .heavy))
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 8) {
-                Text("„\(search.query.trimmed)”")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                if search.query.mode == .author {
+                    AuthorChip(name: search.query.trimmed) { model.clearAuthorFilter() }
+                } else {
+                    Text("„\(search.query.trimmed)”")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
                 if search.isSearchingRemote {
                     ProgressView().controlSize(.mini)
                     Text("arhive…").font(.caption).foregroundStyle(.secondary)
@@ -242,5 +246,32 @@ struct FilterChip: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// "Autor: <Nume> ×": the active author filter; × clears it and returns to the feed.
+struct AuthorChip: View {
+    let name: String
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "person.fill")
+                .font(.caption)
+            Text("Autor: \(name)")
+                .font(.callout.weight(.semibold))
+            Button(action: onClear) {
+                Image(systemName: "xmark.circle.fill")
+                    .symbolRenderingMode(.hierarchical)
+            }
+            .buttonStyle(.plain)
+            .help("Elimină filtrul de autor")
+            .accessibilityLabel("Elimină filtrul de autor")
+        }
+        .foregroundStyle(.white)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 5)
+        .background(Theme.accent, in: .capsule)
     }
 }

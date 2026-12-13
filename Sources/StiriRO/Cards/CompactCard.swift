@@ -4,6 +4,7 @@ import SwiftUI
 /// Small row card used for "Ultimele ore": thumbnail left, wordmark and headline right.
 struct CompactCard: View {
     let story: RankedStory
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -11,7 +12,7 @@ struct CompactCard: View {
                 SourceWordmark(source: story.lead.source, size: 11)
                 Text(story.lead.title)
                     .displayFont(size: 15, weight: .semibold)
-                    .foregroundStyle(.primary)
+                    .readHeadline(model.isRead(story.lead))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 2)

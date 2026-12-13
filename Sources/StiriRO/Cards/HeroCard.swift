@@ -4,6 +4,7 @@ import SwiftUI
 /// Vertical card: 16:10 photo on top, wordmark, bold headline, footer.
 struct HeroCard: View {
     let story: RankedStory
+    @Environment(AppModel.self) private var model
     var headlineSize: Double = 19
     var showsSummary = false
 
@@ -16,7 +17,7 @@ struct HeroCard: View {
                 SourceWordmark(source: story.lead.source)
                 Text(story.lead.title)
                     .displayFont(size: headlineSize, weight: .bold)
-                    .foregroundStyle(.primary)
+                    .readHeadline(model.isRead(story.lead))
                     .lineLimit(4)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)

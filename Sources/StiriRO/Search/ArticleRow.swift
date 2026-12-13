@@ -27,12 +27,12 @@ struct ArticleRow<DateLabel: View>: View {
                 }
                 Text(article.title)
                     .displayFont(size: 16, weight: .semibold)
-                    .foregroundStyle(.primary)
+                    .readHeadline(model.isRead(article))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     if let author = model.author(for: article) {
-                        Text(author)
+                        AuthorLink(name: author)
                             .fontWeight(.semibold)
                             .lineLimit(1)
                         Text("·")

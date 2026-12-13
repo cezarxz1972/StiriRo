@@ -13,7 +13,7 @@ struct CardFooter: View {
             HStack(spacing: 4) {
                 // Byline bottom-left (journalist, else the page's desk byline), then the age.
                 if let author = model.author(for: story.lead) {
-                    Text(author)
+                    AuthorLink(name: author)
                         .fontWeight(.semibold)
                         .lineLimit(1)
                         .truncationMode(.tail)

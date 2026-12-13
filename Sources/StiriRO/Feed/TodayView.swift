@@ -18,9 +18,16 @@ struct TodayView: View {
             LazyVStack(alignment: .leading, spacing: FeedMetrics.spacing) {
                 Masthead(isRefreshing: model.isRefreshing)
                 SourceStatusBanner()
+                QuickFilterBar()
 
                 if layout.isEmpty {
-                    FeedPlaceholder(isLoading: model.isRefreshing)
+                    if model.quickFilters.isActive && !model.stories.isEmpty {
+                        ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
+                                               description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
+                            .frame(maxWidth: .infinity, minHeight: 260)
+                    } else {
+                        FeedPlaceholder(isLoading: model.isRefreshing)
+                    }
                 } else {
                     SectionHeader(title: "Cele mai importante")
                     ForEach(layout.hero.chunked(into: metrics.heroColumns), id: \.first?.id) { row in
