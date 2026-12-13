@@ -56,8 +56,12 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .tint(Theme.accent)
         .navigationSplitViewColumnWidth(min: 210, ideal: 235, max: 320)
-        .safeAreaInset(edge: .bottom) {
-            SidebarFooter()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Pinned: never scrolls out of sight, directly above the "Actualizat" footer.
+            VStack(spacing: 0) {
+                LatestSidebarButton()
+                SidebarFooter()
+            }
         }
     }
 }
@@ -132,7 +136,8 @@ struct SidebarFooter: View {
                 Text("Se actualizează…")
             } else if let last = model.lastRefresh {
                 Image(systemName: "checkmark.circle")
-                Text("Actualizat \(last.formatted(.dateTime.hour().minute().locale(RomanianDate.locale)))")
+                Text("Actualizat \(RomanianDate.clock(max(last, model.wireRefreshedAt ?? last)))")
+                    .monospacedDigit()
             }
         }
         .font(.caption)
@@ -140,5 +145,62 @@ struct SidebarFooter: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+}
+
+/// Always-visible "Latest" entry pinned at the bottom of the sidebar: pulsing crimson bolt,
+/// bold label and an unread counter for items that arrived since the last visit.
+struct LatestSidebarButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isSelected = model.selection == .latest && !model.search.isActive
+        Button {
+            if model.search.isActive { model.searchText = "" }
+            model.selection = .latest
+        } label: {
+            HStack(spacing: 8) {
+                ZStack {
+                    if !reduceMotion && model.latestUnread > 0 {
+                        Circle()
+                            .fill(Theme.accent.opacity(0.35))
+                            .frame(width: 22, height: 22)
+                            .phaseAnimator([false, true]) { circle, pulsing in
+                                circle.scaleEffect(pulsing ? 1.25 : 0.7).opacity(pulsing ? 0 : 1)
+                            } animation: { _ in .easeOut(duration: 1.2) }
+                    }
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(isSelected ? .white : Theme.accent)
+                }
+                .frame(width: 22, height: 22)
+                Text("Latest")
+                    .font(.body.weight(.bold))
+                    .foregroundStyle(isSelected ? .white : .primary)
+                Spacer()
+                if model.isRefreshingWire {
+                    ProgressView().controlSize(.mini)
+                } else if model.latestUnread > 0 {
+                    Text(model.latestUnread > 99 ? "99+" : "\(model.latestUnread)")
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? Theme.accent : .white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(isSelected ? Color.white : Theme.accent, in: .capsule)
+                        .accessibilityLabel("\(model.latestUnread) știri noi")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(isSelected ? Theme.accent : Color.primary.opacity(0.05), in: .rect(cornerRadius: 8))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .help("Ultimele știri, în ordine cronologică exactă")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

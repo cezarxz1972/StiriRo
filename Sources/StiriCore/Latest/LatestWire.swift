@@ -1,0 +1,86 @@
+import Foundation
+
+/// One row of the chronological "Latest" wire.
+public struct WireItem: Identifiable, Hashable, Sendable {
+    public var article: Article
+    /// Exact publication time used for ordering (to the second when the outlet gives seconds).
+    public var timestamp: Date
+    public var precision: RomanianDateParser.Precision
+    /// Arrived since the previous refresh ("NOU").
+    public var isNew: Bool
+
+    public var id: String { article.id }
+}
+
+/// A candidate from one fetch layer (RSS or listing page) before merging.
+public struct WireCandidate: Sendable {
+    public var article: Article
+    public var precision: RomanianDateParser.Precision
+
+    public init(article: Article, precision: RomanianDateParser.Precision) {
+        self.article = article
+        self.precision = precision
+    }
+}
+
+/// Pure merge/dedup/sort logic for the Latest wire. No editorial ranking: strictly newest first.
+public enum LatestWire {
+    /// - Parameters:
+    ///   - candidates: RSS and listing items from all outlets (duplicates allowed).
+    ///   - firstSeen: when each URL was first observed by the app; substitutes for a listing
+    ///     time that has no seconds (or no time at all) when it falls inside that window.
+    ///   - previousIDs: ids shown after the previous refresh; anything else is "NOU". Empty
+    ///     on the first load, when nothing is marked new.
+    public static func merge(
+        _ candidates: [WireCandidate],
+        firstSeen: [String: Date],
+        previousIDs: Set<String>,
+        now: Date = .now
+    ) -> [WireItem] {
+        var best: [String: WireCandidate] = [:]
+        for candidate in candidates {
+            let id = candidate.article.id
+            guard let existing = best[id] else {
+                best[id] = candidate
+                continue
+            }
+            // Keep the most precise timestamp; fill author / image / summary from the other copy.
+            var winner = candidate.precision > existing.precision ? candidate : existing
+            let other = candidate.precision > existing.precision ? existing : candidate
+            if winner.article.author == nil || AuthorNormalizer.isDesk(winner.article.author ?? "") {
+                winner.article = winner.article.withAuthor(other.article.author)
+            }
+            if winner.article.imageURL == nil { winner.article.imageURL = other.article.imageURL }
+            best[id] = winner
+        }
+        let items = best.values.map { candidate -> WireItem in
+            let published = min(candidate.article.publishedAt, now)
+            var timestamp = published
+            if candidate.precision < .second, let seen = firstSeen[candidate.article.id], seen <= now {
+                let window: TimeInterval = candidate.precision == .minute ? 60 : 24 * 3600
+                let windowStart = candidate.precision == .minute ? published : startOfDay(published)
+                if seen >= windowStart && seen < windowStart.addingTimeInterval(window) { timestamp = seen }
+            }
+            return WireItem(
+                article: candidate.article,
+                timestamp: timestamp,
+                precision: candidate.precision,
+                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id)
+            )
+        }
+        return sortNewestFirst(items)
+    }
+
+    public static func sortNewestFirst(_ items: [WireItem]) -> [WireItem] {
+        items.sorted { a, b in
+            if a.timestamp != b.timestamp { return a.timestamp > b.timestamp }
+            return a.id < b.id
+        }
+    }
+
+    private static func startOfDay(_ date: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = RomanianDateParser.timeZone
+        return calendar.startOfDay(for: date)
+    }
+}

@@ -34,4 +34,29 @@ enum RomanianDate {
     static func full(_ date: Date) -> String {
         date.formatted(.dateTime.day().month(.wide).year().hour().minute().locale(locale))
     }
+
+    /// "14 Mai 2023" — exact calendar date for archive results.
+    static func archive(_ date: Date) -> String {
+        let text = date.formatted(.dateTime.day().month(.wide).year().locale(locale))
+        return text.split(separator: " ").map { part in
+            part.first?.isLetter == true ? part.prefix(1).uppercased() + part.dropFirst() : String(part)
+        }.joined(separator: " ")
+    }
+
+    /// Recent items read relatively; anything older than a week shows its full date.
+    static func smart(_ date: Date, now: Date = .now) -> String {
+        now.timeIntervalSince(date) < 7 * 24 * 3600 ? relative(date, now: now) : archive(date)
+    }
+
+    /// "01:44:42"
+    static func clock(_ date: Date) -> String {
+        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale))
+    }
+
+    /// "acum 24 sec", "acum 3 min", then `relative`.
+    static func live(_ date: Date, now: Date = .now) -> String {
+        let seconds = Int(max(0, now.timeIntervalSince(date)))
+        if seconds < 60 { return "acum \(seconds) sec" }
+        return relative(date, now: now)
+    }
 }

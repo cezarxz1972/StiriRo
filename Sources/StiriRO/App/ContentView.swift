@@ -16,14 +16,15 @@ struct ContentView: View {
                         ReaderView(article: article)
                     }
             }
+            .overlay(alignment: .top) {
+                // Latest shows the pill in its own header.
+                if let pill = model.refreshPill, model.selection != .latest || model.search.isActive {
+                    RefreshPill(text: pill).padding(.top, 8)
+                }
+            }
+            .animation(.default, value: model.refreshPill)
         }
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Caută")
-        .task(id: model.searchText) {
-            // Debounce; typing cancels the previous task.
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            model.updateSearch()
-        }
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .toolbar {
@@ -44,12 +45,12 @@ struct MainToolbar: ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             if model.currentArticle == nil {
                 Button {
-                    Task { await model.refresh() }
+                    Task { await model.forceRefresh() }
                 } label: {
                     Label("Reîmprospătează", systemImage: "arrow.clockwise")
-                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isRefreshing)
+                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isRefreshing || model.isRefreshingWire)
                 }
-                .help("Reîmprospătează (⌘R)")
+                .help("Reîmprospătează acum, fără cache (⌘R)")
                 .disabled(model.isRefreshing)
 
                 FontSizeMenu()

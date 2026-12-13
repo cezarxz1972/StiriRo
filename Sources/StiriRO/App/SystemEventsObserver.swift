@@ -18,6 +18,7 @@ struct SystemEventsObserver: View {
 
     private func observeHideAndMinimize() async {
         let center = NotificationCenter.default
+        let model = model
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for await _ in center.notifications(named: NSApplication.didHideNotification) {
@@ -27,6 +28,17 @@ struct SystemEventsObserver: View {
             group.addTask {
                 for await _ in center.notifications(named: NSWindow.didMiniaturizeNotification) {
                     await ImagePipeline.shared.purgeMemory()
+                }
+            }
+            // Latest auto-refresh and author enrichment run only while the app is visible and active.
+            for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+                         NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                         NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                         ProcessInfo.powerStateDidChangeNotification] {
+                group.addTask {
+                    for await _ in center.notifications(named: name) {
+                        await model.appActivityChanged()
+                    }
                 }
             }
         }

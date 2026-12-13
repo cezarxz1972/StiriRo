@@ -1,0 +1,106 @@
+import Foundation
+
+/// One article found on a listing page (search results, tag archive, "ultimele știri").
+public struct ListingItem: Hashable, Sendable {
+    public var url: URL
+    public var title: String
+    public var summary: String
+    public var imageURL: URL?
+    public var author: String?
+    /// nil when the listing printed no date for the item.
+    public var published: RomanianDateParser.Result?
+}
+
+/// Parses an outlet's HTML listing page into items using the outlet's verified article-URL
+/// pattern (the same one the homepage parsers use), so navigation links, ads and promos are
+/// ignored. Each article "owns" the HTML up to the next article link; its date, byline, image
+/// and teaser are read from that span.
+public enum ArticleListingParser {
+    public static func items(html: String, source: NewsSource) -> [ListingItem] {
+        let spans = ArticleSpans(html: html, source: source)
+        let titles = HomepageFeedParser.anchorTitles(html: html, source: source)
+        let images = HomepageImageParser.images(html: html, source: source)
+        var result: [ListingItem] = []
+        var seen = Set<String>()
+        for article in spans.articles {
+            guard let url = URL(string: article.url),
+                  let title = titles[article.url]?.text, title.count >= 15,
+                  seen.insert(URLCanonicalizer.canonical(url)).inserted else { continue }
+            // Look a little before the link too: many cards print the date above the headline.
+            let texts: [Substring] = article.ranges.prefix(2).map { range in
+                let lookback = min(400, html.distance(from: html.startIndex, to: range.lowerBound))
+                let start = html.index(range.lowerBound, offsetBy: -lookback)
+                let end = html.index(range.lowerBound, offsetBy: min(2500, html.distance(from: range.lowerBound, to: range.upperBound)))
+                return html[start..<end]
+            }
+            let ownTexts = article.ranges.prefix(2).map { html[$0] }
+            result.append(ListingItem(
+                url: url,
+                title: title,
+                summary: ownTexts.lazy.compactMap(teaser).first ?? "",
+                imageURL: images[article.slug],
+                author: ownTexts.lazy.compactMap(byline).first,
+                published: ownTexts.lazy.compactMap(date).first ?? texts.lazy.compactMap(date).first
+                    ?? HomepageFeedParser.urlDate(article.url).flatMap(RomanianDateParser.parse)
+            ))
+        }
+        return result
+    }
+
+    /// `<time datetime>` first (exact, often with seconds), then printed dates.
+    static func date(in text: Substring) -> RomanianDateParser.Result? {
+        if let match = text.firstMatch(of: /<time\b[^>]*datetime="([^"]+)"/.ignoresCase()),
+           let parsed = RomanianDateParser.parse(String(match.output.1)) {
+            return parsed
+        }
+        for match in text.matches(of: /data-(?:date|time|published)="([^"]+)"/.ignoresCase()) {
+            if let parsed = RomanianDateParser.parse(String(match.output.1)) { return parsed }
+        }
+        let visible = HTMLText.plainText(String(text.prefix(6000)))
+        if let match = visible.firstMatch(of: /\d{1,2}[.\-\/]\d{1,2}[.\-\/]\d{4}(?:[^\d]{1,12}?\d{1,2}:\d{2}(?::\d{2})?)?/) {
+            return RomanianDateParser.parse(String(match.output))
+        }
+        let months = "ianuarie|februarie|martie|aprilie|mai|iunie|iulie|august|septembrie|octombrie|noiembrie|decembrie"
+        if let regex = try? Regex("\\d{1,2}\\s+(?:\(months))\\s+\\d{4}(?:[^\\d]{1,8}\\d{1,2}:\\d{2})?").ignoresCase(),
+           let match = visible.firstMatch(of: regex) {
+            return RomanianDateParser.parse(String(visible[match.range]))
+        }
+        return nil
+    }
+
+    static func byline(in text: Substring) -> String? {
+        let pattern = /<(?:span|div|p|a)\b[^>]*class="[^"]*(?:author|autor|byline)[^"]*"[^>]*>(.*?)<\/(?:span|div|p|a)>/
+        guard let match = text.firstMatch(of: pattern.dotMatchesNewlines().ignoresCase()) else { return nil }
+        return AuthorNormalizer.normalize(String(match.output.1))
+    }
+
+    private static func teaser(in text: Substring) -> String? {
+        guard let match = text.firstMatch(of: /<p\b[^>]*>(.*?)<\/p>/.dotMatchesNewlines()) else { return nil }
+        let plain = HTMLText.plainText(String(match.output.1))
+        return plain.count >= 30 ? plain : nil
+    }
+
+    /// Converts listing items to `Article`s (category, noise and identity as for feeds).
+    public static func articles(from items: [ListingItem], source: NewsSource, now: Date = .now) -> [Article] {
+        items.map { item in
+            article(url: item.url, title: item.title, summary: item.summary, imageURL: item.imageURL,
+                    published: min(item.published?.date ?? now, now), author: item.author, source: source)
+        }
+    }
+
+    static func article(url: URL, title: String, summary: String, imageURL: URL?, published: Date, author: String?, source: NewsSource) -> Article {
+        Article(
+            id: URLCanonicalizer.canonical(url),
+            source: source,
+            title: title,
+            summary: summary,
+            url: url,
+            imageURL: imageURL,
+            publishedAt: published,
+            category: CategoryClassifier.classify(source: source, rawCategory: nil, url: url),
+            rawCategory: nil,
+            isNoise: NoiseFilter.isNoise(title: title, rawCategory: nil, url: url),
+            author: author
+        )
+    }
+}

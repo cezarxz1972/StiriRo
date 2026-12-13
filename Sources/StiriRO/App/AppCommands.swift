@@ -8,7 +8,8 @@ struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .toolbar) {
             Button("Reîmprospătează") {
-                Task { await model.refresh() }
+                // True force-refresh: no URLCache, no ETags, Cache-Control: no-cache.
+                Task { await model.forceRefresh() }
             }
             .keyboardShortcut("r")
 

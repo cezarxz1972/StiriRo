@@ -1,9 +1,18 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Actor-based image loader: memory cache → disk cache → network, always downsampled
 /// to the requested pixel size. Concurrent requests for the same image share one task.
 public actor ImagePipeline {
-    public static let shared = ImagePipeline()
+    /// App-wide pipeline with a tight decoded-bitmap budget (12 MB / 32 thumbnails) so the
+    /// whole app stays well under 100 MB while browsing.
+    public static let shared = ImagePipeline(memory: MemoryImageCache(totalCostLimit: 12 * 1024 * 1024, countLimit: 32))
+
+    /// Largest thumbnail ever decoded (long edge, pixels). A full-width hero at 2× would
+    /// otherwise decode 2400+ px bitmaps of ~14 MB each.
+    public static let maxDecodedPixelSize = 1440
 
     /// Readable synchronously from the main actor so cached images appear without a flash.
     public nonisolated let memory: MemoryImageCache
@@ -28,7 +37,7 @@ public actor ImagePipeline {
     /// Bucketing keeps one thumbnail per ~160 px step instead of one per exact layout width.
     public nonisolated static func bucket(_ pixels: Int) -> Int {
         let step = 160
-        return max(step, ((pixels + step - 1) / step) * step)
+        return min(maxDecodedPixelSize, max(step, ((pixels + step - 1) / step) * step))
     }
 
     public nonisolated static func key(_ url: URL, _ maxPixelSize: Int) -> String {

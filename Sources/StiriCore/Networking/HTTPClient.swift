@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Small wrapper around `URLSession` with conditional GET support.
 public struct HTTPClient: Sendable {
@@ -38,14 +41,37 @@ public struct HTTPClient: Sendable {
         session = URLSession(configuration: configuration)
     }
 
-    public func get(_ url: URL, validators: HTTPValidators? = nil) async throws -> Response {
+    /// How a request treats caches.
+    public enum FetchPolicy: Sendable, Equatable {
+        /// Conditional GET with stored validators; no local cache (the session has none).
+        case standard
+        /// True force-refresh: bypasses every cache layer (local and intermediary), sends
+        /// `Cache-Control: no-cache` + `Pragma: no-cache`, and ignores stored ETags.
+        case forceRefresh
+    }
+
+    /// Builds the request; separated out so cache-bypass behaviour is unit-testable.
+    public static func request(for url: URL, validators: HTTPValidators? = nil, policy: FetchPolicy = .standard) -> URLRequest {
         var request = URLRequest(url: url)
-        if let etag = validators?.etag {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        switch policy {
+        case .standard:
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            if let etag = validators?.etag {
+                request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+            }
+            if let lastModified = validators?.lastModified {
+                request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+            }
+        case .forceRefresh:
+            request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            request.setValue("no-cache, no-store, max-age=0", forHTTPHeaderField: "Cache-Control")
+            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
         }
-        if let lastModified = validators?.lastModified {
-            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
-        }
+        return request
+    }
+
+    public func get(_ url: URL, validators: HTTPValidators? = nil, policy: FetchPolicy = .standard) async throws -> Response {
+        let request = Self.request(for: url, validators: validators, policy: policy)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
         if http.statusCode == 304 { return .notModified }
@@ -57,8 +83,8 @@ public struct HTTPClient: Sendable {
         return .data(data, newValidators)
     }
 
-    public func getData(_ url: URL) async throws -> Data {
-        switch try await get(url) {
+    public func getData(_ url: URL, policy: FetchPolicy = .standard) async throws -> Data {
+        switch try await get(url, policy: policy) {
         case .data(let data, _): data
         case .notModified: Data()
         }

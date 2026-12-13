@@ -11,12 +11,24 @@ final class AppModel {
 
     var selection: SidebarItem? = .today {
         didSet {
-            if oldValue != selection { path.removeAll() }
+            guard oldValue != selection else { return }
+            path.removeAll()
+            latestSelectionChanged()
         }
     }
-    var path: [Article] = []
-    var searchText = ""
-    private(set) var searchResults: [RankedStory] = []
+    var path: [Article] = [] {
+        didSet {
+            // Remote archive hits opened from search are kept locally (searchable offline later).
+            if let opened = path.last, opened != oldValue.last, search.isActive {
+                Task { [store] in await store?.storeArchive([opened]) }
+            }
+        }
+    }
+    var searchText = "" {
+        didSet { if searchText != oldValue { search.update(text: searchText) } }
+    }
+    /// All-time archive search (local instantly, then all six outlets' archives).
+    let search: SearchModel
 
     // MARK: Feed state
 
@@ -26,6 +38,33 @@ final class AppModel {
     private(set) var isRefreshing = false
     private(set) var lastRefresh: Date?
     private(set) var sourceStatus: [NewsSource: SourceStatus] = [:]
+    /// Short confirmation after a manual refresh ("+4 știri noi", "Ești la zi · 01:45:12").
+    private(set) var refreshPill: String?
+    @ObservationIgnored private var pillTask: Task<Void, Never>?
+
+    // MARK: Latest wire
+
+    private(set) var wire: [WireItem] = []
+    private(set) var wireRefreshedAt: Date?
+    private(set) var isRefreshingWire = false
+    /// Outlets that finished during the current Latest refresh (per-source progress).
+    private(set) var wireCompleted: Set<NewsSource> = []
+    private(set) var wireFailed: Set<NewsSource> = []
+    /// New wire items since the user last looked at Latest (sidebar badge).
+    private(set) var latestUnread = 0
+    var latestSourceFilter: NewsSource?
+    var latestAutoRefresh = false {
+        didSet { scheduleLatestAutoRefresh() }
+    }
+    @ObservationIgnored private var latestAutoTask: Task<Void, Never>?
+    private let wireService = LatestWireService()
+
+    // MARK: Authors
+
+    /// Bylines found by background enrichment or the reader, keyed by article id.
+    private(set) var authorOverrides: [String: String] = [:]
+    @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
+    private let enrichment: AuthorEnrichmentService
 
     // MARK: Library
 
@@ -83,6 +122,8 @@ final class AppModel {
         let store = try? ArticleStore(fileURL: ArticleStore.defaultURL())
         self.store = store
         contentService = ArticleContentService(store: store)
+        enrichment = AuthorEnrichmentService(store: store)
+        search = SearchModel(store: store)
 
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
@@ -93,6 +134,7 @@ final class AppModel {
         hideNoise = defaults.bool(forKey: Keys.hideNoise)
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
+        search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
     }
 
     // MARK: Lifecycle
@@ -111,10 +153,13 @@ final class AppModel {
         }
         await refresh()
         scheduleAutoRefresh()
+        await refreshLatest()
     }
 
     /// Fetches all outlets concurrently; failures fall back to the local cache without alerts.
-    func refresh() async {
+    /// - Parameter policy: `.forceRefresh` (⌘R / toolbar / "Actualizează acum") bypasses
+    ///   URLCache and intermediaries and ignores stored ETags, so every outlet is fresh to the second.
+    func refresh(policy: HTTPClient.FetchPolicy = .standard) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -124,7 +169,7 @@ final class AppModel {
         // Only send conditional headers when a 304 can be served from local cache.
         let validators = storedValidators.filter { cachedBySource[$0.key]?.isEmpty == false }
 
-        let snapshot = await feedService.refresh(validators: validators)
+        let snapshot = await feedService.refresh(validators: validators, policy: policy)
         var merged: [Article] = []
         var fresh: [Article] = []
         var newValidators = storedValidators
@@ -152,6 +197,8 @@ final class AppModel {
         for (source, slugs) in snapshot.homepageSlugs {
             homepageSlugs[source] = slugs
         }
+        // Keep bylines found earlier by enrichment (fresh feed items do not carry them).
+        if let store { merged = await store.applyingAuthors(merged) }
         cachedArticles = merged
         lastRefresh = .now
 
@@ -160,6 +207,128 @@ final class AppModel {
             await store.storeValidators(newValidators)
         }
         await rerank()
+        scheduleEnrichment()
+    }
+
+    /// Manual refresh: feeds and the Latest wire together, then a brief result pill.
+    func forceRefresh() async {
+        let before = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
+        async let feeds: Void = refresh(policy: .forceRefresh)
+        async let latest: Void = refreshLatest()
+        _ = await (feeds, latest)
+        let after = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
+        let added = before.isEmpty ? 0 : after.subtracting(before).count
+        let time = Date.now.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(RomanianDate.locale))
+        showPill(added > 0 ? "+\(added) \(added == 1 ? "știre nouă" : "știri noi")" : "Ești la zi · \(time)")
+    }
+
+    private func showPill(_ text: String) {
+        refreshPill = text
+        pillTask?.cancel()
+        pillTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self?.refreshPill = nil
+        }
+    }
+
+    // MARK: Latest
+
+    /// Dual-layer fetch (RSS + listing pages) of all outlets, newest first to the second.
+    func refreshLatest() async {
+        guard !isRefreshingWire else { return }
+        isRefreshingWire = true
+        wireCompleted = []
+        defer { isRefreshingWire = false }
+        let snapshot = await wireService.refresh(sources: NewsSource.allCases) { [weak self] source, _ in
+            await MainActor.run { _ = self?.wireCompleted.insert(source) }
+        }
+        guard !snapshot.items.isEmpty else {
+            wireFailed = snapshot.failedSources
+            return
+        }
+        let enriched = (await store?.applyingAuthors(snapshot.items.map(\.article))) ?? snapshot.items.map(\.article)
+        let byID = Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        wire = snapshot.items.map { item in
+            var copy = item
+            if let article = byID[item.id] { copy.article = article }
+            return copy
+        }
+        wireFailed = snapshot.failedSources
+        wireRefreshedAt = snapshot.refreshedAt
+        if selection != .latest { latestUnread += snapshot.newCount }
+        scheduleEnrichment()
+    }
+
+    var visibleWire: [WireItem] {
+        wire.filter { item in
+            enabledSources.contains(item.article.source)
+                && (latestSourceFilter == nil || item.article.source == latestSourceFilter)
+                && (!hideNoise || !item.article.isNoise)
+        }
+    }
+
+    private func latestSelectionChanged() {
+        scheduleLatestAutoRefresh()
+        guard selection == .latest else { return }
+        latestUnread = 0
+        // Catch up when opening Latest if the wire is more than a minute old.
+        if wireRefreshedAt.map({ Date.now.timeIntervalSince($0) > 60 }) ?? true {
+            Task { await refreshLatest() }
+        }
+    }
+
+    /// Optional 60 s auto-refresh: only while Latest is shown, the window is visible and
+    /// focused, and Low Power Mode is off. Cancels immediately otherwise.
+    private func scheduleLatestAutoRefresh() {
+        latestAutoTask?.cancel()
+        latestAutoTask = nil
+        guard latestAutoRefresh, selection == .latest else { return }
+        latestAutoTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                guard self.selection == .latest, self.latestAutoRefresh else { return }
+                if self.canRefreshInBackground, NSApp.isActive, NSApp.keyWindow != nil {
+                    await self.refreshLatest()
+                }
+            }
+        }
+    }
+
+    /// Called when the app or window visibility changes: stop or resume the Latest timer.
+    func appActivityChanged() {
+        scheduleLatestAutoRefresh()
+        if !canRefreshInBackground { enrichmentTask?.cancel() } else { scheduleEnrichment() }
+    }
+
+    // MARK: Author enrichment
+
+    func author(for article: Article) -> String? {
+        if let author = article.author, !AuthorNormalizer.isDesk(author) { return author }
+        return authorOverrides[article.id] ?? article.author
+    }
+
+    /// Background byline lookup for items without one: Latest first, then Astăzi. Max three
+    /// requests at a time; paused in Low Power Mode or while the window is hidden.
+    private func scheduleEnrichment() {
+        enrichmentTask?.cancel()
+        guard canRefreshInBackground else { return }
+        let prioritized = (wire.prefix(60).map(\.article) + visibleStories.prefix(60).map(\.lead))
+            .filter { author(for: $0) == nil }
+        guard !prioritized.isEmpty else { return }
+        enrichmentTask = Task { [weak self, enrichment] in
+            await enrichment.enrich(prioritized) { id, author in
+                await MainActor.run { self?.authorOverrides[id] = author }
+            }
+        }
+    }
+
+    /// The reader extracted a byline: show it everywhere and persist it.
+    func noteAuthor(_ author: String?, for article: Article) {
+        guard let author = AuthorNormalizer.normalize(author) else { return }
+        authorOverrides[article.id] = author
+        Task { [enrichment] in await enrichment.record(author, for: article.id) }
     }
 
     private func rerank() async {
@@ -176,7 +345,6 @@ final class AppModel {
             (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
         }
         today = TodayLayout(stories: visibleStories)
-        updateSearch()
     }
 
     // MARK: Auto refresh (battery aware)
@@ -207,6 +375,7 @@ final class AppModel {
         let seconds = Double(interval.components.seconds)
         if let lastRefresh, Date.now.timeIntervalSince(lastRefresh) < seconds { return }
         Task { await refresh() }
+        appActivityChanged()
     }
 
     // MARK: Lists per destination
@@ -215,6 +384,8 @@ final class AppModel {
         switch item {
         case .today, .top:
             Array(visibleStories.prefix(60))
+        case .latest:
+            visibleWire.map { RankedStory(article: $0.article) }
         case .saved:
             saved.map { RankedStory(article: $0.article) }
         case .history:
@@ -224,22 +395,6 @@ final class AppModel {
                 .map { $0.focused(on: source) }
         case .category(let category):
             visibleStories.filter { $0.lead.category == category }
-        }
-    }
-
-    /// Instant local filtering across title, summary and source name (diacritic-insensitive).
-    func updateSearch() {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            searchResults = []
-            return
-        }
-        searchResults = visibleStories.filter { story in
-            story.allArticles.contains { article in
-                article.title.localizedStandardContains(query)
-                    || article.summary.localizedStandardContains(query)
-                    || article.source.displayName.localizedStandardContains(query)
-            }
         }
     }
 

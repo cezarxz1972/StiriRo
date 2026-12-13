@@ -39,6 +39,11 @@ struct WebModeView: NSViewRepresentable {
     let url: URL
     let rules: WKContentRuleList?
 
+    func makeCoordinator() -> EmbedCoordinator {
+        // Same safe delegate as the video embeds: popups never spawn windows, JS dialogs never hang.
+        EmbedCoordinator(onStateChange: { _ in })
+    }
+
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -49,13 +54,20 @@ struct WebModeView: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = HTTPClient.userAgent
         webView.allowsBackForwardNavigationGestures = true
-        webView.load(URLRequest(url: url))
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        context.coordinator.load(url, in: webView)
         return webView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {}
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        // Reloads only if the article URL changed, never on a plain re-render.
+        context.coordinator.load(url, in: webView)
+    }
 
-    static func dismantleNSView(_ webView: WKWebView, coordinator: ()) {
+    static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
+        coordinator.detach()
+        webView.pauseAllMediaPlayback()
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil

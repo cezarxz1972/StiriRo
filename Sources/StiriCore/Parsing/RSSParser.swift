@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Streaming RSS 2.0 parser built on Foundation's `XMLParser`.
 ///
@@ -22,6 +25,14 @@ public enum RSSParser {
             return delegate.items
         }
         return delegate.items
+    }
+
+    /// RSS 2.0 `<author>` is "email (Name)"; keep the name, or nothing if it is only an e-mail.
+    static func authorName(fromRSSAuthor value: String) -> String {
+        if let open = value.firstIndex(of: "("), let close = value.lastIndex(of: ")"), open < close {
+            return String(value[value.index(after: open)..<close])
+        }
+        return value.contains("@") ? "" : value
     }
 
     private final class Delegate: NSObject, XMLParserDelegate {
@@ -89,6 +100,8 @@ public enum RSSParser {
             case "content:encoded": item.contentEncoded = value
             case "pubdate", "dc:date": if item.pubDate.isEmpty { item.pubDate = value }
             case "category": if item.category.isEmpty { item.category = value }
+            case "dc:creator": item.author = value
+            case "author": if item.author.isEmpty { item.author = RSSParser.authorName(fromRSSAuthor: value) }
             default: break
             }
             current = item
