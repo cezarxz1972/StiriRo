@@ -131,7 +131,35 @@ public actor DateArchiveService {
             return await sitemapDay(DateArchiveProvider.kanalDSitemapURLs(for: day, now: now), day: day, source: .kanald, into: box)
         case .observator: return await observator(day, now: now, into: box)
         case .agerpres: return await agerpres(day, now: now, into: box)
+        default: return await custom(source, day: day, now: now, into: box)
         }
+    }
+
+    // MARK: Custom sources
+
+    /// WordPress custom sources: the REST date window (like HotNews). Others: the feed itself
+    /// when the day is recent (feeds hold the last day or two); older days come from the local
+    /// archive merged by the caller, so they are never reported as failing.
+    private func custom(_ source: NewsSource, day: CalendarDay, now: Date, into box: PartialArticles) async -> SourceArchiveStatus? {
+        let client = client
+        var worked = false
+        if source.isWordPress {
+            for page in 1...5 {
+                guard !Task.isCancelled, let url = WordPressSite(source.homepageURL).dayURL(day, page: page) else { break }
+                guard let data = try? await client.data(from: url) else { break }
+                worked = true
+                let batch = WordPressPostsParser.articles(from: data, source: source)
+                await box.add(batch)
+                if batch.count < 100 { break }
+            }
+        }
+        if !worked || DateArchiveProvider.isRecent(day, now: now), case .rss(let feed) = source.feedKind,
+           let data = try? await client.data(from: feed) {
+            worked = true
+            await box.add(CustomFeedParser.articles(from: data, source: source))
+        }
+        if worked { return nil }
+        return source.isWordPress ? .failed : .unavailable("sursa nu are arhivă publică pe zile")
     }
 
     // MARK: HotNews (WordPress date window, then the per-day sitemap)

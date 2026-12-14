@@ -8,7 +8,7 @@ struct ArchiveSearchTests {
 
     @Test("Every outlet has an all-time search endpoint with paging and encoded diacritics")
     func endpoints() throws {
-        for source in NewsSource.allCases {
+        for source in NewsSource.builtIn {
             let first = ArchiveSearchProvider.endpoints(for: source, query: "Klaus Iohannis", page: 1)
             let second = ArchiveSearchProvider.endpoints(for: source, query: "Klaus Iohannis", page: 2)
             #expect(!first.isEmpty, "\(source)")
@@ -23,7 +23,7 @@ struct ArchiveSearchTests {
         #expect(hot.format == .wordpressJSON)
         #expect(hot.url.absoluteString.contains("wp-json/wp/v2/posts?search=buget&page=1"))
         // No recency filter is ever sent.
-        for source in NewsSource.allCases {
+        for source in NewsSource.builtIn {
             for endpoint in ArchiveSearchProvider.endpoints(for: source, query: "x", page: 1) {
                 let text = endpoint.url.absoluteString
                 #expect(!text.contains("after=") && !text.contains("date=") && !text.contains("interval"))

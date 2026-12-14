@@ -400,7 +400,7 @@ struct ReadStateAndCitationTests {
 struct BriefingFixtureTests {
     @Test("All six outlets: a clean, capped, duplicate-free briefing for 12 Dec 2026")
     func liveBriefing() throws {
-        let articles = try NewsSource.allCases.flatMap(Fixture.articles)
+        let articles = try NewsSource.builtIn.flatMap(Fixture.articles)
         let ranked = RankingEngine().rank(articles: articles, homepageSlugs: try Fixture.homepageSlugs(), now: Fixture.captureDate)
         let day = try #require(CalendarDay(year: 2026, month: 12, day: 12))
         let briefing = DailyBriefingBuilder().build(stories: ranked, day: day, period: .allDay, now: Fixture.captureDate)

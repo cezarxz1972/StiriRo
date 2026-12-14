@@ -7,7 +7,7 @@ import Testing
 struct ClusterDiagnostics {
     @Test func diagnostics() throws {
         guard ProcessInfo.processInfo.environment["STIRI_DIAG"] != nil else { return }
-        let articles = try NewsSource.allCases.flatMap(Fixture.articles)
+        let articles = try NewsSource.builtIn.flatMap(Fixture.articles)
         let ranked = RankingEngine().rank(articles: articles, homepageSlugs: try Fixture.homepageSlugs(), now: Fixture.captureDate)
         for story in ranked.prefix(40) {
             let b = story.breakdown

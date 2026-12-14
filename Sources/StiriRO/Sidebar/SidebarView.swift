@@ -59,7 +59,7 @@ struct SidebarView: View {
             }
 
             Section("Surse", isExpanded: sourcesExpandedState.projectedValue) {
-                ForEach(NewsSource.allCases) { source in
+                ForEach(model.allSources) { source in
                     SourceSidebarRow(source: source, status: model.sourceStatus[source] ?? .unknown)
                         .tag(SidebarItem.source(source))
                 }

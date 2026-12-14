@@ -99,6 +99,9 @@ extension ArchiveSearchService {
     /// nil = failed or timed out.
     public func fetchPage(source: NewsSource, query: String, page: Int,
                           mode: SearchQuery.MatchMode = .all) async -> (articles: [Article]?, usedFallback: Bool) {
+        // Custom sources without a live search API are searched locally (FTS5 + latest feed
+        // items): an empty, complete answer instead of a failure.
+        guard ArchiveSearchProvider.hasRemoteSearch(source) else { return ([], false) }
         let client = client, timeout = perSourceTimeout, health = health
         // "După autor": the outlet's own author archive first (exact byline), then its search.
         if mode == .author, ArchiveSearchProvider.hasAuthorArchive(source) {
@@ -155,7 +158,18 @@ extension ArchiveSearchService {
             let display = HTMLText.collapseWhitespace(name.trimmingCharacters(in: .whitespacesAndNewlines))
             return articles.map { $0.author == nil || AuthorNormalizer.isDesk($0.author ?? "") ? $0.withAuthor(display) : $0 }
         default:
-            return nil
+            // Custom WordPress source: `/wp/v2/users?search=` → `posts?author=<id>`.
+            guard source.isCustom, source.isWordPress else { return nil }
+            let site = WordPressSite(source.homepageURL)
+            let key = source.rawValue + "|" + AuthorFilter.key(name)
+            var authorID = hotNewsAuthorIDs[key]
+            if authorID == nil, let url = site.usersURL(name: name), let data = try? await client.data(from: url) {
+                authorID = WordPressSite.authorID(in: data, name: name)
+                if let authorID { hotNewsAuthorIDs[key] = authorID }
+            }
+            guard let authorID, let url = site.postsURL(authorID: authorID, page: page),
+                  let data = try? await client.data(from: url) else { return nil }
+            return WordPressPostsParser.articles(from: data, source: source)
         }
     }
 

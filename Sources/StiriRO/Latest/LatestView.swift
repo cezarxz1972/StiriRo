@@ -82,9 +82,9 @@ struct LatestView: View {
                 .disabled(model.isRefreshingWire)
 
                 if model.isRefreshingWire {
-                    ProgressView(value: Double(model.wireCompleted.count), total: Double(NewsSource.allCases.count))
+                    ProgressView(value: Double(model.wireCompleted.count), total: Double(model.allSources.count))
                         .frame(width: 80)
-                    Text("\(model.wireCompleted.count)/\(NewsSource.allCases.count) surse")
+                    Text("\(model.wireCompleted.count)/\(model.allSources.count) surse")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -112,7 +112,7 @@ struct LatestView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 FilterChip(title: "Toate", isOn: model.latestSourceFilter == nil) { model.latestSourceFilter = nil }
-                ForEach(NewsSource.allCases) { source in
+                ForEach(model.allSources) { source in
                     FilterChip(title: source.displayName, source: source, isOn: model.latestSourceFilter == source) {
                         model.latestSourceFilter = source
                     }

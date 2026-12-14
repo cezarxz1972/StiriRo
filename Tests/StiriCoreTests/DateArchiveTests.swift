@@ -302,7 +302,7 @@ struct DateArchiveTests {
         let service = DateArchiveService(perSourceTimeout: .milliseconds(10))
         let result = await service.articles(on: Self.day(2030, 1, 1), now: Self.now)
         #expect(result.articles.isEmpty)
-        #expect(result.statuses.count == NewsSource.allCases.count)
+        #expect(result.statuses.count == NewsSource.builtIn.count)
         #expect(result.statuses.values.allSatisfy { if case .unavailable = $0 { true } else { false } })
     }
 }

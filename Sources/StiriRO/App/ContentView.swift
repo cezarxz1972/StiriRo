@@ -95,7 +95,7 @@ struct FilterMenu: View {
         @Bindable var model = model
         Menu {
             Section("Surse afișate") {
-                ForEach(NewsSource.allCases) { source in
+                ForEach(model.allSources) { source in
                     Toggle(source.displayName, isOn: Binding(
                         get: { model.enabledSources.contains(source) },
                         set: { isOn in

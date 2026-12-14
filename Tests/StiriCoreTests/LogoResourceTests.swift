@@ -19,7 +19,7 @@ struct LogoResourceTests {
         return (image.width, image.height)
     }
 
-    @Test("Every source has a decodable full logo at least 3× its largest on-screen height", arguments: NewsSource.allCases)
+    @Test("Every source has a decodable full logo at least 3× its largest on-screen height", arguments: NewsSource.builtIn)
     func fullLogo(source: NewsSource) throws {
         let size = try pixelSize(source.logoResource)
         // Largest use is the reader header (~26 pt for square logos) at 2×–3×.
@@ -34,7 +34,7 @@ struct LogoResourceTests {
         }
     }
 
-    @Test("Wordmark logos also ship a compact mark for the sidebar", arguments: NewsSource.allCases.filter { !$0.logoIsSquare })
+    @Test("Wordmark logos also ship a compact mark for the sidebar", arguments: NewsSource.builtIn.filter { !$0.logoIsSquare })
     func compactMark(source: NewsSource) throws {
         let size = try pixelSize("\(source.logoResource)-mark")
         #expect(size.height >= 60)
@@ -46,7 +46,7 @@ struct LogoResourceTests {
         let scripts = Self.logoDirectory
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "scripts/logo-sources")
-        for source in NewsSource.allCases {
+        for source in NewsSource.builtIn {
             let candidates = ["svg", "png"].map { scripts.appending(path: "\(source.logoResource).\($0)") }
             #expect(candidates.contains { FileManager.default.fileExists(atPath: $0.path()) }, "\(source)")
         }

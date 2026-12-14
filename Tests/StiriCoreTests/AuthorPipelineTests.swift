@@ -177,7 +177,7 @@ struct AuthorPipelineTests {
         #expect(await reopened.searchLocal(SearchQuery(text: "Popescu", mode: .author)).first?.author == "Ion Popescu")
         // Idempotent.
         #expect(await reopened.syncAuthorIndex() == 0)
-        #expect(await reopened.userVersion() == 5)
+        #expect(await reopened.userVersion() == ArticleStore.schemaVersion)
     }
 
     @Test("The byline preference never lets a desk or initials replace a journalist")

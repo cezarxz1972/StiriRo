@@ -63,7 +63,7 @@ struct AlertSettingsView: View {
             }
 
             Section("Surse urmărite") {
-                ForEach(NewsSource.allCases) { source in
+                ForEach(model.allSources) { source in
                     Toggle(isOn: Binding(
                         get: { model.alertSettings.watchedSources.contains(source) },
                         set: { isOn in

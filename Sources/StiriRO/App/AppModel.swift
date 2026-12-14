@@ -161,6 +161,18 @@ final class AppModel {
         didSet { defaults.set(readerFontScale, forKey: Keys.readerFontScale) }
     }
 
+    // MARK: Custom RSS sources
+
+    /// Settings › Surse RSS personalizate (definitions, logos, OPML).
+    let customSources: CustomSourcesModel
+
+    /// The six built-in outlets, then the enabled custom sources. Views iterate this instead of
+    /// `NewsSource.allCases` so they re-render when a custom source is added, toggled or removed.
+    var allSources: [NewsSource] {
+        _ = customSources.sources
+        return NewsSource.allCases
+    }
+
     // MARK: Services
 
     let store: ArticleStore?
@@ -193,6 +205,7 @@ final class AppModel {
         dateEdition = DateEditionModel(store: store)
         search = SearchModel(store: store)
         storage = StorageModel(store: store)
+        customSources = CustomSourcesModel(store: store)
 
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
@@ -212,6 +225,7 @@ final class AppModel {
         notifications.installDelegate()
         notifications.onOpenArticle = { [weak self] article in self?.openFromNotification(article) }
         notifications.onOpenSummary = { [weak self] in self?.openAlertSummary() }
+        customSources.onChange = { [weak self] added, articles in self?.customSourcesChanged(added: added, articles: articles) }
         // A due cleanup runs (at most 3 s) before NewsRo quits.
         AppDelegate.beforeTerminate = { [weak self] in await self?.storage.runBeforeTermination() }
     }
@@ -222,6 +236,9 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        // Custom sources are known before anything is decoded, ranked or fetched.
+        await customSources.load()
+        enabledSources = Self.loadEnabledSources(from: defaults)
         if let store {
             await store.prune()
             cachedArticles = await store.cachedArticles()
@@ -952,6 +969,39 @@ final class AppModel {
     func increaseFont() { readerFontScale = min(1.6, (readerFontScale + 0.1).rounded(toPlaces: 1)) }
     func decreaseFont() { readerFontScale = max(0.8, (readerFontScale - 0.1).rounded(toPlaces: 1)) }
     func resetFont() { readerFontScale = 1.0 }
+
+    // MARK: Custom sources
+
+    /// A custom source was added, toggled, renamed or removed: newly added sources start
+    /// visible with their first articles (already exact-dated and bylined from the feed) and
+    /// go through revision tracking, ranking, enrichment and alerts like any outlet.
+    private func customSourcesChanged(added: [CustomSource], articles: [Article]) {
+        let active = Set(allSources)
+        let disabled = Set(defaults.stringArray(forKey: Keys.disabledSources) ?? [])
+        var visible = enabledSources.intersection(active)
+        for source in active where source.isCustom && !disabled.contains(source.rawValue) { visible.insert(source) }
+        for source in added { visible.insert(source.source) }
+        if visible != enabledSources { enabledSources = visible }
+        // Articles of removed or disabled custom sources leave the feed (saved / history stay).
+        cachedArticles.removeAll { $0.source.isCustom && !active.contains($0.source) }
+        wire.removeAll { $0.article.source.isCustom && !active.contains($0.article.source) }
+        if latestSourceFilter.map({ !active.contains($0) }) == true { latestSourceFilter = nil }
+        if case .source(let selected) = selection, selected.isCustom, !active.contains(selected) { selection = .today }
+        Task { [weak self] in
+            guard let self else { return }
+            if !articles.isEmpty, let store = self.store {
+                let tracked = await store.trackRevisions(articles)
+                await store.upsert(tracked)
+                let fresh = await store.applyingAuthors(tracked)
+                let ids = Set(fresh.map(\.id))
+                self.cachedArticles = fresh + self.cachedArticles.filter { !ids.contains($0.id) }
+                self.scheduleEnrichment()
+            }
+            await self.rerank()
+            await self.reloadSourceHealth()
+            await self.customSources.reloadCounts()
+        }
+    }
 
     // MARK: Cache
 

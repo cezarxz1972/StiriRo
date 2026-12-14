@@ -72,7 +72,7 @@ struct NewSourcesTests {
 
     @Test("New outlets join cross-source clustering")
     func clusteringAcrossSixSources() throws {
-        let articles = try NewsSource.allCases.flatMap(Fixture.articles)
+        let articles = try NewsSource.builtIn.flatMap(Fixture.articles)
         let ranked = RankingEngine().rank(articles: articles, homepageSlugs: try Fixture.homepageSlugs(), now: Fixture.phase2CaptureDate)
         let newSources: Set<NewsSource> = [.agerpres, .kanald, .hotnews]
         #expect(ranked.prefix(10).count { story in story.sourceCount >= 2 && !newSources.isDisjoint(with: story.sources) } >= 3)

@@ -179,7 +179,7 @@ struct DateArchiveEngineTests {
         let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
         let day = F.day(2023, 12, 5)
         let result = await service.articles(on: day, now: F.now)
-        for source in NewsSource.allCases {
+        for source in NewsSource.builtIn {
             guard case .found(let count) = result.statuses[source] else {
                 Issue.record("\(source) → \(String(describing: result.statuses[source]))")
                 continue
@@ -287,7 +287,7 @@ struct DateArchiveEngineTests {
         let log = UpdateLog()
         _ = await service.articles(on: F.day(2023, 12, 5), now: F.now) { update in await log.add(update) }
         let updates = await log.updates
-        for source in NewsSource.allCases {
+        for source in NewsSource.builtIn {
             let own = updates.filter { $0.source == source }
             #expect(own.last.map { if case .found = $0.status { true } else { false } } == true)
         }

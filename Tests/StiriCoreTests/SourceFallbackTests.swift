@@ -125,7 +125,7 @@ struct SourceFallbackTests {
         #expect(digi.error == nil)
 
         let reports = await tracker.reports()
-        #expect(reports.count == NewsSource.allCases.count)
+        #expect(reports.count == NewsSource.builtIn.count)
         #expect(reports.first { $0.source == .hotnews }?.level == .degraded)
         #expect(reports.first { $0.source == .observator }?.level == nil)
     }

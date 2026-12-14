@@ -24,6 +24,10 @@ struct SettingsView: View {
                 SourceHealthView()
                     .frame(width: 560, height: 420)
             }
+            Tab("Surse RSS", systemImage: "dot.radiowaves.up.forward") {
+                CustomSourcesSettingsView()
+                    .frame(width: 620, height: 560)
+            }
             Tab("Alerte & Notificări", systemImage: "bell.badge") {
                 AlertSettingsView()
                     .frame(width: 560, height: 640)

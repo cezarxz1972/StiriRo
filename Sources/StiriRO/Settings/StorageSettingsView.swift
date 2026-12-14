@@ -16,7 +16,7 @@ struct StorageSettingsView: View {
                             .monospacedDigit()
                     }
                     if !usage.index.perSource.isEmpty {
-                        Text(NewsSource.allCases.compactMap { source in
+                        Text(model.allSources.compactMap { source in
                             usage.index.perSource[source].map { "\(source.displayName) \($0.formatted(.number.locale(Self.ro)))" }
                         }.joined(separator: " · "))
                         .font(.caption)

@@ -253,7 +253,7 @@ struct EditionCoverageStrip: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 4)
-                ForEach(NewsSource.allCases) { source in
+                ForEach(model.allSources) { source in
                     EditionSourceChip(source: source, count: edition.counts[source] ?? 0, status: edition.statuses[source]) {
                         edition.retry(source)
                     }
