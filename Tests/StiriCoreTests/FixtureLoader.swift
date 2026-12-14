@@ -21,6 +21,7 @@ enum Fixture {
         case .kanald: "feed_kanald.xml"
         case .hotnews: "feed_hotnews.xml"
         case .agerpres: "home_agerpres.html"
+        default: "feed_digi.xml"
         }
         // Fixtures were captured on 12 Dec 2026 between 22:20 and 23:10 UTC.
         let items = switch source.feedKind {
@@ -38,12 +39,13 @@ enum Fixture {
         case .agerpres: "home_agerpres.html"
         case .kanald: "home_kanald.html"
         case .hotnews: "home_hotnews.html"
+        default: "home_digi.html"
         }
     }
 
     static func homepageSlugs() throws -> [NewsSource: [String]] {
         var result: [NewsSource: [String]] = [:]
-        for source in NewsSource.allCases {
+        for source in NewsSource.builtIn {
             result[source] = HomepageProminenceParser.orderedSlugs(html: try string(homepageFile(source)), source: source)
         }
         return result
@@ -68,6 +70,7 @@ enum Fixture {
         case .agerpres: "https://agerpres.ro/politica/2026/12/12/"
         case .kanald: "https://www.kanald.ro/"
         case .hotnews: "https://hotnews.ro/"
+        default: source.homepageURL.absoluteString
         }
         let path = slug ?? RomanianText.normalize(title).split(separator: " ").joined(separator: "-")
         let url = URL(string: host + path) ?? URL(fileURLWithPath: "/")

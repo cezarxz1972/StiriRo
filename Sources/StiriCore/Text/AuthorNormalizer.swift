@@ -59,7 +59,16 @@ public enum AuthorNormalizer {
         let deskWords = ["redactia", "redactie", "redactiei", "agerpres", "digi24", "digi 24", "hotnews", "observator", "kanal d",
                          "kanald", "stirile protv", "protv", "pro tv", "antena", "desk", "editorial", "staff", "admin", "news ro"]
         if deskWords.contains(where: { folded.contains($0) }) { return true }
+        // A custom source's own name as byline ("G4Media.ro", "Economedia") is its desk.
+        if CustomSourceRegistry.shared.all.contains(where: { isOwnName(folded, of: $0) }) { return true }
         return ["stiri", "stirile", "redactie"].contains(folded.trimmingCharacters(in: .whitespaces))
+    }
+
+    static func isOwnName(_ folded: String, of source: CustomSource) -> Bool {
+        let name = RomanianText.normalize(source.name)
+        let host = RomanianText.normalize((source.siteURL.host() ?? "").replacing("www.", with: ""))
+        let stem = host.split(separator: " ").first.map(String.init) ?? host
+        return (!name.isEmpty && folded.contains(name)) || (stem.count >= 4 && folded.replacing(" ", with: "").contains(stem))
     }
 
     /// "M.I.", "A.C", "I. I.": initials only (Digi24 / Observator link texts).

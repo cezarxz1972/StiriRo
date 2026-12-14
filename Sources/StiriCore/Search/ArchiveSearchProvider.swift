@@ -82,6 +82,14 @@ public enum ArchiveSearchProvider {
                 ((page > 1 ? "https://www.kanald.ro/page/\(page)/" : "https://www.kanald.ro/") + "?s=\(encoded)", .html, .primary, true),
                 ("https://www.kanald.ro/cautare?q=\(encoded)" + (page > 1 ? "&page=\(page)" : ""), .html, .fallback, true),
             ]
+        default:
+            // Custom sources: WordPress REST search when the site is WordPress; otherwise none
+            // (their articles are searched in the local FTS5 index and the latest feed items).
+            guard source.isWordPress else { return [] }
+            let site = WordPressSite(source.homepageURL)
+            if let rest = site.searchURL(query: q, page: page) { urls.append((rest.absoluteString, .wordpressJSON, .primary, false)) }
+            let home = site.base.absoluteString
+            urls.append(((page > 1 ? "\(home)/page/\(page)/" : "\(home)/") + "?s=\(encoded)", .html, .fallback, true))
         }
         return urls.compactMap { string, format, strategy, requiresMatch in
             URL(string: string).map { Endpoint(url: $0, format: format, strategy: strategy, requiresMatch: requiresMatch) }
@@ -99,6 +107,7 @@ public enum ArchiveSearchProvider {
         case .observator: 40   // 50 per page (verified)
         case .digi24: 8        // 10 per page (verified)
         case .protv, .agerpres, .kanald: 8
+        default: source.isWordPress ? 90 : 8
         }
     }
 
@@ -108,7 +117,15 @@ public enum ArchiveSearchProvider {
         switch source {
         case .digi24, .hotnews, .observator: false
         case .protv, .agerpres, .kanald: true
+        // WordPress search runs on MySQL's accent-insensitive collation.
+        default: !source.isWordPress
         }
+    }
+
+    /// The outlet answers live keyword search (all built-in outlets; custom sources only when
+    /// they are WordPress). Others are searched locally, never reported as failing.
+    public static func hasRemoteSearch(_ source: NewsSource) -> Bool {
+        source.isBuiltIn || source.isWordPress
     }
 
     /// The query without diacritics, keeping its words ("Ședința Guvernului" → "sedinta guvernului"),
@@ -135,7 +152,7 @@ public enum ArchiveSearchProvider {
     // MARK: Author archives
 
     public static func hasAuthorArchive(_ source: NewsSource) -> Bool {
-        [.hotnews, .digi24, .protv].contains(source)
+        [.hotnews, .digi24, .protv].contains(source) || (source.isCustom && source.isWordPress)
     }
 
     /// "Adriana Stere" → "adriana-stere" (the outlets' author slugs carry no diacritics).
@@ -208,6 +225,7 @@ public enum WordPressPostsParser {
                 precision = .unknown
             }
             let image = (post["jetpack_featured_media_url"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+                ?? embeddedImage(of: post)
             return ArticleListingParser.article(url: url, title: title, summary: summary, imageURL: image,
                                                 published: min(published, now), author: author(of: post), source: source,
                                                 precision: precision)
@@ -223,6 +241,22 @@ public enum WordPressPostsParser {
         if let yoast = post["yoast_head_json"] as? [String: Any] {
             candidates.append(yoast["author"] as? String)
         }
+        // `_embed=author` (custom WordPress sources): the post author's public display name.
+        if let embedded = post["_embedded"] as? [String: Any], let authors = embedded["author"] as? [[String: Any]] {
+            candidates += authors.map { $0["name"] as? String }
+        }
         return AuthorNormalizer.best(candidates)
+    }
+
+    /// `_embed=wp:featuredmedia`: the featured image (a medium size when offered).
+    static func embeddedImage(of post: [String: Any]) -> URL? {
+        guard let embedded = post["_embedded"] as? [String: Any],
+              let media = (embedded["wp:featuredmedia"] as? [[String: Any]])?.first else { return nil }
+        if let sizes = (media["media_details"] as? [String: Any])?["sizes"] as? [String: Any] {
+            for key in ["medium_large", "large", "medium"] {
+                if let url = (sizes[key] as? [String: Any])?["source_url"] as? String, let parsed = URL(string: url) { return parsed }
+            }
+        }
+        return (media["source_url"] as? String).flatMap(URL.init(string:))
     }
 }

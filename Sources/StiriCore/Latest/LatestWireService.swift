@@ -39,10 +39,19 @@ public actor LatestWireService {
         let client = client, timeout = perSourceTimeout, health = health
         var candidates: [WireCandidate] = []
         var failed: Set<NewsSource> = []
+        let customLimiter = AsyncLimiter(FeedService.customConcurrency)
         await withTaskGroup(of: (NewsSource, [WireCandidate]?).self) { group in
             for source in sources {
                 group.addTask {
-                    let result = await withTimeout(timeout) { await Self.fetch(source: source, client: client, health: health) }
+                    let result: [WireCandidate]??
+                    if source.isCustom {
+                        // Custom feeds: at most 4 at a time, 8 s each.
+                        result = await customLimiter.run {
+                            await withTimeout(FeedService.customTimeout) { await Self.fetch(source: source, client: client, health: health) }
+                        }
+                    } else {
+                        result = await withTimeout(timeout) { await Self.fetch(source: source, client: client, health: health) }
+                    }
                     if result == nil {
                         await health.record(SourceHealthSnapshot(source: source, channel: .latest, httpStatus: nil, itemCount: 0,
                                                                  strategy: .primary, endpoint: "—", error: "Timp de așteptare depășit"))
@@ -92,12 +101,15 @@ public actor LatestWireService {
     /// nil when every layer failed. Health: both layers → Primar; one layer → Fallback;
     /// only the generic homepage parser → Generic.
     static func fetch(source: NewsSource, client: any HTTPFetching, health: SourceHealthTracker? = nil) async -> [WireCandidate]? {
+        // Custom non-WordPress sources have no chronological listing page: their feed is the wire
+        // (no extra homepage download on every Latest refresh).
+        let hasListing = source.isBuiltIn || source.isWordPress
         async let rss = fetchRSS(source: source, client: client)
-        async let listing = fetchListingLayer(source: source, client: client)
+        async let listing = optionalListingLayer(source: source, client: client, enabled: hasListing)
         let (feed, page) = await (rss, listing)
         let hasRSS: Bool
         if case .rss = source.feedKind { hasRSS = true } else { hasRSS = false }
-        var layers = [page]
+        var layers = hasListing ? [page] : []
         if hasRSS { layers.insert(feed, at: 0) }
         let working = layers.filter(\.succeeded)
         let failures = layers.filter { !$0.succeeded }
@@ -122,6 +134,11 @@ public actor LatestWireService {
         return candidates.isEmpty ? nil : candidates
     }
 
+    private static func optionalListingLayer(source: NewsSource, client: any HTTPFetching, enabled: Bool) async -> Layer {
+        guard enabled else { return Layer(label: "Listă cronologică") }
+        return await fetchListingLayer(source: source, client: client)
+    }
+
     static func fetchRSS(source: NewsSource, client: any HTTPFetching) async -> Layer {
         guard case .rss(let url) = source.feedKind else { return Layer(label: "RSS") }
         let data: Data
@@ -131,7 +148,8 @@ public actor LatestWireService {
         case .notModified: return Layer(candidates: nil, status: 304, reason: "neschimbat", label: "RSS")
         case .failed(let code, let reason): return Layer(candidates: nil, status: code, reason: reason, label: "RSS")
         }
-        guard let items = try? RSSParser.parse(data) else {
+        let parsed = source.isCustom ? (try? CustomFeedParser.parse(data))?.items : try? RSSParser.parse(data)
+        guard let items = parsed else {
             return Layer(candidates: nil, status: status, reason: "flux ilizibil", label: "RSS")
         }
         let precisions = Dictionary(items.map { item in
@@ -154,6 +172,14 @@ public actor LatestWireService {
              .wordpressJSON)
         case .digi24, .observator, .agerpres, .kanald:
             (source.homepageURL, .html)
+        default:
+            // Custom WordPress sources: the REST list is exact to the second; other custom
+            // sources rely on their feed (the homepage is only the generic last resort).
+            if source.isWordPress, let url = WordPressSite(source.homepageURL).latestURL() {
+                (url, .wordpressJSON)
+            } else {
+                (source.homepageURL, .html)
+            }
         }
     }
 

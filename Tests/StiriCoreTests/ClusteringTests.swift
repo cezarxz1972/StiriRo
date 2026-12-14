@@ -101,7 +101,7 @@ struct ClusteringTests {
     /// captures (shifted far into the past so they never join), then keep only synthetic clusters.
     private func clustersWithBackground(_ articles: [Article]) throws -> [[Article]] {
         let ids = Set(articles.map(\.id))
-        let background = try NewsSource.allCases.flatMap(Fixture.articles).map { article in
+        let background = try NewsSource.builtIn.flatMap(Fixture.articles).map { article in
             Article(
                 id: "bg-" + article.id, source: article.source, title: article.title, summary: article.summary,
                 url: article.url, imageURL: article.imageURL, publishedAt: article.publishedAt.addingTimeInterval(-30 * 24 * 3600),

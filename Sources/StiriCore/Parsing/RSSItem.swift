@@ -9,6 +9,8 @@ public struct RSSItem: Hashable, Sendable {
     public var contentEncoded = ""
     public var pubDate = ""
     public var category = ""
+    /// Every `<category>` (custom feeds pick the most telling one into `category`).
+    public var categories: [String] = []
     public var imageURL: String?
     /// `<dc:creator>` or `<author>` (RSS 2.0 puts an e-mail there; normalized later).
     public var author = ""

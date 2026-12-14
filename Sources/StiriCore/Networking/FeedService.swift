@@ -69,7 +69,10 @@ public actor FeedService {
         _ feed: FeedAttempt, page: HomepageResult, client: any HTTPFetching, policy: HTTPClient.FetchPolicy
     ) async -> (NewsSource, SourceFetchResult, HTTPValidators?, SourceHealthSnapshot) {
         let source = feed.source
-        let homepageInput: FallbackStep<Article>.Input = page.data.map { .data($0, status: page.status ?? 200) }
+        // Custom sources never download their homepage up front: it is fetched only when the
+        // feed fails (one request less per refresh for every custom source).
+        let homepageInput: FallbackStep<Article>.Input = source.isCustom ? .url(source.homepageURL)
+            : page.data.map { .data($0, status: page.status ?? 200) }
             ?? .unavailable(status: page.status, reason: page.failure ?? "indisponibilă")
 
         switch (source.feedKind, feed.result) {
@@ -109,6 +112,18 @@ public actor FeedService {
         var steps: [FallbackStep<Article>] = []
         let homepageStrategy: SourceStrategy
         if case .homepage = source.feedKind { homepageStrategy = .primary } else { homepageStrategy = .fallback }
+        if source.isCustom, source.isWordPress, let rest = WordPressSite(source.homepageURL).latestURL() {
+            steps.append(FallbackStep("WordPress REST", .url(rest), strategy: .fallback) { data in
+                WordPressPostsParser.articles(from: data, source: source)
+            })
+        }
+        if source.isCustom {
+            // No outlet-specific listing parser: only the generic one.
+            steps.append(FallbackStep("Parser generic", homepage, strategy: .generic) { data in
+                GenericListingParser.articles(html: decode(data), source: source)
+            })
+            return steps
+        }
         if source == .hotnews, let rest = URL(string: "https://hotnews.ro/wp-json/wp/v2/posts?per_page=30&orderby=date"
             + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json") {
             steps.append(FallbackStep("WordPress REST", .url(rest), strategy: .fallback) { data in
@@ -136,10 +151,18 @@ public actor FeedService {
         policy: HTTPClient.FetchPolicy
     ) async -> [FeedAttempt] {
         let client = client
+        // Custom feeds share at most `customConcurrency` connections, so ten added sources never
+        // spike CPU, memory or the network; built-in outlets keep their own slots.
+        let limiter = AsyncLimiter(Self.customConcurrency)
         return await withTaskGroup(of: FeedAttempt.self) { group in
             for source in sources {
                 let sourceValidators = validators[source]
                 group.addTask {
+                    if source.isCustom {
+                        return await limiter.run {
+                            await Self.fetchCustomFeed(source, client: client, validators: sourceValidators, policy: policy)
+                        }
+                    }
                     switch source.feedKind {
                     case .homepage:
                         // Built from the homepage, which is fetched (once) by fetchHomepages.
@@ -167,6 +190,36 @@ public actor FeedService {
         }
     }
 
+    /// Parallel custom feed downloads (OPML import, refresh).
+    public static let customConcurrency = 4
+    /// Per-request budget for custom feeds.
+    public static let customTimeout: Duration = .seconds(8)
+
+    /// One custom RSS / Atom / RDF feed through the universal parser, within its time budget.
+    static func fetchCustomFeed(_ source: NewsSource, client: any HTTPFetching, validators: HTTPValidators?,
+                                policy: HTTPClient.FetchPolicy) async -> FeedAttempt {
+        guard case .rss(let feedURL) = source.feedKind else {
+            return FeedAttempt(source: source, result: .failed("Sursa nu mai există."))
+        }
+        let outcome = await withTimeout(customTimeout) {
+            await FetchOutcome.attempt(client, feedURL, validators: validators, policy: policy)
+        }
+        switch outcome {
+        case nil:
+            return FeedAttempt(source: source, result: .failed("Timp de așteptare depășit"))
+        case .notModified?:
+            return FeedAttempt(source: source, result: .notModified, validators: validators, status: 304)
+        case .failed(let status, let reason)?:
+            return FeedAttempt(source: source, result: .failed(reason), status: status)
+        case .data(let data, let newValidators, let status)?:
+            let articles = CustomFeedParser.articles(from: data, source: source)
+            if articles.isEmpty {
+                return FeedAttempt(source: source, result: .failed("Fluxul nu conține articole."), status: status)
+            }
+            return FeedAttempt(source: source, result: .fresh(articles), validators: newValidators, status: status)
+        }
+    }
+
     /// What one homepage contributed: prominence order, thumbnails, and the raw page kept for
     /// the listing fallbacks (released when the refresh ends).
     struct HomepageResult: Sendable {
@@ -180,7 +233,7 @@ public actor FeedService {
     private func fetchHomepages(sources: [NewsSource], policy: HTTPClient.FetchPolicy) async -> [NewsSource: HomepageResult] {
         let client = client
         return await withTaskGroup(of: (NewsSource, HomepageResult).self) { group in
-            for source in sources {
+            for source in sources where source.isBuiltIn {
                 group.addTask {
                     var result = HomepageResult()
                     switch await FetchOutcome.attempt(client, source.homepageURL, policy: policy) {

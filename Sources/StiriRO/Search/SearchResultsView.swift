@@ -161,7 +161,7 @@ struct SearchResultsView: View {
                                isOn: search.query.sources.isEmpty) {
                         search.selectSource(nil)
                     }
-                    ForEach(NewsSource.allCases) { source in
+                    ForEach(model.allSources) { source in
                         FilterChip(title: counted ? "\(source.displayName) (\(search.countsBySource[source] ?? 0))" : source.displayName,
                                    source: source, isOn: search.query.sources == [source],
                                    status: counted ? chipStatus(search, source) : nil) {
@@ -198,7 +198,7 @@ struct SearchResultsView: View {
     @ViewBuilder
     private func coverage(_ search: SearchModel) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(NewsSource.allCases) { source in
+            ForEach(model.allSources) { source in
                 if case .failed(let reason) = search.sourceProgress[source]?.state {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

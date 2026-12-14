@@ -6,7 +6,7 @@ struct SourceStatusBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let offline = NewsSource.allCases.filter {
+        let offline = model.allSources.filter {
             if case .offline = model.sourceStatus[$0] { true } else { false }
         }
         if !offline.isEmpty {

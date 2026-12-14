@@ -192,6 +192,7 @@ public enum DateArchiveProvider {
         case .protv: return path.split(separator: "/").count >= 2 && !path.hasPrefix("/video/") && !path.hasPrefix("/stiri-despre/")
         case .hotnews: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/")
         case .agerpres: return true
+        default: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/") && path.count > 1
         }
     }
 

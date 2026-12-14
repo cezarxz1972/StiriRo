@@ -133,7 +133,7 @@ struct LibraryView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     FilterChip(title: "Toate", isOn: source == nil) { source = nil }
-                    ForEach(NewsSource.allCases) { item in
+                    ForEach(model.allSources) { item in
                         FilterChip(title: item.displayName, source: item, isOn: source == item) {
                             source = source == item ? nil : item
                         }

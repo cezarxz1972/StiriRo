@@ -83,7 +83,8 @@ struct ArticleSpans {
 
     init(html: String, source: NewsSource) {
         var occurrences: [(url: String, slug: String, start: String.Index)] = []
-        for match in html.matches(of: HomepageProminenceParser.articleLinkPattern(for: source)) {
+        let pattern = HomepageProminenceParser.articleLinkPattern(for: source)
+        for match in pattern.map({ html.matches(of: $0) }) ?? [] {
             let path = String(match.output.1)
             guard let url = URL(string: path, relativeTo: source.homepageURL)?.absoluteURL else { continue }
             let slug = URLCanonicalizer.slug(of: url)

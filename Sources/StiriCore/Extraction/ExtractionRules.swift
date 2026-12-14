@@ -57,6 +57,17 @@ struct ExtractionRules: Sendable {
             )
         case nil:
             ExtractionRules(lead: [], body: ["article", "main"], author: ["[rel=author]", ".author"], remove: [])
+        default:
+            // Custom RSS sources: the common WordPress / news-theme containers, most specific
+            // first, then the generic `article` / `main` the block walker already handles.
+            ExtractionRules(
+                lead: [".entry-summary", ".article-lead", ".lead"],
+                body: [".entry-content", ".post-content", ".article-content", ".article-body", ".single-content",
+                       "[itemprop=articleBody]", "article", "main"],
+                author: [".author-name", "[rel=author]", ".byline a", ".byline", "a[href*=/author/]", "a[href*=/autor/]",
+                         ".post-author", ".author"],
+                remove: [".wp-block-embed", ".jp-relatedposts", ".sharedaddy", ".yarpp-related"]
+            )
         }
     }
 
