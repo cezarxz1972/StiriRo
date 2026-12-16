@@ -17,7 +17,7 @@ struct SearchResultsView: View {
                 if search.results.isEmpty {
                     if search.isSearchingRemote {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner(.small)
                             Text(search.dateQuery == nil ? "Se caută în arhivele tuturor surselor…"
                                  : "Se încarcă arhiva zilei de la toate sursele…")
                                 .foregroundStyle(.secondary)
@@ -113,7 +113,7 @@ struct SearchResultsView: View {
                         .foregroundStyle(.secondary)
                 }
                 if search.isSearchingRemote {
-                    ProgressView().controlSize(.mini)
+                    Spinner(.mini)
                     Text("arhivele surselor…").font(.caption).foregroundStyle(.secondary)
                 } else if search.totalCount > 0 {
                     Text(search.totalCount == 1 ? "1 știre" : "\(search.totalCount) știri")
@@ -139,7 +139,7 @@ struct SearchResultsView: View {
                         .foregroundStyle(.secondary)
                 }
                 if search.isSearchingRemote {
-                    ProgressView().controlSize(.mini)
+                    Spinner(.mini)
                     Text("arhive…").font(.caption).foregroundStyle(.secondary)
                 } else if !search.results.isEmpty {
                     Text("\(search.totalAcrossSources) rezultate · toate datele")
@@ -213,7 +213,7 @@ struct SearchResultsView: View {
             }
             HStack(spacing: 10) {
                 if search.isDeepScanning {
-                    ProgressView().controlSize(.small)
+                    Spinner(.small)
                     Text("Scanare profundă: \(search.deepScanPages) pagini · \(search.totalAcrossSources) rezultate")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -266,7 +266,7 @@ struct SearchResultsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 if !loading.isEmpty {
                     HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
+                        Spinner(.mini)
                         Text("Se încarcă: " + loading.map(\.displayName).joined(separator: ", "))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -293,7 +293,7 @@ struct SearchResultsView: View {
         HStack {
             Spacer()
             if search.isLoadingMore {
-                ProgressView().controlSize(.small)
+                Spinner(.small)
             } else if search.canLoadMore {
                 Button("Încarcă mai multe rezultate", systemImage: "arrow.down.circle") { search.loadMore() }
                     .buttonStyle(.bordered)
@@ -339,7 +339,7 @@ struct FilterChip: View {
     private var statusMark: some View {
         switch status {
         case .loading:
-            ProgressView().controlSize(.mini)
+            Spinner(.mini)
         case .complete:
             Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(isOn ? Color.white : Color.green)
         case .hasMore:

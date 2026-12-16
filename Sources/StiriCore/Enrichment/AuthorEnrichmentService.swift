@@ -23,8 +23,11 @@ public struct VerifiedDate: Sendable, Hashable {
 ///   (`authors.checked`), so it is never fetched again across launches. A network failure is not
 ///   recorded and retries on a later launch.
 /// - **Bounded:** at most `maxConcurrent` (4) pages at once, each with a strict 6 s budget.
-///   Cancelling the task running `drain` pauses everything at once (window hidden, minimized,
-///   Low Power Mode); the queue is kept and `drain` resumes it.
+/// - **Zero work while idle:** `pause()` (window minimized, hidden, occluded, Mac asleep, Low
+///   Power Mode) cancels in-flight page reads at once and puts them back at the front of the
+///   queue; `drain` refuses to start while paused. `resume()` + `drain` pick the queue up again.
+///   Cancelling the task running `drain` has the same effect on in-flight reads. Nothing ever
+///   sleeps or polls: `drain` returns as soon as the queue is empty.
 /// - **Batched write-back:** results are persisted in one transaction per batch (`authors` +
 ///   search index), then delivered to the UI together, so cards update without a list reset.
 public actor AuthorEnrichmentService {
@@ -44,6 +47,11 @@ public actor AuthorEnrichmentService {
     /// Fetched (or in flight) this session.
     private var attempted: Set<String> = []
     private var isDraining = false
+    private var isPausedFlag = false
+    /// Highest epoch passed to `setPaused`, so late pause / resume calls never win over newer ones.
+    private var pauseEpoch = 0
+    /// The running drain's work (cancelled by `pause()`).
+    private var activeDrain: Task<Void, Never>?
 
     public init(client: any HTTPFetching = HTTPClient(timeout: 6), store: ArticleStore?, maxConcurrent: Int = 4,
                 perArticleTimeout: Duration = .seconds(6), batchSize: Int = 8, flushInterval: Duration = .milliseconds(600)) {
@@ -99,22 +107,70 @@ public actor AuthorEnrichmentService {
     /// Queued ids, next first (tests / diagnostics).
     public var pendingIDs: [String] { queue.map(\.id) }
     public var isRunning: Bool { isDraining }
+    public var isPaused: Bool { isPausedFlag }
+    /// Something is queued (the app restarts a drain only then).
+    public var hasPendingWork: Bool { !queue.isEmpty }
 
-    /// Works through the queue (including items added while it runs) until it is empty or the
-    /// calling task is cancelled. Only one drain runs at a time; a second call returns at once
-    /// (the running one picks up the new items). `onBatch` receives id → byline for every batch.
+    /// Stops all work now: in-flight page reads are cancelled (and re-queued at the front) and
+    /// no drain starts until `resume()`.
+    public func pause() { setPaused(true, epoch: pauseEpoch + 1) }
+
+    /// Allows `drain` again (it does not start one by itself).
+    public func resume() { setPaused(false, epoch: pauseEpoch + 1) }
+
+    /// Ordered pause / resume: a call with an epoch older than the newest one seen is ignored,
+    /// so a pause and a resume sent from different tasks can never land in the wrong order.
+    public func setPaused(_ paused: Bool, epoch: Int) {
+        guard epoch >= pauseEpoch else { return }
+        pauseEpoch = epoch
+        isPausedFlag = paused
+        if paused { activeDrain?.cancel() }
+    }
+
+    /// Works through the queue (including items added while it runs) until it is empty, the
+    /// service is paused or the calling task is cancelled. Only one drain runs at a time: a second
+    /// call waits for the running one, then returns (the running one picks up the new items).
+    /// `onBatch` receives id → byline for every batch. Never sleeps or polls.
     public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                       onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void = { _ in }) async {
-        guard !isDraining else { return }
+        if let running = activeDrain {
+            await running.value
+            return
+        }
+        guard !isPausedFlag, !Task.isCancelled, !queue.isEmpty else { return }
         isDraining = true
-        defer { isDraining = false }
+        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates) }
+        activeDrain = work
+        await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    private func runDrain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
+                          onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void) async {
+        defer {
+            // Cleared on the actor before the work task completes, so a waiting caller always
+            // sees the drain finished.
+            isDraining = false
+            activeDrain = nil
+        }
+        repeat {
+            await drainOnce(onBatch: onBatch, onDates: onDates)
+            // Items queued while the last batch was being written are picked up here.
+        } while !queue.isEmpty && !Task.isCancelled && !isPausedFlag
+    }
+
+    private func drainOnce(onBatch: @escaping @Sendable ([String: String]) async -> Void,
+                           onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void) async {
         let client = client, timeout = perArticleTimeout
         var pending: [PageFacts] = []
         var lastFlush = ContinuousClock.now
         await withTaskGroup(of: (Article, PageFacts?).self) { group in
             var running = 0
             func startNext() -> Bool {
-                guard running < maxConcurrent, !queue.isEmpty else { return false }
+                guard running < maxConcurrent, !queue.isEmpty, !isPausedFlag else { return false }
                 let article = queue.removeFirst()
                 queued.remove(article.id)
                 attempted.insert(article.id)
@@ -132,16 +188,16 @@ public actor AuthorEnrichmentService {
                 }
                 return true
             }
-            while !Task.isCancelled {
+            while !Task.isCancelled && !isPausedFlag {
                 while startNext() {}
                 guard running > 0, let next = await group.next() else { break }
                 let (article, result) = next
                 running -= 1
                 if let result {
                     pending.append(result)
-                } else if Task.isCancelled {
-                    // Paused mid-fetch: try again when resumed.
-                    attempted.remove(article.id)
+                } else if Task.isCancelled || isPausedFlag {
+                    // Paused mid-fetch: read it first when resumed.
+                    requeue(article)
                 }
                 let due = lastFlush.duration(to: .now) >= flushInterval
                 if pending.count >= batchSize || (running == 0 && queue.isEmpty) || (due && !pending.isEmpty) {
@@ -151,10 +207,18 @@ public actor AuthorEnrichmentService {
             }
             group.cancelAll()
             for await (article, result) in group {
-                if let result { pending.append(result) } else { attempted.remove(article.id) }
+                if let result { pending.append(result) } else { requeue(article) }
             }
         }
         await flush(&pending, onBatch: onBatch, onDates: onDates)
+    }
+
+    /// A read interrupted by a pause goes back to the front of the queue (never lost).
+    private func requeue(_ article: Article) {
+        attempted.remove(article.id)
+        guard !queued.contains(article.id) else { return }
+        queue.insert(article, at: 0)
+        queued.insert(article.id)
     }
 
     /// One page read: the article with its facts applied, and the page's own byline (nil = none).

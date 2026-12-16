@@ -221,7 +221,7 @@ struct ReaderContent: View {
                             .foregroundStyle(.secondary)
                     }
                     HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
+                        Spinner(.small)
                         Text("Se încarcă articolul complet…").foregroundStyle(.secondary)
                     }
                 case .loaded(let extracted):

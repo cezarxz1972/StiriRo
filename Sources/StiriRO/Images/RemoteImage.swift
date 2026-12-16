@@ -17,6 +17,7 @@ struct RemoteImage: View {
         get { pixelBucketState.wrappedValue }
         nonmutating set { pixelBucketState.wrappedValue = newValue }
     }
+    @Environment(\.isAppIdle) private var isAppIdle
     private let loadedState = State<DecodedImage?>(initialValue: nil)
     private var loaded: DecodedImage? {
         get { loadedState.wrappedValue }
@@ -51,12 +52,14 @@ struct RemoteImage: View {
             } action: { bucket in
                 pixelBucket = bucket
             }
-            .task(id: articleURL) {
-                guard url == nil, let articleURL, resolvedURL == nil else { return }
+            .task(id: ResolveKey(articleURL: articleURL, idle: isAppIdle)) {
+                guard !isAppIdle, url == nil, let articleURL, resolvedURL == nil else { return }
                 resolvedURL = await ArticleImageResolver.shared.imageURL(forArticle: articleURL)
             }
-            .task(id: LoadKey(url: effectiveURL, bucket: pixelBucket)) {
-                guard let url = effectiveURL, pixelBucket > 0 else { return }
+            .task(id: LoadKey(url: effectiveURL, bucket: pixelBucket, idle: isAppIdle)) {
+                // Idle (minimized / hidden): the load is cancelled and starts again on restore;
+                // an image already shown stays.
+                guard !isAppIdle, let url = effectiveURL, pixelBucket > 0 else { return }
                 if let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: pixelBucket) {
                     loaded = cached
                     return
@@ -73,9 +76,15 @@ struct RemoteImage: View {
         return ImagePipeline.shared.cachedImage(for: url, maxPixelSize: pixelBucket)
     }
 
+    private struct ResolveKey: Equatable {
+        let articleURL: URL?
+        let idle: Bool
+    }
+
     private struct LoadKey: Equatable {
         let url: URL?
         let bucket: Int
+        let idle: Bool
     }
 }
 

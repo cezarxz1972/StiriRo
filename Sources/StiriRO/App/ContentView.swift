@@ -54,7 +54,7 @@ struct MainToolbar: ToolbarContent {
                     Task { await model.forceRefresh() }
                 } label: {
                     Label("Reîmprospătează", systemImage: "arrow.clockwise")
-                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isRefreshing || model.isRefreshingWire)
+                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: (model.isRefreshing || model.isRefreshingWire) && model.allowsContinuousAnimation)
                 }
                 .help("Reîmprospătează acum, fără cache (⌘R)")
                 .disabled(model.isRefreshing)

@@ -24,7 +24,7 @@ struct WebModeContainer: View {
             if ready {
                 WebModeView(url: url, rules: rules)
             } else {
-                ProgressView("Se pregătește modul web…")
+                Spinner(.regular, label: "Se pregătește modul web…")
             }
         }
         .task(id: blocking == .full) {
@@ -61,6 +61,7 @@ struct WebModeView: NSViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        MediaIdleController.shared.register(webView)
         context.coordinator.load(url, in: webView)
         return webView
     }
@@ -72,6 +73,7 @@ struct WebModeView: NSViewRepresentable {
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
         WebActivity.end()
+        MediaIdleController.shared.unregister(webView)
         coordinator.detach()
         webView.pauseAllMediaPlayback()
         webView.closeAllMediaPresentations {}

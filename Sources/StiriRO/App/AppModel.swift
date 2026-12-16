@@ -141,6 +141,7 @@ final class AppModel {
         didSet {
             defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
             scheduleAutoRefresh()
+            scheduleAlertChecks()
         }
     }
     var hideNoise: Bool {
@@ -184,8 +185,24 @@ final class AppModel {
     private let defaults = UserDefaults.standard
     private var cachedArticles: [Article] = []
     private var homepageSlugs: [NewsSource: [String]] = [:]
-    private var autoRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var autoRefreshTask: Task<Void, Never>?
     private var started = false
+
+    // MARK: Idle state (single source of truth)
+
+    /// True the moment nothing of NewsRo can be seen: every window minimized, hidden (⌘H),
+    /// occluded (after a 1.5 s grace) or closed, or the Mac / its displays asleep. While idle no
+    /// timer, poll, animation, enrichment, hydration, prefetch or media runs (App Nap friendly);
+    /// only the optional background alert check (Settings › Alerte) may wake the app.
+    private(set) var isAppIdle = false
+    /// macOS Low Power Mode: background work (auto-refresh, enrichment, Latest auto-refresh,
+    /// alert checks) and repeating animations stop while it is on.
+    private(set) var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+    /// System / display sleep state (window state is sampled from AppKit on each event).
+    @ObservationIgnored private var visibility = AppVisibility()
+    @ObservationIgnored private var idleDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var lastCatchUpAt: Date?
+    @ObservationIgnored private var alertSchedule: BackgroundAlertSchedule?
 
     private enum Keys {
         static let refreshInterval = "refreshInterval"
@@ -343,7 +360,7 @@ final class AppModel {
         _ = await (feeds, latest)
         let after = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
         let added = before.isEmpty ? 0 : after.subtracting(before).count
-        let time = Date.now.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(RomanianDate.locale))
+        let time = RomanianDate.clock(.now)
         showPill(added > 0 ? "+\(added) \(added == 1 ? "știre nouă" : "știri noi")" : "Ești la zi · \(time)")
     }
 
@@ -415,20 +432,20 @@ final class AppModel {
         }
     }
 
-    /// Optional 60 s auto-refresh: only while Latest is shown, the window is visible and
-    /// focused, and Low Power Mode is off. Cancels immediately otherwise.
+    /// Optional 60 s auto-refresh: exists only while Latest is shown and auto-refresh is on, the
+    /// app is focused and not idle, and Low Power Mode is off. Otherwise there is no timer at all
+    /// (never one that fires and returns early).
     private func scheduleLatestAutoRefresh() {
+        let wanted = latestAutoRefresh && selection == .latest && isBackgroundWorkAllowed && NSApp.isActive
+        guard wanted != (latestAutoTask != nil) else { return }
         latestAutoTask?.cancel()
         latestAutoTask = nil
-        guard latestAutoRefresh, selection == .latest else { return }
+        guard wanted else { return }
         latestAutoTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(5))
                 guard !Task.isCancelled, let self else { return }
-                guard self.selection == .latest, self.latestAutoRefresh else { return }
-                if self.canRefreshInBackground, NSApp.isActive, NSApp.keyWindow != nil {
-                    await self.refreshLatest()
-                }
+                await self.refreshLatest()
             }
         }
     }
@@ -437,12 +454,134 @@ final class AppModel {
     /// focused, and Low Power Mode is off.
     private(set) var clocksRunning = true
 
-    /// Called when the app or window visibility changes: stop or resume the Latest timer,
-    /// author enrichment and the live clocks.
+    /// Focus / key-window changes (not visibility): Latest auto-refresh and the live clocks.
     func appActivityChanged() {
+        applyActivityState()
+    }
+
+    // MARK: Idle controller
+
+    /// Rotating refresh symbols and other repeating effects (not Reduce Motion: views add that).
+    var allowsContinuousAnimation: Bool { Motion.allowsContinuous(reduceMotion: false, isAppIdle: isAppIdle, lowPower: isLowPowerMode) }
+
+    /// Background network work is allowed: visible and not in Low Power Mode.
+    var isBackgroundWorkAllowed: Bool { !isAppIdle && !isLowPowerMode }
+
+    /// A window, app or system visibility event. Minimize, hide, close and sleep go idle at once;
+    /// occlusion goes idle after a 1.5 s grace (quick Mission Control / Space switches); every
+    /// return to visible is immediate.
+    func visibilityChanged(_ trigger: IdleTrigger) {
+        switch trigger {
+        case .systemWillSleep: visibility.isSystemAsleep = true
+        case .systemDidWake: visibility.isSystemAsleep = false
+        case .displaysDidSleep: visibility.areDisplaysAsleep = true
+        case .displaysDidWake: visibility.areDisplaysAsleep = false
+        default: break
+        }
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        if lowPower != isLowPowerMode { isLowPowerMode = lowPower }
+
+        let becomesIdle = sampleVisibility().isIdle
+        idleDebounceTask?.cancel()
+        idleDebounceTask = nil
+        if let delay = IdleDebounce.delay(currentlyIdle: isAppIdle, becomesIdle: becomesIdle, trigger: trigger) {
+            // One-shot grace period, re-sampled before it applies.
+            idleDebounceTask = Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self else { return }
+                self.idleDebounceTask = nil
+                if self.sampleVisibility().isIdle { self.setIdle(true) }
+            }
+            applyActivityState()
+            return
+        }
+        setIdle(becomesIdle)
+    }
+
+    /// Window state straight from AppKit; panels and helper windows (tooltips, menus, popovers)
+    /// never count as "visible".
+    private func sampleVisibility() -> AppVisibility {
+        var sample = visibility
+        sample.isHidden = NSApp.isHidden
+        sample.visibleWindowCount = NSApp.windows.count { window in
+            window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+                && !(window is NSPanel) && window.canBecomeMain
+        }
+        return sample
+    }
+
+    private func setIdle(_ idle: Bool) {
+        guard idle != isAppIdle else {
+            applyActivityState()
+            return
+        }
+        isAppIdle = idle
+        if idle { enterIdle() } else { exitIdle() }
+    }
+
+    /// Everything stops: timers are cancelled (not paused), in-flight non-essential work is
+    /// cancelled (results already shown stay), media pauses, decoded images leave RAM.
+    private func enterIdle() {
+        cancelAutoRefresh()
+        pillTask?.cancel()
+        pillTask = nil
+        refreshPill = nil
+        search.suspendForIdle()
+        dateEdition.suspendForIdle()
+        MediaIdleController.shared.suspend()
+        Task.detached(priority: .utility) {
+            await ImagePipeline.shared.cancelInFlightLoads()
+            await ImagePipeline.shared.clearMemoryCache()
+        }
+        // A due cache cleanup runs at most once per interval, as one quick .utility pass.
+        storage.appWentToBackground()
+        applyActivityState()
+    }
+
+    /// Back on screen: one catch-up refresh if the interval really elapsed (with a cooldown),
+    /// the auto-refresh timer re-armed for the rest of its interval, paused work resumed.
+    private func exitIdle() {
+        MediaIdleController.shared.resume()
+        search.resumeAfterIdle()
+        dateEdition.resumeAfterIdle()
+        guard !isLowPowerMode else {
+            applyActivityState()
+            return
+        }
+        let policy = catchUpPolicy
+        if started, policy.isRefreshDue(lastRefreshAt: lastRefresh, lastCatchUpAt: lastCatchUpAt) {
+            lastCatchUpAt = .now
+            Task { [weak self] in await self?.refresh() }
+            scheduleAutoRefresh(firstDelay: policy.interval)
+        } else {
+            let remaining = policy.nextFireDelay(lastRefreshAt: lastRefresh)
+            scheduleAutoRefresh(firstDelay: remaining.map { max($0, policy.cooldown) })
+        }
+        if started, selection == .latest, latestAutoRefresh,
+           wireRefreshedAt.map({ Date.now.timeIntervalSince($0) > 60 }) ?? true {
+            Task { [weak self] in await self?.refreshLatest() }
+        }
+        applyActivityState()
+    }
+
+    private var catchUpPolicy: RefreshCatchUpPolicy {
+        RefreshCatchUpPolicy(interval: refreshInterval.duration.map { Double($0.components.seconds) })
+    }
+
+    /// Brings every background activity in line with (idle, Low Power Mode, focus). Idempotent:
+    /// running timers are left alone, so focus changes never restart them.
+    private func applyActivityState() {
+        if isBackgroundWorkAllowed {
+            // Restarted only after a pause; new work (refresh, cards on screen) starts it itself.
+            if enrichmentPaused { runEnrichment() }
+            if autoRefreshTask == nil { scheduleAutoRefresh() }
+        } else {
+            pauseEnrichment()
+            cancelAutoRefresh()
+        }
         scheduleLatestAutoRefresh()
-        if !canRefreshInBackground { pauseEnrichment() } else { runEnrichment() }
-        let running = canRefreshInBackground && NSApp.isActive && NSApp.keyWindow != nil
+        scheduleAlertChecks()
+        let running = isBackgroundWorkAllowed && NSApp.isActive && NSApp.keyWindow != nil
         if running != clocksRunning { clocksRunning = running }
     }
 
@@ -499,38 +638,45 @@ final class AppModel {
         let missing = (latest + ranked + recent).filter { self.needsAuthor($0) }
             .map { article in self.dateOverrides[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article }
         guard !missing.isEmpty else { return }
-        Task { [enrichment] in
+        Task { [weak self, enrichment] in
             await enrichment.enqueue(missing, priority: .background)
-            self.runEnrichment()
+            self?.runEnrichment()
         }
     }
 
     /// Works through the queue while the window is visible and Low Power Mode is off (max four
-    /// pages at once, 6 s each). Paused by `pauseEnrichment`; the queue survives the pause.
+    /// pages at once, 6 s each). Never sleeps or polls: the task ends as soon as the queue is
+    /// empty, and `pauseEnrichment` (idle / Low Power Mode) cancels it and the in-flight reads.
     private func runEnrichment() {
-        guard canRefreshInBackground, enrichmentTask == nil else { return }
+        guard isBackgroundWorkAllowed, enrichmentTask == nil else { return }
+        enrichmentPaused = false
         enrichmentGeneration += 1
         let generation = enrichmentGeneration
         enrichmentTask = Task { [weak self, enrichment] in
-            while true {
+            await enrichment.setPaused(false, epoch: generation)
+            while !Task.isCancelled {
                 await enrichment.drain(onBatch: { [weak self] found in await self?.applyAuthors(found) },
                                        onDates: { [weak self] found in await self?.applyDates(found) })
-                guard !Task.isCancelled else { return }
-                // A paused drain may still be unwinding; give it a moment, then pick up what is left.
-                try? await Task.sleep(for: .milliseconds(250))
-                let remaining = await enrichment.pendingIDs
-                if remaining.isEmpty || Task.isCancelled { break }
+                // Items queued just as the drain finished: drain again, otherwise stop. A paused
+                // or empty service returns at once, so this never spins.
+                guard !Task.isCancelled, await enrichment.hasPendingWork, !(await enrichment.isPaused) else { break }
             }
             guard let self, self.enrichmentGeneration == generation else { return }
             self.enrichmentTask = nil
         }
     }
 
+    /// Cancels the drain and every in-flight author request now; the queue is kept.
     private func pauseEnrichment() {
+        guard enrichmentTask != nil || !enrichmentPaused else { return }
         enrichmentTask?.cancel()
         enrichmentTask = nil
         enrichmentGeneration += 1
+        let generation = enrichmentGeneration
+        enrichmentPaused = true
+        Task { [enrichment] in await enrichment.setPaused(true, epoch: generation) }
     }
+    @ObservationIgnored private var enrichmentPaused = false
 
     /// One batch of bylines (already persisted and indexed): a single observable change, so cards
     /// update in place with no list reset; the cached copies used for ranking, the briefing and
@@ -619,33 +765,26 @@ final class AppModel {
 
     // MARK: Auto refresh (battery aware)
 
-    private func scheduleAutoRefresh() {
-        autoRefreshTask?.cancel()
-        guard let interval = refreshInterval.duration else { return }
+    /// One coalescable timer, only while visible and not in Low Power Mode (cancelled, not
+    /// skipped, otherwise). `firstDelay` re-arms it for the rest of the interval on restore.
+    private func scheduleAutoRefresh(firstDelay: TimeInterval? = nil) {
+        cancelAutoRefresh()
+        guard isBackgroundWorkAllowed, let interval = catchUpPolicy.interval else { return }
+        let first = firstDelay ?? catchUpPolicy.nextFireDelay(lastRefreshAt: lastRefresh).map { max($0, 30) } ?? interval
         autoRefreshTask = Task { [weak self] in
+            var delay = first
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
+                try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(max(1, delay * 0.1)))
                 guard !Task.isCancelled, let self else { return }
-                if self.canRefreshInBackground {
-                    await self.refresh()
-                }
+                await self.refresh()
+                delay = interval
             }
         }
     }
 
-    /// No polling while hidden, occluded, minimized or in Low Power Mode.
-    var canRefreshInBackground: Bool {
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !NSApp.isHidden else { return false }
-        return NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) }
-    }
-
-    /// Called when the window becomes visible again: catch up if a refresh was skipped.
-    func windowBecameVisible() {
-        appActivityChanged()
-        guard let interval = refreshInterval.duration, canRefreshInBackground else { return }
-        let seconds = Double(interval.components.seconds)
-        if let lastRefresh, Date.now.timeIntervalSince(lastRefresh) < seconds { return }
-        Task { await refresh() }
+    private func cancelAutoRefresh() {
+        autoRefreshTask?.cancel()
+        autoRefreshTask = nil
     }
 
     // MARK: Lists per destination
@@ -930,18 +1069,23 @@ final class AppModel {
     }
 
     /// Optional background check (15/30 min) so alerts arrive while the window is hidden,
-    /// minimized or closed. Coalesced by the system (20% tolerance), skipped in Low Power
-    /// Mode, and skipped while the regular auto-refresh is already running.
+    /// minimized or closed: the only timer that may run while idle. Off by default; none at all
+    /// in Low Power Mode or while the visible app's auto-refresh already covers it; 25 %
+    /// tolerance so macOS coalesces the wakeup. Re-created only when its schedule changes.
     private func scheduleAlertChecks() {
+        let schedule = BackgroundAlertSchedule.make(alertsEnabled: alertSettings.isEnabled,
+                                                    checkInterval: alertSettings.backgroundCheck.seconds,
+                                                    lowPowerMode: isLowPowerMode, isAppIdle: isAppIdle,
+                                                    autoRefreshOn: refreshInterval.duration != nil)
+        guard schedule != alertSchedule || (schedule != nil && alertCheckTask == nil) else { return }
         alertCheckTask?.cancel()
         alertCheckTask = nil
-        guard alertSettings.isEnabled, let seconds = alertSettings.backgroundCheck.seconds else { return }
+        alertSchedule = schedule
+        guard let schedule else { return }
         alertCheckTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(seconds), tolerance: .seconds(seconds * 0.2))
+                try? await Task.sleep(for: .seconds(schedule.interval), tolerance: .seconds(schedule.tolerance))
                 guard !Task.isCancelled, let self else { return }
-                if ProcessInfo.processInfo.isLowPowerModeEnabled { continue }
-                if self.canRefreshInBackground, self.refreshInterval.duration != nil { continue }
                 await self.refresh()
             }
         }

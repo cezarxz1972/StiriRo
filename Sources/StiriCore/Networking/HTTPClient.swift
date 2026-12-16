@@ -28,18 +28,48 @@ public struct HTTPClient: Sendable {
     private let session: URLSession
 
     public init(timeout: TimeInterval = 15) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = timeout * 2
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpMaximumConnectionsPerHost = 4
-        configuration.httpAdditionalHeaders = [
-            "User-Agent": Self.userAgent,
-            "Accept-Language": "ro-RO,ro;q=0.9,en;q=0.5",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8",
-        ]
-        session = URLSession(configuration: configuration)
+        session = SessionPool.shared.session(timeout: timeout)
+    }
+
+    /// One `URLSession` per timeout, shared by every client in the process, so all services reuse
+    /// the same HTTP/2 connection pools (no per-client or per-request sessions, sockets or TLS
+    /// handshakes). Sessions live for the whole process and are never invalidated.
+    final class SessionPool: @unchecked Sendable {
+        static let shared = SessionPool()
+        private let lock = NSLock()
+        private var sessions: [TimeInterval: URLSession] = [:]
+
+        var count: Int { lock.withLock { sessions.count } }
+
+        func session(timeout: TimeInterval) -> URLSession {
+            lock.withLock {
+                if let existing = sessions[timeout] { return existing }
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = timeout
+                configuration.timeoutIntervalForResource = timeout * 2
+                configuration.urlCache = nil
+                configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+                configuration.httpMaximumConnectionsPerHost = 4
+                configuration.httpAdditionalHeaders = [
+                    "User-Agent": HTTPClient.userAgent,
+                    "Accept-Language": "ro-RO,ro;q=0.9,en;q=0.5",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8",
+                ]
+                let session = URLSession(configuration: configuration)
+                sessions[timeout] = session
+                return session
+            }
+        }
+
+        /// Identity check for tests.
+        func isShared(_ session: URLSession, timeout: TimeInterval) -> Bool {
+            lock.withLock { sessions[timeout] === session }
+        }
+    }
+
+    /// Whether this client uses the process-wide session for its timeout (tests).
+    func usesSharedSession(timeout: TimeInterval) -> Bool {
+        SessionPool.shared.isShared(session, timeout: timeout)
     }
 
     /// How a request treats caches.

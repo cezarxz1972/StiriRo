@@ -2,64 +2,101 @@ import AppKit
 import StiriCore
 import SwiftUI
 
-/// Purges decoded images when the app is hidden, minimized or under memory pressure,
-/// and catches up on refreshes when the window becomes visible again.
+/// Feeds `AppModel.isAppIdle`, the app's single source of truth for "nothing of NewsRo can be
+/// seen", from native AppKit / NSWorkspace notifications:
+///
+/// - window minimized / deminiaturized, occlusion changes, window closing;
+/// - app hidden / unhidden (⌘H);
+/// - Mac going to sleep / waking, displays sleeping / waking (NSWorkspace's own center);
+/// - Low Power Mode (`NSProcessInfoPowerStateDidChange`);
+/// - focus changes (Latest auto-refresh and live clocks only run while focused).
+///
+/// The model applies minimize / hide / close / sleep at once, debounces only the move into
+/// "occluded" (1.5 s), and returns to active immediately. Decoded images are also purged under
+/// memory pressure. Nothing here polls: every update is a notification.
 struct SystemEventsObserver: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .task { await observeHideAndMinimize() }
-            .task { await observeOcclusion() }
-            .onAppear { MemoryPressureMonitor.shared.start() }
+            .task { await observeVisibility() }
+            .task { await observeSystemSleep() }
+            .task { await observeFocus() }
+            .onAppear {
+                MemoryPressureMonitor.shared.start()
+                // The window may not be on screen yet: evaluated like an occlusion change, so it
+                // only goes idle if it is still invisible after the grace period.
+                model.visibilityChanged(.occlusionChanged)
+            }
             .accessibilityHidden(true)
     }
 
-    private func observeHideAndMinimize() async {
+    /// Window and app visibility (default notification center).
+    private func observeVisibility() async {
         let center = NotificationCenter.default
         let model = model
+        let events: [(Notification.Name, IdleTrigger)] = [
+            (NSWindow.didMiniaturizeNotification, .minimized),
+            (NSWindow.didDeminiaturizeNotification, .deminiaturized),
+            (NSWindow.didChangeOcclusionStateNotification, .occlusionChanged),
+            (NSApplication.didChangeOcclusionStateNotification, .occlusionChanged),
+            (NSWindow.willCloseNotification, .windowClosed),
+            (NSApplication.didHideNotification, .hidden),
+            (NSApplication.didUnhideNotification, .unhidden),
+            (Notification.Name.NSProcessInfoPowerStateDidChange, .lowPowerModeChanged),
+        ]
         await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                for await _ in center.notifications(named: NSApplication.didHideNotification) {
-                    await ImagePipeline.shared.purgeMemory()
-                }
-            }
-            group.addTask {
-                for await _ in center.notifications(named: NSWindow.didMiniaturizeNotification) {
-                    await ImagePipeline.shared.purgeMemory()
-                }
-            }
-            // Periodic cache cleanup piggybacks on the app going to the background (no timers).
-            for name in [NSApplication.didHideNotification, NSApplication.didResignActiveNotification] {
+            for (name, trigger) in events {
                 group.addTask {
+                    // Delivered asynchronously, so a closing window is already gone when sampled.
                     for await _ in center.notifications(named: name) {
-                        await model.storage.appWentToBackground()
-                    }
-                }
-            }
-            // Latest auto-refresh and author enrichment run only while the app is visible and active.
-            for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
-                         NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
-                         NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
-                         Notification.Name.NSProcessInfoPowerStateDidChange] {
-                group.addTask {
-                    for await _ in center.notifications(named: name) {
-                        await model.appActivityChanged()
+                        await model.visibilityChanged(trigger)
                     }
                 }
             }
         }
     }
 
-    private func observeOcclusion() async {
-        for await _ in NotificationCenter.default.notifications(named: NSApplication.didChangeOcclusionStateNotification) {
-            if NSApp.occlusionState.contains(.visible) {
-                model.windowBecameVisible()
-            } else {
-                // Fully covered: stop clocks, enrichment and Latest auto-refresh.
-                model.appActivityChanged()
+    /// Mac and display sleep (posted only on NSWorkspace's notification center).
+    private func observeSystemSleep() async {
+        let center = NSWorkspace.shared.notificationCenter
+        let model = model
+        let events: [(Notification.Name, IdleTrigger)] = [
+            (NSWorkspace.willSleepNotification, .systemWillSleep),
+            (NSWorkspace.didWakeNotification, .systemDidWake),
+            (NSWorkspace.screensDidSleepNotification, .displaysDidSleep),
+            (NSWorkspace.screensDidWakeNotification, .displaysDidWake),
+        ]
+        await withTaskGroup(of: Void.self) { group in
+            for (name, trigger) in events {
+                group.addTask {
+                    for await _ in center.notifications(named: name) {
+                        await model.visibilityChanged(trigger)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Focus only: Latest auto-refresh and the live clocks. Resigning active also offers the
+    /// (throttled, at most once per 30 min) cache cleanup check.
+    private func observeFocus() async {
+        let center = NotificationCenter.default
+        let model = model
+        await withTaskGroup(of: Void.self) { group in
+            for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                         NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                group.addTask {
+                    for await _ in center.notifications(named: name) {
+                        await model.appActivityChanged()
+                    }
+                }
+            }
+            group.addTask {
+                for await _ in center.notifications(named: NSApplication.didResignActiveNotification) {
+                    await model.storage.appWentToBackground()
+                }
             }
         }
     }

@@ -7,8 +7,7 @@ struct FeedPlaceholder: View {
     var body: some View {
         if isLoading {
             VStack(spacing: 14) {
-                ProgressView()
-                    .controlSize(.large)
+                Spinner(.large)
                 Text("Se încarcă știrile de azi…")
                     .foregroundStyle(.secondary)
             }

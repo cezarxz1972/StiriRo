@@ -97,6 +97,35 @@ final class SearchModel {
 
     var isActive: Bool { !query.isEmpty }
 
+    // MARK: App idle
+
+    /// No row hydration, deep scan or debounced hydration starts while the app is idle.
+    @ObservationIgnored private var isSuspended = false
+
+    /// App went idle: the deep scan stops (pages already fetched are kept and it can be resumed)
+    /// and row hydration is cancelled; rows not read yet are read again on restore. Results
+    /// already shown stay exactly as they are.
+    func suspendForIdle() {
+        guard !isSuspended else { return }
+        isSuspended = true
+        if isDeepScanning { stopDeepScan() }
+        appearedTask?.cancel()
+        appearedTask = nil
+        appearedBuffer = []
+        for task in hydrationTasks { task.cancel() }
+        hydrationTasks = []
+        // Unfinished rows become eligible again (finished ones already left `hydratingIDs`).
+        queuedIDs.subtract(hydratingIDs)
+        if !hydratingIDs.isEmpty { hydratingIDs = [] }
+    }
+
+    /// Back on screen: hydrate the rows that still need their page.
+    func resumeAfterIdle() {
+        guard isSuspended else { return }
+        isSuspended = false
+        if !query.isEmpty { scheduleHydration() }
+    }
+
     // MARK: Input
 
     func update(text: String) {
@@ -293,7 +322,7 @@ final class SearchModel {
     /// "Scanează profund arhiva (toate paginile)": pages every outlet that still has more (or
     /// failed) up to 15 more pages, with a live counter; "Oprește scanarea" cancels.
     func startDeepScan() {
-        guard dateQuery == nil, !query.isEmpty, !isDeepScanning else { return }
+        guard !isSuspended, dateQuery == nil, !query.isEmpty, !isDeepScanning else { return }
         let sources = NewsSource.allCases.filter { ledger.status($0).canContinue }
         guard !sources.isEmpty else { return }
         var allSources = query
@@ -442,7 +471,7 @@ final class SearchModel {
     /// A row scrolled into view: hydrate it too (coalesced), so every displayed row gets its
     /// exact date and byline before it is clicked.
     func rowAppeared(_ article: Article) {
-        guard !queuedIDs.contains(article.id), needsPage(article, authors: wantsAuthors) else { return }
+        guard !isSuspended, !queuedIDs.contains(article.id), needsPage(article, authors: wantsAuthors) else { return }
         appearedBuffer.append(article)
         guard appearedTask == nil else { return }
         appearedTask = Task { [weak self] in
@@ -459,6 +488,7 @@ final class SearchModel {
     /// for "date + reporter" or author searches also the day's / results' authorless rows so a
     /// byline match is never missed.
     private func scheduleHydration(extra: [Article] = []) {
+        guard !isSuspended else { return }
         let authors = wantsAuthors
         let shown = dateQuery == nil ? results.prefix(Self.hydrationBatch) : results.prefix(visibleLimit)
         var candidates = (Array(shown) + extra).filter { needsPage($0, authors: authors) && !queuedIDs.contains($0.id) }
@@ -501,6 +531,8 @@ final class SearchModel {
                 let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
                 await self?.applyHydrated(result.article, authors: stored, generation: generation)
             }
+            // A pause (app idle) already made unfinished rows eligible again.
+            guard !Task.isCancelled else { return }
             self?.finishHydration(candidates.map(\.id), generation: generation)
         }
         hydrationTasks.append(task)
