@@ -1,3 +1,4 @@
+import StiriCore
 import SwiftUI
 
 /// Motion tokens following Apple's fluid-interface guidance: critically damped springs
@@ -20,10 +21,10 @@ enum Motion {
     static func arrive(reduceMotion: Bool) -> Animation { reduceMotion ? reduced : arrive }
 
     /// Whether a *repeating* animation (pulses, rotating symbols, phase animators) may run.
-    /// Never while the app is idle (minimized, hidden, occluded: no CoreAnimation / display-link
-    /// frames for a window nobody sees), with Reduce Motion, or in Low Power Mode. One-shot
-    /// springs above are unaffected.
-    static func allowsContinuous(reduceMotion: Bool, isAppIdle: Bool, lowPower: Bool) -> Bool {
-        !reduceMotion && !isAppIdle && !lowPower
+    /// Only while the app is active: never when another app is in front or the window is
+    /// minimized, hidden or occluded (no CoreAnimation / display-link frames nobody sees), and
+    /// never with Reduce Motion. Low Power Mode is not a factor. One-shot springs are unaffected.
+    static func allowsContinuous(reduceMotion: Bool, activity: ActivityState) -> Bool {
+        !reduceMotion && ActivityPolicy.allowsContinuousAnimation(activity)
     }
 }

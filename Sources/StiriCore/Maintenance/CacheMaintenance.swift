@@ -65,8 +65,9 @@ public enum CacheMaintenancePolicy {
                                  usageBytes: Int, capBytes: Int, lowPowerMode: Bool) -> Bool {
         if trigger == .manual { return true }
         let overCap = usageBytes > capBytes
-        // Low Power Mode: only an emergency (well over the cap) is worth the disk work.
-        if lowPowerMode && Double(usageBytes) <= Double(capBytes) * 1.2 { return false }
+        // Low Power Mode: an invisible background pass only runs in an emergency (well over the
+        // cap). Launch cleanups happen while the user is on the app and are never held back.
+        if lowPowerMode && trigger == .background && Double(usageBytes) <= Double(capBytes) * 1.2 { return false }
         if overCap { return true }
         guard let seconds = interval.seconds else { return false }
         guard let lastRun else { return true }

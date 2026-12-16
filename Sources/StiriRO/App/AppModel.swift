@@ -195,9 +195,12 @@ final class AppModel {
     /// timer, poll, animation, enrichment, hydration, prefetch or media runs (App Nap friendly);
     /// only the optional background alert check (Settings › Alerte) may wake the app.
     private(set) var isAppIdle = false
-    /// macOS Low Power Mode: background work (auto-refresh, enrichment, Latest auto-refresh,
-    /// alert checks) and repeating animations stop while it is on.
-    private(set) var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+    /// 3-state lifecycle: `.active` (frontmost, full speed), `.backgroundUnfocused` (window
+    /// visible but another app in front: timers, sweeps and animations stop) and `.deepIdle`
+    /// (= `isAppIdle`). macOS Low Power Mode never changes anything while `.active`; it only
+    /// skips the optional invisible alert checks when the app is not active.
+    private(set) var activity: ActivityState = .active
+    @ObservationIgnored private var imageFlushTask: Task<Void, Never>?
     /// System / display sleep state (window state is sampled from AppKit on each event).
     @ObservationIgnored private var visibility = AppVisibility()
     @ObservationIgnored private var idleDebounceTask: Task<Void, Never>?
@@ -436,7 +439,7 @@ final class AppModel {
     /// app is focused and not idle, and Low Power Mode is off. Otherwise there is no timer at all
     /// (never one that fires and returns early).
     private func scheduleLatestAutoRefresh() {
-        let wanted = latestAutoRefresh && selection == .latest && isBackgroundWorkAllowed && NSApp.isActive
+        let wanted = latestAutoRefresh && selection == .latest && isBackgroundWorkAllowed
         guard wanted != (latestAutoTask != nil) else { return }
         latestAutoTask?.cancel()
         latestAutoTask = nil
@@ -462,10 +465,10 @@ final class AppModel {
     // MARK: Idle controller
 
     /// Rotating refresh symbols and other repeating effects (not Reduce Motion: views add that).
-    var allowsContinuousAnimation: Bool { Motion.allowsContinuous(reduceMotion: false, isAppIdle: isAppIdle, lowPower: isLowPowerMode) }
+    var allowsContinuousAnimation: Bool { Motion.allowsContinuous(reduceMotion: false, activity: activity) }
 
-    /// Background network work is allowed: visible and not in Low Power Mode.
-    var isBackgroundWorkAllowed: Bool { !isAppIdle && !isLowPowerMode }
+    /// Timers, enrichment sweeps and prefetches run only while the app is frontmost and visible.
+    var isBackgroundWorkAllowed: Bool { ActivityPolicy.allowsBackgroundWork(activity) }
 
     /// A window, app or system visibility event. Minimize, hide, close and sleep go idle at once;
     /// occlusion goes idle after a 1.5 s grace (quick Mission Control / Space switches); every
@@ -478,9 +481,6 @@ final class AppModel {
         case .displaysDidWake: visibility.areDisplaysAsleep = false
         default: break
         }
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        if lowPower != isLowPowerMode { isLowPowerMode = lowPower }
-
         let becomesIdle = sampleVisibility().isIdle
         idleDebounceTask?.cancel()
         idleDebounceTask = nil
@@ -544,10 +544,14 @@ final class AppModel {
         MediaIdleController.shared.resume()
         search.resumeAfterIdle()
         dateEdition.resumeAfterIdle()
-        guard !isLowPowerMode else {
-            applyActivityState()
-            return
-        }
+        // The catch-up refresh runs from `applyActivityState` once the app is `.active` again.
+        applyActivityState()
+    }
+
+    /// Back to `.active` from `.backgroundUnfocused` or `.deepIdle`: one catch-up refresh only if
+    /// the configured interval really elapsed (never on a quick ⌘Tab), the auto-refresh timer
+    /// re-armed for the rest of its interval.
+    private func catchUpAfterResume() {
         let policy = catchUpPolicy
         if started, policy.isRefreshDue(lastRefreshAt: lastRefresh, lastCatchUpAt: lastCatchUpAt) {
             lastCatchUpAt = .now
@@ -561,7 +565,6 @@ final class AppModel {
            wireRefreshedAt.map({ Date.now.timeIntervalSince($0) > 60 }) ?? true {
             Task { [weak self] in await self?.refreshLatest() }
         }
-        applyActivityState()
     }
 
     private var catchUpPolicy: RefreshCatchUpPolicy {
@@ -571,6 +574,12 @@ final class AppModel {
     /// Brings every background activity in line with (idle, Low Power Mode, focus). Idempotent:
     /// running timers are left alone, so focus changes never restart them.
     private func applyActivityState() {
+        let previous = activity
+        let new = ActivityPolicy.state(isIdle: isAppIdle, isFrontmost: NSApp.isActive)
+        if new != previous {
+            activity = new
+            scheduleImageFlush(for: new)
+        }
         if isBackgroundWorkAllowed {
             // Restarted only after a pause; new work (refresh, cards on screen) starts it itself.
             if enrichmentPaused { runEnrichment() }
@@ -581,8 +590,24 @@ final class AppModel {
         }
         scheduleLatestAutoRefresh()
         scheduleAlertChecks()
-        let running = isBackgroundWorkAllowed && NSApp.isActive && NSApp.keyWindow != nil
+        let running = isBackgroundWorkAllowed && NSApp.keyWindow != nil
         if running != clocksRunning { clocksRunning = running }
+        if ActivityPolicy.isCatchUpTransition(from: previous, to: new) { catchUpAfterResume() }
+    }
+
+    /// One cancellable task, no loop: flushes decoded images once (25 s after losing focus so a
+    /// quick ⌘Tab back is instant, at once in deep idle) and exits. Returning to `.active`
+    /// cancels it.
+    private func scheduleImageFlush(for state: ActivityState) {
+        imageFlushTask?.cancel()
+        imageFlushTask = nil
+        guard let delay = ActivityPolicy.imageFlushDelay(state), state != .deepIdle else { return }
+        imageFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: delay, tolerance: .seconds(5))
+            guard !Task.isCancelled else { return }
+            await ImagePipeline.shared.clearMemoryCache()
+            self?.imageFlushTask = nil
+        }
     }
 
     // MARK: Author enrichment
@@ -1075,7 +1100,7 @@ final class AppModel {
     private func scheduleAlertChecks() {
         let schedule = BackgroundAlertSchedule.make(alertsEnabled: alertSettings.isEnabled,
                                                     checkInterval: alertSettings.backgroundCheck.seconds,
-                                                    lowPowerMode: isLowPowerMode, isAppIdle: isAppIdle,
+                                                    lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled, activity: activity,
                                                     autoRefreshOn: refreshInterval.duration != nil)
         guard schedule != alertSchedule || (schedule != nil && alertCheckTask == nil) else { return }
         alertCheckTask?.cancel()

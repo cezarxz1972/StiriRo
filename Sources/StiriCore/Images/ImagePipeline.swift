@@ -9,7 +9,7 @@ import FoundationNetworking
 public actor ImagePipeline {
     /// App-wide pipeline with a tight decoded-bitmap budget (12 MB / 32 thumbnails) so the
     /// whole app stays well under 100 MB while browsing.
-    public static let shared = ImagePipeline(memory: MemoryImageCache(totalCostLimit: 12 * 1024 * 1024, countLimit: 32))
+    public static let shared = ImagePipeline(memory: MemoryImageCache(totalCostLimit: 25 * 1024 * 1024, countLimit: 80))
 
     /// Largest thumbnail ever decoded (long edge, pixels). A full-width hero at 2× would
     /// otherwise decode 2400+ px bitmaps of ~14 MB each.

@@ -5,7 +5,18 @@ private struct AppIdleKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct AnimationsPausedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// True unless the app is `.active`: the window is behind another app, or minimized, hidden
+    /// or occluded. Spinners and other repeating animations freeze (0 % GPU).
+    var animationsPaused: Bool {
+        get { self[AnimationsPausedKey.self] }
+        set { self[AnimationsPausedKey.self] = newValue }
+    }
+
     /// `AppModel.isAppIdle`, injected at each scene's root: views gate repeating animations,
     /// spinners, `TimelineView`s and image loads on it.
     var isAppIdle: Bool {
@@ -15,12 +26,12 @@ extension EnvironmentValues {
 }
 
 /// An indeterminate spinner that renders a static placeholder of the same size while the app is
-/// idle (minimized, hidden, occluded) or Reduce Motion is on with nothing to show, so no
+/// not active (behind another app, minimized, hidden, occluded) or Reduce Motion is on with nothing to show, so no
 /// CoreAnimation frames are produced for a window nobody can see.
 struct Spinner: View {
     var size: ControlSize
     var label: String?
-    @Environment(\.isAppIdle) private var isAppIdle
+    @Environment(\.animationsPaused) private var animationsPaused
 
     init(_ size: ControlSize = .regular, label: String? = nil) {
         self.size = size
@@ -28,7 +39,7 @@ struct Spinner: View {
     }
 
     var body: some View {
-        if isAppIdle {
+        if animationsPaused {
             VStack(spacing: 8) {
                 Color.clear.frame(width: side, height: side)
                 if let label { Text(label).foregroundStyle(.secondary) }

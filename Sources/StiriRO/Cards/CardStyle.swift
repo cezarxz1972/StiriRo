@@ -28,20 +28,18 @@ struct CardContainer: ViewModifier {
     func body(content: Content) -> some View {
         content
             .clipShape(.rect(cornerRadius: Theme.cornerRadius))
-            // The shadow is cast by a plain rounded rectangle behind the card, not by the card's
-            // content: a `.shadow` on the whole card (photos, text) forces an offscreen render
-            // pass per card on every scroll frame, which costs GPU time and battery in long lists.
+            // Flat surface + hairline border: no `.shadow`, which would force an offscreen
+            // compositing pass per card on every scroll frame. Hover is a cheap tint instead.
             .background {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .fill(Theme.card)
-                    .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .strokeBorder(contrast == .increased ? Color.primary.opacity(0.35) : Theme.cardBorder, lineWidth: 1)
             }
             .scaleEffect(scale)
-            .brightness(isPressed ? -0.03 : 0)
+            .brightness(isPressed ? -0.03 : (isHovered ? 0.01 : 0))
             .animation(isPressed ? Motion.press(reduceMotion: reduceMotion) : Motion.standard(reduceMotion: reduceMotion), value: isPressed)
             .animation(Motion.standard(reduceMotion: reduceMotion), value: isHovered)
             .contentShape(.rect(cornerRadius: Theme.cornerRadius))
@@ -74,10 +72,6 @@ struct CardContainer: ViewModifier {
         if isPressed { return 0.98 }
         return isHovered ? 1.008 : 1
     }
-
-    private var shadowOpacity: Double { isPressed ? 0.06 : (isHovered ? 0.22 : 0.08) }
-    private var shadowRadius: Double { isPressed ? 3 : (isHovered ? 14 : 6) }
-    private var shadowY: Double { isPressed ? 1 : (isHovered ? 6 : 2) }
 }
 
 extension View {

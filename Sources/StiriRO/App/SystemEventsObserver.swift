@@ -8,8 +8,8 @@ import SwiftUI
 /// - window minimized / deminiaturized, occlusion changes, window closing;
 /// - app hidden / unhidden (⌘H);
 /// - Mac going to sleep / waking, displays sleeping / waking (NSWorkspace's own center);
-/// - Low Power Mode (`NSProcessInfoPowerStateDidChange`);
-/// - focus changes (Latest auto-refresh and live clocks only run while focused).
+/// - focus changes (`didResignActive` / `didBecomeActive`): `.backgroundUnfocused` stops every
+///   timer, sweep and repeating animation; Low Power Mode is not observed at all.
 ///
 /// The model applies minimize / hide / close / sleep at once, debounces only the move into
 /// "occluded" (1.5 s), and returns to active immediately. Decoded images are also purged under
@@ -44,7 +44,6 @@ struct SystemEventsObserver: View {
             (NSWindow.willCloseNotification, .windowClosed),
             (NSApplication.didHideNotification, .hidden),
             (NSApplication.didUnhideNotification, .unhidden),
-            (Notification.Name.NSProcessInfoPowerStateDidChange, .lowPowerModeChanged),
         ]
         await withTaskGroup(of: Void.self) { group in
             for (name, trigger) in events {
