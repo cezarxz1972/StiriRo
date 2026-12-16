@@ -173,7 +173,7 @@ struct LatestSidebarButton: View {
         } label: {
             HStack(spacing: 8) {
                 ZStack {
-                    if model.latestUnread > 0 && Motion.allowsContinuous(reduceMotion: reduceMotion, isAppIdle: model.isAppIdle, lowPower: model.isLowPowerMode) {
+                    if model.latestUnread > 0 && Motion.allowsContinuous(reduceMotion: reduceMotion, activity: model.activity) {
                         Circle()
                             .fill(Theme.accent.opacity(0.35))
                             .frame(width: 22, height: 22)

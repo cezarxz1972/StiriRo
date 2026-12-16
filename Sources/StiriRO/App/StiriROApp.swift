@@ -26,6 +26,7 @@ struct StiriROApp: App {
             ContentView()
                 .environment(model)
                 .environment(\.isAppIdle, model.isAppIdle)
+                .environment(\.animationsPaused, model.activity != .active)
         }
         .defaultSize(width: 1280, height: 860)
         .windowToolbarStyle(.unified)
@@ -38,6 +39,7 @@ struct StiriROApp: App {
             SettingsView()
                 .environment(model)
                 .environment(\.isAppIdle, model.isAppIdle)
+                .environment(\.animationsPaused, model.activity != .active)
         }
     }
 }

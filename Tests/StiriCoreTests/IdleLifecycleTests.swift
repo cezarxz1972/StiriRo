@@ -222,25 +222,97 @@ struct IdlePolicyTests {
         #expect(policy.nextFireDelay(lastRefreshAt: now.addingTimeInterval(3600), now: now) == TimeInterval(15 * 60))
     }
 
-    @Test("Background alert timer: none by default, none in Low Power Mode, 25 % tolerance when on")
+    @Test("Background alert timer: none by default; Low Power Mode skips it only when not active")
     func alertSchedule() {
-        // Alerts off (default) or no background check: zero timers while minimized.
-        #expect(BackgroundAlertSchedule.make(alertsEnabled: false, checkInterval: 900, lowPowerMode: false,
-                                             isAppIdle: true, autoRefreshOn: true) == nil)
-        #expect(BackgroundAlertSchedule.make(alertsEnabled: true, checkInterval: nil, lowPowerMode: false,
-                                             isAppIdle: true, autoRefreshOn: true) == nil)
-        // Low Power Mode disables it completely.
-        #expect(BackgroundAlertSchedule.make(alertsEnabled: true, checkInterval: 900, lowPowerMode: true,
-                                             isAppIdle: true, autoRefreshOn: false) == nil)
-        // Minimized with alerts on: one coarse timer.
-        let idle = BackgroundAlertSchedule.make(alertsEnabled: true, checkInterval: 1800, lowPowerMode: false,
-                                                isAppIdle: true, autoRefreshOn: true)
-        #expect(idle == BackgroundAlertSchedule(interval: 1800, tolerance: 450))
-        // Visible with auto-refresh on: the regular refresh already evaluates alerts.
-        #expect(BackgroundAlertSchedule.make(alertsEnabled: true, checkInterval: 900, lowPowerMode: false,
-                                             isAppIdle: false, autoRefreshOn: true) == nil)
-        #expect(BackgroundAlertSchedule.make(alertsEnabled: true, checkInterval: 900, lowPowerMode: false,
-                                             isAppIdle: false, autoRefreshOn: false)?.tolerance == 225)
+        func make(alerts: Bool = true, every: TimeInterval? = 900, lowPower: Bool = false,
+                  _ activity: ActivityState, autoRefresh: Bool) -> BackgroundAlertSchedule? {
+            BackgroundAlertSchedule.make(alertsEnabled: alerts, checkInterval: every, lowPowerMode: lowPower,
+                                         activity: activity, autoRefreshOn: autoRefresh)
+        }
+        #expect(make(alerts: false, .deepIdle, autoRefresh: true) == nil)
+        #expect(make(every: nil, .deepIdle, autoRefresh: true) == nil)
+        // Invisible checks (not active) are skipped in Low Power Mode.
+        #expect(make(lowPower: true, .deepIdle, autoRefresh: false) == nil)
+        #expect(make(lowPower: true, .backgroundUnfocused, autoRefresh: false) == nil)
+        #expect(make(every: 1800, .deepIdle, autoRefresh: true) == BackgroundAlertSchedule(interval: 1800, tolerance: 450))
+        #expect(make(.backgroundUnfocused, autoRefresh: true) != nil)
+        // Active with auto-refresh on: the regular refresh already evaluates alerts.
+        #expect(make(.active, autoRefresh: true) == nil)
+        // Active without auto-refresh: Low Power Mode makes no difference.
+        #expect(make(.active, autoRefresh: false)?.tolerance == 225)
+        #expect(make(lowPower: true, .active, autoRefresh: false)?.tolerance == 225)
+    }
+
+    @Test("3-state activity: frontmost+visible is active, another app in front is unfocused, invisible is deep idle")
+    func activityState() {
+        #expect(ActivityPolicy.state(isIdle: false, isFrontmost: true) == .active)
+        #expect(ActivityPolicy.state(isIdle: false, isFrontmost: false) == .backgroundUnfocused)
+        #expect(ActivityPolicy.state(isIdle: true, isFrontmost: true) == .deepIdle)
+        #expect(ActivityPolicy.state(isIdle: true, isFrontmost: false) == .deepIdle)
+    }
+
+    @Test("Low Power Mode never throttles foreground work, animations or media")
+    func lowPowerNeverThrottlesActive() {
+        for lowPower in [false, true] {
+            #expect(ActivityPolicy.allowsBackgroundWork(.active, lowPowerMode: lowPower))
+            #expect(!ActivityPolicy.allowsBackgroundWork(.backgroundUnfocused, lowPowerMode: lowPower))
+            #expect(!ActivityPolicy.allowsBackgroundWork(.deepIdle, lowPowerMode: lowPower))
+        }
+        #expect(ActivityPolicy.allowsContinuousAnimation(.active))
+        #expect(!ActivityPolicy.allowsContinuousAnimation(.backgroundUnfocused))
+        #expect(!ActivityPolicy.allowsContinuousAnimation(.deepIdle))
+        // A playing video survives losing focus, never deep idle.
+        #expect(ActivityPolicy.allowsMediaPlayback(.active))
+        #expect(ActivityPolicy.allowsMediaPlayback(.backgroundUnfocused))
+        #expect(!ActivityPolicy.allowsMediaPlayback(.deepIdle))
+        #expect(ActivityPolicy.allowsAlertCheck(.active, lowPowerMode: true))
+        #expect(!ActivityPolicy.allowsAlertCheck(.deepIdle, lowPowerMode: true))
+    }
+
+    @Test("Maintenance: Low Power Mode holds back only invisible background passes")
+    func maintenanceLowPower() {
+        let now = Date(timeIntervalSince1970: 1_797_152_400)
+        func run(_ trigger: CacheMaintenancePolicy.Trigger, lowPower: Bool) -> Bool {
+            CacheMaintenancePolicy.shouldRun(trigger: trigger, interval: .daily, lastRun: now.addingTimeInterval(-48 * 3600),
+                                             now: now, usageBytes: 50, capBytes: 100, lowPowerMode: lowPower)
+        }
+        #expect(run(.launch, lowPower: true))
+        #expect(!run(.background, lowPower: true))
+        #expect(run(.background, lowPower: false))
+    }
+
+    @Test("Image cache: flushed once 25 s after losing focus, at once in deep idle, never while active")
+    func imageFlush() {
+        #expect(ActivityPolicy.imageFlushDelay(.active) == nil)
+        #expect(ActivityPolicy.imageFlushDelay(.backgroundUnfocused) == .seconds(25))
+        #expect(ActivityPolicy.imageFlushDelay(.deepIdle) == .zero)
+    }
+
+    @Test("Catch-up refresh only on the way back to active, and only when the interval elapsed")
+    func resumeCatchUp() {
+        #expect(ActivityPolicy.isCatchUpTransition(from: .backgroundUnfocused, to: .active))
+        #expect(ActivityPolicy.isCatchUpTransition(from: .deepIdle, to: .active))
+        #expect(!ActivityPolicy.isCatchUpTransition(from: .active, to: .backgroundUnfocused))
+        #expect(!ActivityPolicy.isCatchUpTransition(from: .backgroundUnfocused, to: .deepIdle))
+        let now = Date(timeIntervalSince1970: 1_797_152_400)
+        let policy = RefreshCatchUpPolicy(interval: 15 * 60)
+        // Quick ⌘Tab (30 s): no network. Interval elapsed: one refresh. Cooldown blocks a second.
+        #expect(!policy.isRefreshDue(lastRefreshAt: now.addingTimeInterval(-30), lastCatchUpAt: nil, now: now))
+        #expect(policy.isRefreshDue(lastRefreshAt: now.addingTimeInterval(-16 * 60), lastCatchUpAt: nil, now: now))
+        #expect(!policy.isRefreshDue(lastRefreshAt: now.addingTimeInterval(-16 * 60), lastCatchUpAt: now.addingTimeInterval(-10), now: now))
+    }
+
+    @Test("Enrichment: pausing for unfocused / deep idle stops the drain at once, resuming drains the queue and exits")
+    func enrichmentPauseResume() async {
+        let service = AuthorEnrichmentService(store: nil)
+        await service.setPaused(true, epoch: 1)
+        #expect(await service.isPaused)
+        // A paused service returns immediately instead of spinning.
+        await service.drain(onBatch: { _ in }, onDates: { _ in })
+        await service.setPaused(false, epoch: 2)
+        #expect(!(await service.isPaused))
+        await service.drain(onBatch: { _ in }, onDates: { _ in })
+        #expect(!(await service.hasPendingWork))
     }
 
     @Test("HTTP clients share one URLSession per timeout (connection pooling, no per-client sessions)")

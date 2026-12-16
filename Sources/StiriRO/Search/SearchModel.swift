@@ -455,11 +455,8 @@ final class SearchModel {
 
     // MARK: Hydration (real headlines and bylines for the rows on screen)
 
-    /// Low Power Mode keeps headline hydration (a slug is not readable) but skips byline-only
-    /// lookups unless the user is searching by author.
-    private var wantsAuthors: Bool {
-        !ProcessInfo.processInfo.isLowPowerModeEnabled || query.mode == .author || (dateQuery?.hasKeywords ?? false)
-    }
+    /// Bylines are always hydrated for visible rows; Low Power Mode never changes that.
+    private var wantsAuthors: Bool { true }
 
     /// Whether a row still needs its page read: missing headline, date, byline or thumbnail, or
     /// (keyword search) a remote hit whose relevance is not confirmed yet.

@@ -9,7 +9,6 @@ public enum IdleTrigger: Sendable, Equatable {
     case windowClosed
     case systemWillSleep, systemDidWake
     case displaysDidSleep, displaysDidWake
-    case lowPowerModeChanged
     /// App launch, or any other re-evaluation.
     case evaluate
 }
@@ -94,13 +93,15 @@ public struct BackgroundAlertSchedule: Sendable, Equatable {
 
     public static let toleranceFraction = 0.25
 
-    /// nil (no timer at all) unless alerts are on with a background check, Low Power Mode is
-    /// off, and the regular auto-refresh is not already covering it (the app is visible with
-    /// auto-refresh on: every refresh evaluates alerts).
+    /// nil (no timer at all) unless alerts are on with a background check and the regular
+    /// auto-refresh is not already covering it (the app is active with auto-refresh on: every
+    /// refresh evaluates alerts). Low Power Mode skips only the checks that run while the app is
+    /// not active; it never affects an active app.
     public static func make(alertsEnabled: Bool, checkInterval: TimeInterval?, lowPowerMode: Bool,
-                            isAppIdle: Bool, autoRefreshOn: Bool) -> BackgroundAlertSchedule? {
-        guard alertsEnabled, let checkInterval, checkInterval > 0, !lowPowerMode else { return nil }
-        if !isAppIdle && autoRefreshOn { return nil }
+                            activity: ActivityState, autoRefreshOn: Bool) -> BackgroundAlertSchedule? {
+        guard alertsEnabled, let checkInterval, checkInterval > 0,
+              ActivityPolicy.allowsAlertCheck(activity, lowPowerMode: lowPowerMode) else { return nil }
+        if activity == .active && autoRefreshOn { return nil }
         return BackgroundAlertSchedule(interval: checkInterval, tolerance: checkInterval * toleranceFraction)
     }
 }
