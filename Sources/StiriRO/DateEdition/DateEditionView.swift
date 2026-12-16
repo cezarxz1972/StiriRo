@@ -278,7 +278,7 @@ struct EditionSourceChip: View {
             Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
             switch status {
             case .loading:
-                ProgressView().controlSize(.mini)
+                Spinner(.mini)
             case .failed, .partial:
                 Button("Reîncearcă", action: retry)
                     .buttonStyle(.link)

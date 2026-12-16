@@ -24,7 +24,7 @@ struct LatestView: View {
                             .frame(maxWidth: .infinity, minHeight: 260)
                     } else if model.isRefreshingWire {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner(.small)
                             Text("Se încarcă ultimele știri…").foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 240)
@@ -75,7 +75,7 @@ struct LatestView: View {
                     Task { await model.forceRefresh() }
                 } label: {
                     Label("Actualizează acum", systemImage: "arrow.clockwise")
-                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isRefreshingWire)
+                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isRefreshingWire && model.allowsContinuousAnimation)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)

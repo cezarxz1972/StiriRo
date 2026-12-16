@@ -28,7 +28,7 @@ struct StorageSettingsView: View {
                     LabeledContent("Ultima curățare automată", value: usage.lastCleanup.map(Self.relative) ?? "niciodată")
                 } else {
                     HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
+                        Spinner(.small)
                         Text("Se calculează spațiul folosit…").foregroundStyle(.secondary)
                     }
                 }
@@ -54,7 +54,7 @@ struct StorageSettingsView: View {
                         Label("Curăță cache-ul acum", systemImage: "trash")
                     }
                     .disabled(storage.isCleaning)
-                    if storage.isCleaning { ProgressView().controlSize(.small) }
+                    if storage.isCleaning { Spinner(.small) }
                     Spacer()
                     if let report = storage.lastReport {
                         Text("Eliberat: \(Self.megabytes(max(0, report.bytesBefore - report.bytesAfter)))")

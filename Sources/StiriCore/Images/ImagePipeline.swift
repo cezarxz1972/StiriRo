@@ -148,6 +148,20 @@ public actor ImagePipeline {
         memory.removeAll()
     }
 
+    /// RAM trim when NewsRo goes idle: decoded `CGImage` bitmaps are dropped, the bounded disk
+    /// cache is kept, so images come back from disk (no network) on restore.
+    public func clearMemoryCache() {
+        memory.removeAll()
+    }
+
+    /// Cancels every download / decode in flight (the app went idle). Callers get nil and load
+    /// again when they are back on screen; bytes already on disk are kept.
+    public func cancelInFlightLoads() {
+        for task in inFlight.values { task.cancel() }
+        inFlight = [:]
+        interest = [:]
+    }
+
     public func clearAll() async {
         memory.removeAll()
         await disk.removeAll()

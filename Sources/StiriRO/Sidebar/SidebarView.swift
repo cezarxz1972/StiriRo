@@ -143,7 +143,7 @@ struct SidebarFooter: View {
     var body: some View {
         HStack(spacing: 6) {
             if model.isRefreshing {
-                ProgressView().controlSize(.mini)
+                Spinner(.mini)
                 Text("Se actualizează…")
             } else if let last = model.lastRefresh {
                 Image(systemName: "checkmark.circle")
@@ -173,7 +173,7 @@ struct LatestSidebarButton: View {
         } label: {
             HStack(spacing: 8) {
                 ZStack {
-                    if !reduceMotion && model.latestUnread > 0 {
+                    if model.latestUnread > 0 && Motion.allowsContinuous(reduceMotion: reduceMotion, isAppIdle: model.isAppIdle, lowPower: model.isLowPowerMode) {
                         Circle()
                             .fill(Theme.accent.opacity(0.35))
                             .frame(width: 22, height: 22)
@@ -191,7 +191,7 @@ struct LatestSidebarButton: View {
                     .foregroundStyle(isSelected ? .white : .primary)
                 Spacer()
                 if model.isRefreshingWire {
-                    ProgressView().controlSize(.mini)
+                    Spinner(.mini)
                 } else if model.latestUnread > 0 {
                     Text(model.latestUnread > 99 ? "99+" : "\(model.latestUnread)")
                         .font(.caption.weight(.bold))

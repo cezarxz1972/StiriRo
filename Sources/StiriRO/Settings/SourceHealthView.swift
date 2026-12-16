@@ -32,7 +32,7 @@ struct SourceHealthView: View {
                     }
                     .disabled(model.isCheckingSources)
                     if model.isCheckingSources {
-                        ProgressView().controlSize(.small)
+                        Spinner(.small)
                         Text("Se verifică…").foregroundStyle(.secondary)
                     }
                 }

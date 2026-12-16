@@ -16,7 +16,7 @@ struct BriefingView: View {
                 if briefing.isEmpty {
                     if model.isRefreshing && model.stories.isEmpty {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner(.small)
                             Text("Se pregătește briefingul…").foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 240)

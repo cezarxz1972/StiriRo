@@ -45,10 +45,46 @@ final class StreamPlayerController {
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private var detector = StallDetector()
     @ObservationIgnored private var wantsPlayback = false
+    /// Loaded while the app was idle: start playing when it is visible again.
+    @ObservationIgnored private var startOnRestore = false
     /// Bumped on every load/tearDown so late callbacks from an old item are ignored.
     @ObservationIgnored private var generation = 0
 
     private static let log = Logger(subsystem: "ro.stiri.app", category: "video")
+    /// Forward buffer while watching (a reader, not a TV app) and while the app is idle.
+    private static let activeForwardBuffer: TimeInterval = 8
+    private static let idleForwardBuffer: TimeInterval = 1
+
+    init() {
+        MediaIdleController.shared.register(self)
+    }
+
+    // MARK: App idle
+
+    /// Window minimized / hidden / Mac asleep: pause now, stop holding the display awake and cut
+    /// forward buffering so AVFoundation releases decoders, network and power assertions.
+    func suspendForIdle() {
+        guard let player else { return }
+        if player.timeControlStatus != .paused { player.pause() }
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.currentItem?.preferredForwardBufferDuration = Self.idleForwardBuffer
+        wantsPlayback = false
+        monitor?.cancel()
+        monitor = nil
+    }
+
+    /// Back on screen: normal buffering again. Playback resumes only when the user presses play.
+    func resumeAfterIdle() {
+        player?.currentItem?.preferredForwardBufferDuration = Self.activeForwardBuffer
+        // A fallback stream that was loaded while idle starts now (the user had pressed play).
+        if startOnRestore, let player {
+            startOnRestore = false
+            wantsPlayback = true
+            detector.reset(at: now, position: player.currentItem?.currentTime().seconds)
+            player.play()
+            startMonitor(generation: generation)
+        }
+    }
 
     /// Plays the first of `streams`, falling back to the next on failure or stall.
     /// `headers` adds to (and overrides) the outlet headers, e.g. the Observator CDN's `Origin`.
@@ -76,6 +112,7 @@ final class StreamPlayerController {
     func tearDown() {
         generation += 1
         wantsPlayback = false
+        startOnRestore = false
         monitor?.cancel()
         monitor = nil
         observations.forEach { $0.invalidate() }
@@ -121,7 +158,7 @@ final class StreamPlayerController {
         ])
         let item = AVPlayerItem(asset: asset)
         // A reader, not a TV app: a few seconds ahead is enough and keeps memory low.
-        item.preferredForwardBufferDuration = 8
+        item.preferredForwardBufferDuration = MediaIdleController.shared.isIdle ? Self.idleForwardBuffer : Self.activeForwardBuffer
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
         player.preventsDisplaySleepDuringVideoPlayback = true
@@ -148,6 +185,13 @@ final class StreamPlayerController {
         detector.reset(at: now, position: position.map(\.seconds) ?? 0)
         if let position, position.isValid, position.seconds > 1 {
             player.seek(to: position, toleranceBefore: .positiveInfinity, toleranceAfter: .zero)
+        }
+        guard !MediaIdleController.shared.isIdle else {
+            // Started just as the window went away: stay paused until the user presses play.
+            wantsPlayback = false
+            player.preventsDisplaySleepDuringVideoPlayback = false
+            startOnRestore = true
+            return
         }
         player.play()
         startMonitor(generation: current)
@@ -220,11 +264,14 @@ final class StreamPlayerController {
         guard generation == self.generation, let player else { return }
         switch AVPlayer.TimeControlStatus(rawValue: raw) {
         case .paused:
-            // A user pause (or the end) is not a stall: stop sampling until playback resumes.
+            // A user pause (or the end) is not a stall: stop sampling until playback resumes,
+            // and let the display sleep.
+            player.preventsDisplaySleepDuringVideoPlayback = false
             wantsPlayback = false
             monitor?.cancel()
             monitor = nil
         case .playing:
+            player.preventsDisplaySleepDuringVideoPlayback = true
             if !wantsPlayback { resume(generation: generation) }
             if state == .loading || state == .stalled { state = .playing }
         case .waitingToPlayAtSpecifiedRate:

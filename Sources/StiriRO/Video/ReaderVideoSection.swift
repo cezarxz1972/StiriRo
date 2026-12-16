@@ -285,7 +285,7 @@ struct ReaderVideoSection: View {
 
     private var loadingOverlay: some View {
         VStack(spacing: 10) {
-            ProgressView().controlSize(.regular).tint(.white)
+            Spinner(.regular).tint(.white)
             Text("Se încarcă videoclipul…")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))

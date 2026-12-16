@@ -18,4 +18,12 @@ enum Motion {
     static func standard(reduceMotion: Bool) -> Animation { reduceMotion ? reduced : standard }
     static func press(reduceMotion: Bool) -> Animation { reduceMotion ? reduced : press }
     static func arrive(reduceMotion: Bool) -> Animation { reduceMotion ? reduced : arrive }
+
+    /// Whether a *repeating* animation (pulses, rotating symbols, phase animators) may run.
+    /// Never while the app is idle (minimized, hidden, occluded: no CoreAnimation / display-link
+    /// frames for a window nobody sees), with Reduce Motion, or in Low Power Mode. One-shot
+    /// springs above are unaffected.
+    static func allowsContinuous(reduceMotion: Bool, isAppIdle: Bool, lowPower: Bool) -> Bool {
+        !reduceMotion && !isAppIdle && !lowPower
+    }
 }

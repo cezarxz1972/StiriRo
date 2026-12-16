@@ -57,6 +57,27 @@ final class DateEditionModel {
 
     func isHydrating(_ id: String) -> Bool { hydrating.contains(id) }
 
+    // MARK: App idle
+
+    @ObservationIgnored private var isSuspended = false
+
+    /// App went idle: lead hydration stops at once (cards already patched stay); leads not read
+    /// yet are read on restore. The day's archive load itself is bounded (12 s) and kept.
+    func suspendForIdle() {
+        guard !isSuspended else { return }
+        isSuspended = true
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        hydrated.subtract(hydrating)
+        hydrating = []
+    }
+
+    func resumeAfterIdle() {
+        guard isSuspended else { return }
+        isSuspended = false
+        scheduleHydration()
+    }
+
     // MARK: Choosing a day
 
     /// Enter in the date field: Romanian or numeric dates, "ieri", "azi".
@@ -200,7 +221,7 @@ final class DateEditionModel {
     // MARK: Hydration of the leads on the page
 
     private func scheduleHydration() {
-        guard hydrationTask == nil else { return }
+        guard !isSuspended, hydrationTask == nil else { return }
         // Headline, byline, thumbnail, and an exact time for leads whose date is unknown or only a
         // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
         let candidates = stories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
@@ -220,7 +241,8 @@ final class DateEditionModel {
                 let stored = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
                 await self?.applyHydrated(article, authors: stored, generation: generation)
             }
-            guard let self, generation == self.generation else { return }
+            // A pause (app idle) already reset this batch's bookkeeping.
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
             self.hydrating.subtract(ids)
             self.hydrationTask = nil
             // Leads that moved up while this batch ran.

@@ -5,9 +5,24 @@ import StiriCore
 enum RomanianDate {
     static let locale = Locale(identifier: "ro_RO")
 
+    // Built once: these run for every card, row and footer on each render, so no formatter,
+    // calendar or array is allocated inside a SwiftUI `body` or a scrolling row.
+    private static let bucharest: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = CalendarDay.timeZone
+        return calendar
+    }()
+    private static let months = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
+    private static let dayMonthWide = Date.FormatStyle.dateTime.day().month(.wide).locale(locale)
+    private static let dayMonthShort = Date.FormatStyle.dateTime.day().month(.abbreviated).locale(locale)
+    private static let fullStyle = Date.FormatStyle.dateTime.day().month(.wide).year().hour().minute().locale(locale)
+    private static let archiveStyle = Date.FormatStyle.dateTime.day().month(.wide).year().locale(locale)
+    private static let hourMinuteStyle = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale)
+    private static let clockStyle = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale)
+
     /// "13 Decembrie" — month capitalized like the Apple News masthead.
     static func masthead(_ date: Date) -> String {
-        let text = date.formatted(.dateTime.day().month(.wide).locale(locale))
+        let text = date.formatted(dayMonthWide)
         return text.split(separator: " ").map { part in
             part.first?.isLetter == true ? part.prefix(1).uppercased() + part.dropFirst() : String(part)
         }.joined(separator: " ")
@@ -31,18 +46,18 @@ enum RomanianDate {
         case ..<(48 * 60): return "ieri"
         default:
             let days = minutes / (24 * 60)
-            return days < 20 ? "acum \(days) zile" : date.formatted(.dateTime.day().month(.abbreviated).locale(locale))
+            return days < 20 ? "acum \(days) zile" : date.formatted(dayMonthShort)
         }
     }
 
     /// "12 decembrie 2026, 19:33"
     static func full(_ date: Date) -> String {
-        date.formatted(.dateTime.day().month(.wide).year().hour().minute().locale(locale))
+        date.formatted(fullStyle)
     }
 
     /// "14 Mai 2023" — exact calendar date for archive results.
     static func archive(_ date: Date) -> String {
-        let text = date.formatted(.dateTime.day().month(.wide).year().locale(locale))
+        let text = date.formatted(archiveStyle)
         return text.split(separator: " ").map { part in
             part.first?.isLetter == true ? part.prefix(1).uppercased() + part.dropFirst() : String(part)
         }.joined(separator: " ")
@@ -56,10 +71,7 @@ enum RomanianDate {
     /// "5 Dec 2023 · 14:22" in Bucharest time (date-archive rows). Agerpres digest items only
     /// carry a day (stored at 12:00:00 exactly), so they show the date alone.
     static func dayAndTime(_ date: Date) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = CalendarDay.timeZone
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let months = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
+        let c = bucharest.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let month = months[max(0, min(11, (c.month ?? 1) - 1))]
         let day = "\(c.day ?? 1) \(month) \(c.year ?? 2000)"
         if c.hour == 12 && c.minute == 0 && c.second == 0 { return day }
@@ -85,10 +97,7 @@ enum RomanianDate {
     /// the day is known. nil when the date is unknown.
     static func exact(_ verified: VerifiedDate?) -> String? {
         guard let verified, verified.precision != .unknown else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = CalendarDay.timeZone
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: verified.date)
-        let months = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
+        let c = bucharest.dateComponents([.year, .month, .day, .hour, .minute], from: verified.date)
         let month = months[max(0, min(11, (c.month ?? 1) - 1))]
         let day = "\(c.day ?? 1) \(month) \(c.year ?? 2000)"
         if verified.precision == .day { return day }
@@ -98,13 +107,13 @@ enum RomanianDate {
     /// "01:44:42"
     /// "14:05" today, "12 dec. 14:05" on an earlier day (revision times).
     static func hourMinute(_ date: Date, now: Date = .now) -> String {
-        let time = date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale))
+        let time = date.formatted(hourMinuteStyle)
         guard !Calendar.current.isDate(date, inSameDayAs: now) else { return time }
-        return "\(date.formatted(.dateTime.day().month(.abbreviated).locale(locale))) \(time)"
+        return "\(date.formatted(dayMonthShort)) \(time)"
     }
 
     static func clock(_ date: Date) -> String {
-        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale))
+        date.formatted(clockStyle)
     }
 
     /// "acum 24 sec", "acum 3 min", then `relative`.

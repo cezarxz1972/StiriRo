@@ -25,6 +25,7 @@ struct StiriROApp: App {
         WindowGroup("NewsRo", id: "main") {
             ContentView()
                 .environment(model)
+                .environment(\.isAppIdle, model.isAppIdle)
         }
         .defaultSize(width: 1280, height: 860)
         .windowToolbarStyle(.unified)
@@ -36,6 +37,7 @@ struct StiriROApp: App {
         Settings {
             SettingsView()
                 .environment(model)
+                .environment(\.isAppIdle, model.isAppIdle)
         }
     }
 }

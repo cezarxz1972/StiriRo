@@ -60,7 +60,7 @@ struct CustomSourcesSettingsView: View {
                     .disabled(custom.isAdding)
                 Button(action: add) {
                     HStack(spacing: 6) {
-                        if custom.isAdding { ProgressView().controlSize(.small) }
+                        if custom.isAdding { Spinner(.small) }
                         Text("Adaugă sursa")
                     }
                 }
@@ -132,7 +132,7 @@ struct CustomSourcesSettingsView: View {
                     Label("Importă OPML…", systemImage: "square.and.arrow.down")
                 }
                 .disabled(custom.isImporting)
-                if custom.isImporting { ProgressView().controlSize(.small) }
+                if custom.isImporting { Spinner(.small) }
                 Menu {
                     Button("Doar sursele personalizate") {
                         custom.exportOPML(includeBuiltIn: false, enabled: model.enabledSources)
@@ -192,7 +192,7 @@ private struct CustomSourceRow: View {
             }
             Spacer(minLength: 8)
             if custom.refreshingLogos.contains(source.id) {
-                ProgressView().controlSize(.small)
+                Spinner(.small)
             }
             Menu {
                 Button("Actualizează logo") { Task { await custom.refreshLogo(source) } }

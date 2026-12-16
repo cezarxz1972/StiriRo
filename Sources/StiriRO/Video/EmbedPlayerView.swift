@@ -82,6 +82,7 @@ private struct EmbedWebView: NSViewRepresentable {
         webView.underPageBackgroundColor = .black
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        MediaIdleController.shared.register(webView)
         load(in: webView, coordinator: context.coordinator)
         return webView
     }
@@ -102,6 +103,7 @@ private struct EmbedWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: EmbedCoordinator) {
         WebActivity.end()
+        MediaIdleController.shared.unregister(webView)
         coordinator.detach()
         // Pause any media first so audio stops immediately, then unload everything.
         webView.pauseAllMediaPlayback()
@@ -127,6 +129,10 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var lastLoadedURL: URL?
     private var detached = false
     private var watchdog: Task<Void, Never>?
+    /// Repeats the last load (URL request or generated host page).
+    private var lastLoad: ((WKWebView) -> Void)?
+    /// A load was cut short when the app went idle; it starts again on restore.
+    private var reloadOnResume = false
 
     init(onStateChange: @escaping (EmbedLoadState) -> Void) {
         self.onStateChange = onStateChange
@@ -144,6 +150,7 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         if ObservatorVideo.isObservator(safe) {
             request.setValue(ObservatorVideo.referer.absoluteString, forHTTPHeaderField: "Referer")
         }
+        lastLoad = { $0.load(request) }
         webView.load(request)
         startWatchdog()
     }
@@ -153,7 +160,27 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard !detached, identity != lastLoadedURL else { return }
         lastLoadedURL = identity
         report(.loading)
+        lastLoad = { $0.loadHTMLString(html, baseURL: baseURL) }
         webView.loadHTMLString(html, baseURL: baseURL)
+        startWatchdog()
+    }
+
+    /// App idle: no watchdog wakeup, and a page still loading stops (network, CPU).
+    func suspendForIdle(_ webView: WKWebView) {
+        guard !detached else { return }
+        watchdog?.cancel()
+        watchdog = nil
+        if webView.isLoading {
+            webView.stopLoading()
+            reloadOnResume = true
+        }
+    }
+
+    /// Back on screen: restart a load the pause cut short.
+    func resumeAfterIdle(_ webView: WKWebView) {
+        guard !detached, reloadOnResume else { return }
+        reloadOnResume = false
+        lastLoad?(webView)
         startWatchdog()
     }
 
@@ -168,6 +195,7 @@ final class EmbedCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func detach() {
         detached = true
+        lastLoad = nil
         watchdog?.cancel()
         watchdog = nil
         onStateChange = { _ in }
