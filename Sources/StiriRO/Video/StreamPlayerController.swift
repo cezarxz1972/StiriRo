@@ -50,7 +50,7 @@ final class StreamPlayerController {
     /// Bumped on every load/tearDown so late callbacks from an old item are ignored.
     @ObservationIgnored private var generation = 0
 
-    private static let log = Logger(subsystem: "ro.stiri.app", category: "video")
+    private nonisolated static let log = Logger(subsystem: "ro.stiri.app", category: "video")
     /// Forward buffer while watching (a reader, not a TV app) and while the app is idle.
     private static let activeForwardBuffer: TimeInterval = 8
     private static let idleForwardBuffer: TimeInterval = 1
@@ -305,7 +305,8 @@ final class StreamPlayerController {
             // AVPlayer rebuffers by itself; the detector decides if it lasts too long.
             Self.log.debug("Playback stalled (rebuffering)")
         case .errorLogged:
-            if let last = player?.currentItem?.errorLog()?.events.last {
+            player?.currentItem?.fetchErrorLog { log in
+                guard let last = log?.events.last else { return }
                 let code = last.errorStatusCode, comment = last.errorComment ?? ""
                 Self.log.info("Stream error \(code, privacy: .public): \(comment, privacy: .public)")
             }

@@ -18,7 +18,7 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var formatVersion: Int?
 
     /// Bump when extraction output changes in a way cached articles should pick up.
-    public static let currentFormatVersion = 2
+    public static let currentFormatVersion = 3
 
     public var isCurrentFormat: Bool { (formatVersion ?? 1) >= Self.currentFormatVersion }
 
@@ -41,6 +41,12 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
         self.video = video
         self.method = method
         formatVersion = Self.currentFormatVersion
+    }
+
+    /// Gallery pictures not already shown inline, so no photo appears twice.
+    public var photosOutsideText: [URL] {
+        let inline = Set(blocks.compactMap { if case .image(let url, _) = $0 { url } else { nil } })
+        return gallery.filter { !inline.contains($0) }
     }
 
     public var wordCount: Int { blocks.reduce(0) { $0 + $1.wordCount } }

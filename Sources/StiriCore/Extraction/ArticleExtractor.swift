@@ -21,7 +21,7 @@ public enum ArticleExtractor {
         let leadImage = (meta(document, "og:image") ?? structured.image).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL }
         // JSON-LD → meta → HTML byline; a named journalist beats a desk byline.
         let author = AuthorExtractor.author(document: document, url: url, structuredAuthor: structured.author)
-        let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap(parseDate)
+        let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap(PageMetadataParser.parseDate)
 
         // Lead paragraph lives outside the body container on some sites.
         let leadText = firstNonEmpty(rules.lead.map { try? document.select($0).first()?.text() })
@@ -29,35 +29,44 @@ public enum ArticleExtractor {
         // Videos first: junk removal below strips iframes and <video> tags.
         let video = VideoDetector.detect(in: document, baseURL: url).flatMap { VideoURLNormalizer.sanitized($0, base: url) }
 
+        // Social posts and info boxes become placeholders the junk pass does not touch.
+        EmbedExtractor.markEmbeds(in: document, baseURL: url, mainVideo: video)
+        let bodies = rules.body.compactMap { try? document.select($0).first() }
+        if let root = bodies.first { CalloutExtractor.markCallouts(in: root) }
+
         // Strip junk once, globally, before walking the body.
-        for selector in ExtractionRules.globalRemove + rules.remove {
-            _ = try? document.select(selector).remove()
-        }
+        JunkFilter.strip(document, selectors: ExtractionRules.globalRemove + rules.remove, protecting: bodies)
 
         var blocks: [ArticleBlock] = []
         var method = ExtractionMethod.sourceRules
+        var found = false
         for selector in rules.body {
             if let element = try? document.select(selector).first() {
                 let candidate = BlockWalker.blocks(from: element, baseURL: url)
-                if isSubstantial(candidate) {
+                // An outlet's own container is trusted with a short story; `article` / `main` are guesses.
+                let isGeneric = ["article", "main"].contains(selector)
+                if isSubstantial(candidate) || (!isGeneric && isShortStory(candidate)) {
                     blocks = candidate
+                    found = true
                     break
                 }
             }
         }
-        if !isSubstantial(blocks), let body = structured.articleBody, body.count > 200 {
+        if !found, let body = structured.articleBody, body.count > 200 {
             blocks = body
                 .split(whereSeparator: \.isNewline)
                 .map { HTMLText.plainText(String($0)) }
                 .filter { !$0.isEmpty }
                 .map(ArticleBlock.paragraph)
             method = .structuredData
+            found = isSubstantial(blocks)
         }
-        if !isSubstantial(blocks), let element = densestBlock(document) {
+        if !found, let element = densestBlock(document) {
             blocks = BlockWalker.blocks(from: element, baseURL: url)
             method = .readability
+            found = isSubstantial(blocks)
         }
-        if !isSubstantial(blocks) {
+        if !found {
             var summary = summaryOnly(title: title, summary: fallbackSummary, image: leadImage, author: author, date: published)
             summary.video = video
             return summary
@@ -69,15 +78,20 @@ public enum ArticleExtractor {
 
         // Text pass: cross-promo, audience prompts, polls, tags, footers and orphan filler.
         blocks = ReaderCleanup.clean(blocks)
+        if source == .agerpres { blocks = ReaderCleanup.droppingAgencyCredit(blocks) }
 
         // The lead image is shown in the header; drop it from the body and collect a gallery.
         var gallery: [URL] = []
         blocks.removeAll { block in
             guard case .image(let imageURL, _) = block else { return false }
-            if let leadImage, sameImage(imageURL, leadImage) { return true }
-            if !gallery.contains(where: { sameImage($0, imageURL) }) { gallery.append(imageURL) }
+            if let leadImage, ImageIdentity.same(imageURL, leadImage) { return true }
+            if !gallery.contains(where: { ImageIdentity.same($0, imageURL) }) { gallery.append(imageURL) }
             return false
         }
+
+        // A long run of bare photos is a gallery: shown once, as a grid under the text.
+        let runs = galleryRuns(blocks)
+        for run in runs.reversed() { blocks.removeSubrange(run) }
 
         return ExtractedArticle(
             title: title,
@@ -109,6 +123,26 @@ public enum ArticleExtractor {
     private static func isSubstantial(_ blocks: [ArticleBlock]) -> Bool {
         let paragraphs = blocks.filter { if case .paragraph = $0 { true } else { false } }
         return paragraphs.count >= 2 && blocks.reduce(0) { $0 + $1.wordCount } >= 60
+    }
+
+    /// Runs of four or more consecutive photos without captions.
+    static func galleryRuns(_ blocks: [ArticleBlock]) -> [Range<Int>] {
+        var runs: [Range<Int>] = []
+        var start: Int?
+        for index in 0...blocks.count {
+            if index < blocks.count, case .image(_, nil) = blocks[index] {
+                if start == nil { start = index }
+            } else if let first = start {
+                if index - first >= 4 { runs.append(first..<index) }
+                start = nil
+            }
+        }
+        return runs
+    }
+
+    private static func isShortStory(_ blocks: [ArticleBlock]) -> Bool {
+        blocks.contains { if case .paragraph = $0 { true } else { false } }
+            && blocks.reduce(0) { $0 + $1.wordCount } >= 35
     }
 
     /// Readability-lite: the element whose direct `<p>` children hold the most text.
@@ -145,20 +179,5 @@ public enum ArticleExtractor {
             return String(title.dropLast(suffix.count))
         }
         return title
-    }
-
-    private static func parseDate(_ string: String) -> Date? {
-        if let date = try? Date(string, strategy: .iso8601) { return date }
-        // Observator uses "+0200" without a colon.
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: string) { return date }
-        let fixed = string.replacing(/([+-]\d{2})(\d{2})$/) { "\($0.output.1):\($0.output.2)" }
-        return formatter.date(from: fixed)
-    }
-
-    private static func sameImage(_ a: URL, _ b: URL) -> Bool {
-        a.deletingPathExtension().lastPathComponent == b.deletingPathExtension().lastPathComponent
-            || a.absoluteString == b.absoluteString
     }
 }

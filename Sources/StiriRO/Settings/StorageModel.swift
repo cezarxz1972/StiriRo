@@ -186,12 +186,11 @@ final class StorageModel {
             .reduce(0) { $0 + CacheDirectoryJanitor.recursiveBytes($1) }
     }
 
-    /// Removes transient WebKit data (disk, memory, fetch and offline caches) from the default
+    /// Removes transient WebKit data (disk, memory, and fetch caches) from the default
     /// store, unless a web page or video embed is open right now.
     static func clearWebKitCaches() async {
         guard WebActivity.activeCount == 0 else { return }
-        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
-                                  WKWebsiteDataTypeOfflineWebApplicationCache, WKWebsiteDataTypeFetchCache]
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache]
         await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast)
     }
 }

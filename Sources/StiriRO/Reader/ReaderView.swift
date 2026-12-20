@@ -226,8 +226,8 @@ struct ReaderContent: View {
                     }
                 case .loaded(let extracted):
                     ReaderBlocksView(blocks: extracted.blocks, scale: scale, find: find)
-                    if !extracted.gallery.isEmpty {
-                        ReaderGallery(urls: extracted.gallery, source: article.source)
+                    if !extracted.photosOutsideText.isEmpty {
+                        ReaderGallery(urls: extracted.photosOutsideText, source: article.source)
                     }
                     if extracted.method == .feedSummary {
                         FallbackNotice(article: article)

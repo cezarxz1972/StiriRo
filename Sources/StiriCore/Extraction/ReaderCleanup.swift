@@ -11,6 +11,9 @@ import Foundation
 public enum ReaderCleanup {
     /// Cleans the extracted blocks in order. Never reorders; only drops or trims.
     public static func clean(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
+        let blocks = attachingCaptions(blocks)
+        // A table of contents repeats the headings of the article as a list.
+        let headings = Set(blocks.compactMap { if case .heading(let text) = $0 { folded(text) } else { nil } })
         var output: [ArticleBlock] = []
         output.reserveCapacity(blocks.count)
         var seenImages: [URL] = []
@@ -19,19 +22,77 @@ public enum ReaderCleanup {
             case .paragraph(let text):
                 if let kept = cleanText(text) { output.append(.paragraph(kept)) }
             case .listItem(let text):
-                if let kept = cleanText(text) { output.append(.listItem(kept)) }
+                if !headings.contains(folded(text)), let kept = cleanText(text) { output.append(.listItem(kept)) }
             case .quote(let text):
                 if let kept = cleanText(text) { output.append(.quote(kept)) }
             case .heading(let text):
                 if !isBoilerplate(text), !isOrphanFiller(text) { output.append(.heading(text)) }
             case .image(let url, let caption):
                 // The same photo is often repeated (lazy-load placeholder + real tag).
-                guard !seenImages.contains(where: { sameImage($0, url) }) else { continue }
+                guard !seenImages.contains(where: { ImageIdentity.same($0, url) }) else { continue }
                 seenImages.append(url)
                 output.append(.image(url, caption: cleanCaption(caption)))
+            case .table, .callout, .embedCard:
+                output.append(block)
+            }
+        }
+        return droppingRepeats(output)
+    }
+
+    /// A photo credit written as its own paragraph ("Zürich. Sursa foto: arhivă personală") belongs
+    /// to the picture above it; without a picture it is a broken caption and goes away.
+    static func attachingCaptions(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
+        var output: [ArticleBlock] = []
+        for block in blocks {
+            guard case .paragraph(let text) = block, text.count <= 220,
+                  text.contains(/(?i)(?:surs[aă]\s+foto|foto|credit foto)\s*:\s*[^:]{2,80}$/) else {
+                output.append(block)
+                continue
+            }
+            if case .image(let url, nil)? = output.last {
+                output[output.count - 1] = .image(url, caption: cleanCaption(text))
             }
         }
         return output
+    }
+
+    /// The lead is often the first body sentence again, sometimes with a source credit added:
+    /// keeps the longer of the two. Also drops a paragraph repeated right after itself.
+    static func droppingRepeats(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
+        var output: [ArticleBlock] = []
+        for block in blocks {
+            if case .paragraph(let text) = block, case .paragraph(let previous)? = output.last, isRepeat(previous, text) {
+                if text.count > previous.count { output[output.count - 1] = block }
+                continue
+            }
+            // Key points or a photo may sit between the lead and its repetition.
+            if case .paragraph(let text) = block, (2...4).contains(output.count), case .paragraph(let lead) = output[0], isRepeat(lead, text) {
+                if text.count > lead.count { output[0] = block }
+                continue
+            }
+            output.append(block)
+        }
+        return output
+    }
+
+    static func isRepeat(_ a: String, _ b: String) -> Bool {
+        let first = folded(a).split(separator: " "), second = folded(b).split(separator: " ")
+        let (short, long) = first.count <= second.count ? (first, second) : (second, first)
+        guard short.count >= 6 else { return first == second }
+        let words = Set(long)
+        let shared = short.count(where: words.contains)
+        // Nearly every word of the shorter one, and no long new text in the longer one.
+        return Double(shared) >= Double(short.count) * 0.9 && Double(long.count) <= Double(short.count) * 1.5 + 4
+    }
+
+    /// Agerpres signs its texts inside the last paragraph: "… AGERPRES/(AS - redactor: …)".
+    static func droppingAgencyCredit(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
+        blocks.compactMap { block in
+            guard case .paragraph(let text) = block,
+                  let range = text.firstRange(of: /\s*\(?AGERPRES\s*[\/,]?\s*\((?:[^()]|\([^()]*\))*\)?\s*$/) else { return block }
+            let kept = String(text[..<range.lowerBound])
+            return kept.count > 1 ? .paragraph(kept) : nil
+        }
     }
 
     /// The paragraph with any promo tail removed, or nil when the whole line is boilerplate.
@@ -53,15 +114,16 @@ public enum ReaderCleanup {
     /// Related-article markers. A paragraph that starts with one (usually followed by ":" and
     /// a headline) is a cross-promo link, whatever its length.
     static let relatedPrefixes = [
-        "citeste si", "citeste si despre", "citeste mai mult", "citeste mai multe", "vezi si", "vezi aici",
+        "citeste si", "cititi si", "citeste si despre", "citeste mai mult", "citeste mai multe", "vezi si", "vezi aici",
         "recomandari", "recomandarea noastra", "articole similare", "articole recomandate", "alte stiri",
         "mai mult despre", "nu rata", "te ar putea interesa", "s ar putea sa te intereseze", "afla mai multe",
-        "stiri similare", "pe aceeasi tema", "legaturi utile",
+        "stiri similare", "pe aceeasi tema", "legaturi utile", "adauga ne ca sursa", "adauga ca sursa",
+        "setarile tale privind cookie",
     ]
 
     /// Channel words of audience prompts.
     static let promoChannels = [
-        "google news", "whatsapp", "telegram", "newsletter", "aplicatia", "aplicatie", "facebook", "instagram",
+        "google news", "google discover", "whatsapp", "telegram", "newsletter", "aplicatia", "aplicatie", "facebook", "instagram",
         "tiktok", "youtube", "canalul", "canal", "notificari", "podcast",
     ]
 
@@ -91,7 +153,7 @@ public enum ReaderCleanup {
     static let footerMarkers = [
         "toate drepturile rezervate", "all rights reserved", "copyright", "preluarea integrala",
         "reproducerea integrala", "este interzisa preluarea", "fara acordul scris", "fara acordul prealabil",
-        "orice reproducere",
+        "orice reproducere", "retransmisia integrala",
     ]
 
     /// Navigation leftovers that are never a paragraph on their own.
@@ -163,6 +225,8 @@ public enum ReaderCleanup {
         }
         caption = HTMLText.collapseWhitespace(caption)
         guard caption.count > 1, !isOrphanFiller(caption) else { return nil }
+        // "G4Media" / "Digi24" under a photo names the outlet, not the picture.
+        if caption.count < 25, AuthorNormalizer.isDesk(caption) { return nil }
         let folded = folded(caption)
         if folded.hasPrefix("sursa foto") || folded.hasPrefix("foto ") && folded.count < 40 { return nil }
         return caption
@@ -179,11 +243,6 @@ public enum ReaderCleanup {
 
     private static func containsWord(_ folded: String, _ word: String) -> Bool {
         (" " + folded + " ").contains(" " + word + " ")
-    }
-
-    static func sameImage(_ a: URL, _ b: URL) -> Bool {
-        a.absoluteString == b.absoluteString
-            || (a.host() == b.host() && a.path() == b.path())
     }
 }
 
@@ -216,7 +275,9 @@ public enum ReaderImageFilter {
         if PromoImageFilter.isPromo(url) { return false }
         let path = url.path().lowercased()
         if path.hasSuffix(".svg") || path.hasSuffix(".gif") || path.hasSuffix(".ico") { return false }
-        let tokens = Set(path.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+        // Photos received over WhatsApp keep the app's file name ("WhatsApp-Image-2025-09-08…").
+        let name = path.replacing("whatsapp-image", with: "photo")
+        let tokens = Set(name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
         if !tokens.isDisjoint(with: blockedTokens) { return false }
         if lower.contains("gravatar.com") || lower.contains("/wp-content/plugins/") { return false }
 

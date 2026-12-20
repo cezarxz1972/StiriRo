@@ -59,12 +59,14 @@ public enum ArticleTextFinder {
         return segments
     }
 
+    /// Between the parts of a block (table cells, callout lines): one character, so a highlight
+    /// maps back to its part by offset.
+    public static let partSeparator = "\n"
+
     /// The searchable text of one block (nil for an image without caption).
     public static func text(of block: ArticleBlock) -> String? {
-        switch block {
-        case .paragraph(let text), .heading(let text), .quote(let text), .listItem(let text): text
-        case .image(_, let caption): caption.flatMap { $0.isEmpty ? nil : $0 }
-        }
+        let text = block.textParts.joined(separator: partSeparator)
+        return text.contains { !$0.isNewline } ? text : nil
     }
 
     /// Every non-overlapping occurrence of `query`, in reading order. A query that is empty or

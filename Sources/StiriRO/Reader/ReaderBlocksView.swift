@@ -32,6 +32,8 @@ private struct ReaderBlock: View {
         return Text(find.attributed(text, segment: .block(index)))
     }
 
+    private var parts: ReaderPartText { ReaderPartText(block: block, index: index, find: find) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             switch block {
@@ -54,7 +56,8 @@ private struct ReaderBlock: View {
                 }
             case .listItem(let text):
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("•").foregroundStyle(Theme.accent)
+                    // "1. Norvegia 6 puncte" already carries its own marker.
+                    if !text.contains(/^\d{1,2}[.)]\s/) { Text("•").foregroundStyle(Theme.accent) }
                     styled(text).font(.system(size: 18 * scale))
                 }
             case .image(let url, let caption):
@@ -66,13 +69,19 @@ private struct ReaderBlock: View {
                         styled(caption).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+            case .table(let headers, let rows):
+                ReaderTable(headers: headers, rows: rows, text: parts, scale: scale)
+            case .callout(let title, let lines):
+                ReaderCallout(title: title, lines: lines, text: parts, scale: scale)
+            case .embedCard(let platform, let title, let excerpt, let url):
+                ReaderEmbedCard(platform: platform, title: title, excerpt: excerpt, url: url, text: parts, scale: scale)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// Photo gallery found in the article.
+/// Photo gallery of the article: only pictures that are not already shown in the text.
 struct ReaderGallery: View {
     let urls: [URL]
     let source: NewsSource
@@ -82,7 +91,7 @@ struct ReaderGallery: View {
             Text("Galerie foto")
                 .font(.title3.bold())
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
-                ForEach(urls.prefix(12), id: \.self) { url in
+                ForEach(urls.prefix(24), id: \.self) { url in
                     RemoteImage(url: url, source: source)
                         .aspectRatio(4 / 3, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 10))

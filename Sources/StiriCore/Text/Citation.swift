@@ -72,6 +72,11 @@ public enum Citation {
             case .quote(let text): "„\(HeadlineCleaner.collapse(text))”"
             case .listItem(let text): "• " + HeadlineCleaner.collapse(text)
             case .image: nil
+            case .table(let headers, let rows):
+                ((headers.isEmpty ? [] : [headers]) + rows).map { $0.joined(separator: "\t") }.joined(separator: "\n")
+            case .callout(let title, let lines): ((title.map { [$0] } ?? []) + lines).joined(separator: "\n")
+            case .embedCard(let platform, let title, let excerpt, let url):
+                "[\(platform.displayName)] " + [title, excerpt, url.absoluteString].filter { !$0.isEmpty }.joined(separator: " · ")
             }
         }.filter { !$0.isEmpty }
         if body.isEmpty {

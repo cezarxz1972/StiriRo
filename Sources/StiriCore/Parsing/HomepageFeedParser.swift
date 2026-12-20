@@ -56,22 +56,18 @@ public enum HomepageFeedParser {
     static func stampDate(in text: Substring) -> String? {
         guard let match = text.firstMatch(of: /(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})/) else { return nil }
         let (_, day, month, year, hour, minute) = match.output
-        return "\(year)-\(month)-\(day)T\(hour):\(minute):00\(romaniaOffset)"
+        // Bucharest offset of that day, not today's: a summer stamp read in winter stays exact.
+        return RomanianDateParser.date(from: "\(year)-\(month)-\(day)T\(hour):\(minute)")?.ISO8601Format()
     }
 
-    /// Noon on the date embedded in the URL (…/2026/12/12/…).
+    /// The day embedded in the URL (…/2026/12/12/…), without a time: it must never pass for an
+    /// exact publication hour.
     static func urlDate(_ url: String) -> String? {
         guard let match = url.firstMatch(of: /\/(\d{4})\/(\d{2})\/(\d{2})\//) else { return nil }
-        return "\(match.output.1)-\(match.output.2)-\(match.output.3)T12:00:00\(romaniaOffset)"
+        return "\(match.output.1)-\(match.output.2)-\(match.output.3)"
     }
 
     private static func section(of url: String) -> String? {
         URL(string: url)?.pathComponents.dropFirst().first
-    }
-
-    /// Romania's current UTC offset (EET/EEST).
-    private static var romaniaOffset: String {
-        let seconds = TimeZone(identifier: "Europe/Bucharest")?.secondsFromGMT() ?? 7200
-        return String(format: "+%02d:%02d", seconds / 3600, (seconds % 3600) / 60)
     }
 }
