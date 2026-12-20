@@ -46,13 +46,17 @@ struct LibraryView: View {
                 if !entries.isEmpty { controls }
 
                 if entries.isEmpty {
-                    ContentUnavailableView(kind == .saved ? "Nu ai salvat niciun articol" : "Nu ai citit niciun articol încă",
-                                           systemImage: kind == .saved ? "bookmark" : "clock",
-                                           description: Text(kind == .saved ? "Folosește „Salvează pentru mai târziu” (⌘S) pe orice articol." : ""))
-                        .frame(maxWidth: .infinity, minHeight: 300)
+                    EmptyState(title: kind == .saved ? "Nu ai salvat niciun articol" : "Nu ai citit nimic în ultimele 7 zile",
+                               symbol: kind == .saved ? "bookmark" : "clock",
+                               message: kind == .saved ? "Salvează orice articol cu ⌘S și îl găsești aici, cu tot textul, și fără internet."
+                                   : "Articolele pe care le deschizi apar aici, cele mai noi primele.",
+                               actionTitle: "Vezi știrile de azi") { model.selection = .today }
                 } else if filtered.isEmpty {
-                    ContentUnavailableView.search(text: filterText)
-                        .frame(maxWidth: .infinity, minHeight: 240)
+                    EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Niciun articol din listă nu se potrivește cu filtrul.",
+                               actionTitle: "Șterge filtrul") {
+                        filterText = ""
+                        source = nil
+                    }
                 } else {
                     ForEach(filtered.chunked(into: metrics.gridColumns), id: \.first?.id) { row in
                         HStack(alignment: .top, spacing: FeedMetrics.spacing) {

@@ -637,3 +637,18 @@ actor ConcurrencyCounter {
 
     func leave() { current -= 1 }
 }
+
+@Suite("Logo contrast")
+struct ContrastTests {
+    @Test("A pale accent is darkened behind white artwork; a strong one is kept")
+    func plates() {
+        #expect(Contrast.behindWhite(0x2F6FD6) == 0x2F6FD6)
+        for pale: UInt32 in [0xFFFFFF, 0xFFE600, 0x9FE8C0, 0xF5A623] {
+            let plate = Contrast.behindWhite(pale)
+            #expect(plate != pale && Contrast.ratio(Contrast.luminance(hex: plate), 1) >= 3)
+        }
+        for source in NewsSource.builtIn {
+            #expect(Contrast.ratio(Contrast.luminance(hex: source.brandHex), 1) >= 3, "\(source)")
+        }
+    }
+}

@@ -26,13 +26,24 @@ final class AppModel {
         }
     }
     var searchText = "" {
-        didSet { if searchText != oldValue { search.update(text: searchText) } }
+        didSet {
+            guard searchText != oldValue else { return }
+            // Results show on the page under the reader: typing a new search leaves the article.
+            if !searchText.isEmpty, !path.isEmpty { path.removeAll() }
+            search.update(text: searchText)
+        }
     }
     /// All-time archive search (local instantly, then all six outlets' archives).
     let search: SearchModel
     /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
     private(set) var findRequest = 0
-    func requestFind() { findRequest += 1 }
+    /// ⌘F: in the open article, or the app's search when no article is open.
+    func requestFind() {
+        if currentArticle == nil { requestSearch() } else { findRequest += 1 }
+    }
+    /// Bumped by ⌘K; the window shows its sidebar and focuses the search field.
+    private(set) var searchRequest = 0
+    func requestSearch() { searchRequest += 1 }
 
     // MARK: Outlet comparison (see AppModel+Comparison)
 
@@ -466,7 +477,7 @@ final class AppModel {
     }
 
     /// Live clocks (Latest ages) tick only while the app is active, its window visible and
-    /// focused, and Low Power Mode is off.
+    /// focused.
     private(set) var clocksRunning = true
 
     /// Focus / key-window changes (not visibility): Latest auto-refresh and the live clocks.
@@ -544,6 +555,7 @@ final class AppModel {
         Task.detached(priority: .utility) {
             await ImagePipeline.shared.cancelInFlightLoads()
             await ImagePipeline.shared.clearMemoryCache()
+            await MemoryRelief.returnFreePages()
         }
         // A due cache cleanup runs at most once per interval, as one quick .utility pass.
         storage.appWentToBackground()
@@ -618,6 +630,7 @@ final class AppModel {
             try? await Task.sleep(for: delay, tolerance: .seconds(5))
             guard !Task.isCancelled else { return }
             await ImagePipeline.shared.clearMemoryCache()
+            await MemoryRelief.returnFreePages()
             self?.imageFlushTask = nil
         }
     }
@@ -700,6 +713,8 @@ final class AppModel {
             }
             guard let self, self.enrichmentGeneration == generation else { return }
             self.enrichmentTask = nil
+            // The page reads that follow each refresh are the app's largest burst.
+            await MemoryRelief.returnFreePages()
         }
     }
 
@@ -745,6 +760,16 @@ final class AppModel {
             cachedArticles = cachedArticles.map { article in
                 found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
             }
+        }
+        // A Latest row that only knew its day takes its place at the exact time.
+        if wire.contains(where: { !$0.hasTime && (found[$0.id]?.precision ?? .unknown) > .day }) {
+            wire = LatestWire.sortNewestFirst(wire.map { item in
+                guard !item.hasTime, let date = found[item.id], date.precision > .day else { return item }
+                var copy = item
+                copy.timestamp = date.date
+                copy.hasTime = true
+                return copy
+            })
         }
         dateEdition.applyDates(found)
         search.applyDates(found)

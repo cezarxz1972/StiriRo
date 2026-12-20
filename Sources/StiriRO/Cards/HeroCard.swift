@@ -12,6 +12,8 @@ struct HeroCard: View {
         VStack(alignment: .leading, spacing: 0) {
             StoryThumbnail(article: story.lead)
                 .aspectRatio(16 / 10, contentMode: .fit)
+                // Sized before the text: otherwise it is offered half the card and leaves a gap.
+                .layoutPriority(1)
 
             VStack(alignment: .leading, spacing: 8) {
                 SourceWordmark(source: story.lead.source)

@@ -20,7 +20,7 @@ struct DateEditionView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FeedMetrics.spacing) {
                 if let day = edition.day {
-                    Masthead(isRefreshing: edition.isLoading, dateText: day.title, activityText: "Se încarcă arhivele celor 6 surse…")
+                    Masthead(isRefreshing: edition.isLoading, dateText: day.title, activityText: "Se încarcă arhivele surselor…")
                     DateEditionBar()
                     EditionCoverageStrip()
                     QuickFilterBar()
@@ -55,13 +55,12 @@ struct DateEditionView: View {
             if edition.isLoading || edition.isRanking {
                 FeedPlaceholder(isLoading: true)
             } else if model.quickFilters.isActive && !edition.stories.isEmpty {
-                ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
-                                       description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
-                    .frame(maxWidth: .infinity, minHeight: 260)
+                FilteredOutState()
             } else {
-                ContentUnavailableView("Nicio știre găsită pentru această zi", systemImage: "calendar.badge.exclamationmark",
-                                       description: Text("Arhivele publice ale surselor nu au răspuns sau nu acoperă această dată."))
-                    .frame(maxWidth: .infinity, minHeight: 260)
+                EmptyState(title: "Nicio știre găsită pentru această zi", symbol: "calendar.badge.exclamationmark",
+                           message: "Arhivele publice ale surselor nu au răspuns sau nu acoperă această dată.", actionTitle: "Ziua anterioară") {
+                    edition.step(by: -1)
+                }
             }
         } else {
             EditorialSections(layout: layout, metrics: metrics, latestTitle: "Ultimele ore ale zilei")
@@ -199,7 +198,7 @@ struct DatePromptCard: View {
             VStack(spacing: 4) {
                 Text("Ce zi vrei să citești?")
                     .displayFont(size: 24, weight: .bold)
-                Text("Știrile oricărei zile, din toate cele 6 surse, așezate exact ca în Astăzi.")
+                Text("Știrile oricărei zile, de la toate sursele tale, așezate exact ca în Astăzi.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

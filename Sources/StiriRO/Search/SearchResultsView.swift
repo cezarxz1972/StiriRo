@@ -24,10 +24,7 @@ struct SearchResultsView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 200)
                     } else {
-                        ContentUnavailableView("Niciun rezultat", systemImage: search.dateQuery == nil ? "magnifyingglass" : "calendar",
-                                               description: Text(search.dateQuery == nil ? "Încearcă alți termeni sau altă sursă."
-                                                                 : "Nicio știre găsită pentru această zi. Încearcă ziua anterioară sau altă sursă."))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        emptyState(search)
                     }
                 } else {
                     ForEach(search.results) { article in
@@ -60,6 +57,26 @@ struct SearchResultsView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
         .onExitCommand { model.searchText = "" }
+    }
+
+    /// The most useful next step: widen the search, go a day back, or start over.
+    @ViewBuilder
+    private func emptyState(_ search: SearchModel) -> some View {
+        if !search.query.sources.isEmpty {
+            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Sursa aleasă nu are nimic pentru această căutare.",
+                       actionTitle: "Caută în toate sursele") { search.selectSource(nil) }
+        } else if search.dateQuery != nil {
+            EmptyState(title: "Nicio știre găsită pentru această zi", symbol: "calendar", message: "Arhivele surselor nu acoperă această dată.",
+                       actionTitle: "Ziua anterioară") {
+                if let text = search.shiftedDayText(by: -1) { model.searchText = text }
+            }
+        } else if search.query.mode != .all {
+            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Căutarea este limitată la \(search.query.mode == .author ? "autor" : "titlu").",
+                       actionTitle: "Caută peste tot") { search.setMode(.all) }
+        } else {
+            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Încearcă mai puține cuvinte sau altă formă a lor.",
+                       actionTitle: "Șterge căutarea") { model.searchText = "" }
+        }
     }
 
     @ViewBuilder

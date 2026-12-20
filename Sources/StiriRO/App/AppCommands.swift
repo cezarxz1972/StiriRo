@@ -24,12 +24,14 @@ struct AppCommands: Commands {
             Divider()
         }
 
-        CommandMenu("Articol") {
-            Button("Caută în articol…") { model.requestFind() }
+        CommandGroup(after: .pasteboard) {
+            Button("Caută știri…", action: model.requestSearch)
+                .keyboardShortcut("k")
+            Button(model.currentArticle == nil ? "Caută…" : "Caută în articol…", action: model.requestFind)
                 .keyboardShortcut("f")
-                .disabled(model.currentArticle == nil)
+        }
 
-            Divider()
+        CommandMenu("Articol") {
 
             Button("Deschide în Safari") {
                 if let article = model.currentArticle { model.openInSafari(article) }

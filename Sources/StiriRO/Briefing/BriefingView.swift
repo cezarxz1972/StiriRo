@@ -21,9 +21,12 @@ struct BriefingView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 240)
                     } else {
-                        ContentUnavailableView("Nicio știre în acest interval", systemImage: "list.bullet.rectangle.portrait",
-                                               description: Text("Alege „Toată ziua” sau revino mai târziu."))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        let canWiden = model.briefingPeriod != .allDay
+                        EmptyState(title: "Nicio știre în acest interval", symbol: "list.bullet.rectangle.portrait",
+                                   message: canWiden ? "Briefingul se face din știrile încărcate azi." : "Briefingul apare după ce se încarcă știrile de azi.",
+                                   actionTitle: canWiden ? "Arată toată ziua" : "Reîncearcă") {
+                            if canWiden { model.briefingPeriod = .allDay } else { Task { await model.forceRefresh() } }
+                        }
                     }
                 } else {
                     ForEach(briefing.sections) { section in

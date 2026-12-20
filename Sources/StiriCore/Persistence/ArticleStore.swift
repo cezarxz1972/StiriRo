@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 7
+    static let schemaVersion = 8
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -105,6 +105,11 @@ public actor ArticleStore {
             // used for mid-word search. Additive: no row changes.
             try addQueryIndexes(db)
         }
+        if version < 8 {
+            // v8: days that were read from a headline ("de la 1 ianuarie 2027") and teasers stored
+            // with raw entities ("c&acirc;t").
+            try repairListingFacts(db)
+        }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
         }
@@ -187,9 +192,9 @@ public actor ArticleStore {
                 }
                 // A known variant (e.g. the listing page's wording) is never an update.
                 let titleChanged = !titleKey.isEmpty && !row.titleKeys.contains(titleKey)
-                    && RevisionDetector.isMeaningfulTitleChange(from: row.title, to: article.title)
+                    && RevisionDetector.isMeaningfulTitleChange(from: HTMLText.plainText(row.title), to: article.title)
                 let summaryChanged = !summaryKey.isEmpty && !row.summaryKeys.contains(summaryKey)
-                    && RevisionDetector.isMeaningfulSummaryChange(from: row.summary, to: article.summary)
+                    && RevisionDetector.isMeaningfulSummaryChange(from: HTMLText.plainText(row.summary), to: article.summary)
                 if titleChanged { row.previousTitle = row.title }
                 if summaryChanged { row.previousSummary = row.summary }
                 if titleChanged || summaryChanged { row.updated = now.timeIntervalSince1970 }

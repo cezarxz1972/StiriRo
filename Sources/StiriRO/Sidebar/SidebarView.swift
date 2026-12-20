@@ -82,17 +82,12 @@ struct SidebarRow: View {
     let symbol: String
     var tint: Color = .secondary
     var count: Int = 0
-    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        Label {
-            Text(title)
-        } icon: {
-            // White on the crimson selection, crimson otherwise (as in Apple News).
-            Image(systemName: symbol)
-                .foregroundStyle(prominence == .increased ? .white : tint)
-        }
-        .badge(count > 0 ? count : 0)
+        // The list draws the symbol in its tint, and in white on the crimson selection.
+        Label(title, systemImage: symbol)
+            .listItemTint(.fixed(tint))
+            .badge(count > 0 ? count : 0)
     }
 }
 
@@ -159,7 +154,7 @@ struct SidebarFooter: View {
     }
 }
 
-/// Always-visible "Latest" entry pinned at the bottom of the sidebar: pulsing crimson bolt,
+/// Always-visible "Latest" entry pinned at the bottom of the sidebar: crimson bolt that pulses once on new items,
 /// bold label and an unread counter for items that arrived since the last visit.
 struct LatestSidebarButton: View {
     @Environment(AppModel.self) private var model
@@ -173,13 +168,14 @@ struct LatestSidebarButton: View {
         } label: {
             HStack(spacing: 8) {
                 ZStack {
-                    if model.latestUnread > 0 && Motion.allowsContinuous(reduceMotion: reduceMotion, activity: model.activity) {
+                    // One pulse each time new items arrive, never a loop.
+                    if model.latestUnread > 0, !reduceMotion, model.activity == .active {
                         Circle()
                             .fill(Theme.accent.opacity(0.35))
                             .frame(width: 22, height: 22)
-                            .phaseAnimator([false, true]) { circle, pulsing in
-                                circle.scaleEffect(pulsing ? 1.25 : 0.7).opacity(pulsing ? 0 : 1)
-                            } animation: { _ in .easeOut(duration: 1.2) }
+                            .phaseAnimator([0.0, 1.0, 2.0], trigger: model.latestUnread) { circle, phase in
+                                circle.scaleEffect(phase == 1 ? 1 : 0.7).opacity(phase == 1 ? 1 : 0)
+                            } animation: { _ in .easeOut(duration: 0.5) }
                     }
                     Image(systemName: "bolt.fill")
                         .font(.system(size: 13, weight: .bold))

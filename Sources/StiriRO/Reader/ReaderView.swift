@@ -36,6 +36,19 @@ struct ReaderView: View {
         )
     }
 
+    /// Esc, one layer at a time: the find bar, web mode, then back to the list.
+    private func stepBack() -> Bool {
+        guard model.currentArticle?.id == article.id else { return false }
+        if find.isVisible {
+            find.dismiss()
+        } else if isWebMode {
+            isWebMode = false
+        } else {
+            model.path.removeLast()
+        }
+        return true
+    }
+
     init(article: Article) {
         self.article = article
         readerState = State(initialValue: ReaderModel(article: article))
@@ -80,15 +93,8 @@ struct ReaderView: View {
                 model.notePublished(content.publishedAt, for: article)
             }
         }
-        .onExitCommand {
-            if find.isVisible {
-                find.dismiss()
-            } else if isWebMode {
-                isWebMode = false
-            } else if !model.path.isEmpty {
-                model.path.removeLast()
-            }
-        }
+        .onEscapeKey(stepBack)
+        .onExitCommand { _ = stepBack() }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 ControlGroup {
@@ -249,7 +255,8 @@ struct ReaderContent: View {
                     .help("Cine a dat primul și cum a relatat fiecare redacție")
                 }
             }
-            .frame(maxWidth: 720, alignment: .leading)
+            // About 70 characters a line at every text size.
+            .frame(maxWidth: 720 * min(max(scale, 1), 1.3), alignment: .leading)
             .padding(.horizontal, 40)
             .padding(.bottom, 60)
             .frame(maxWidth: .infinity)

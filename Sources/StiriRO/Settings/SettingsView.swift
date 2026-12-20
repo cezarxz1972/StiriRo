@@ -45,7 +45,7 @@ struct SettingsView: View {
                         Text(interval.label).tag(interval)
                     }
                 }
-                Text("Nu se face nicio actualizare în fundal când fereastra e ascunsă, minimizată sau în modul Economie energie (în afară de verificarea opțională pentru alerte).")
+                Text("Nu se face nicio actualizare în fundal când fereastra e ascunsă, minimizată sau altă aplicație este în față (în afară de verificarea opțională pentru alerte). Modul Economie energie nu încetinește aplicația.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

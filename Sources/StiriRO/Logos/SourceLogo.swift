@@ -115,7 +115,7 @@ struct CustomSourceWordmark: View {
 
     private func plateColor(_ appearance: LogoAppearance) -> Color? {
         if colorScheme == .dark, appearance.isDarkArtwork { return .white }
-        if colorScheme == .light, appearance.isLightArtwork { return Theme.brand(source) }
+        if colorScheme == .light, appearance.isLightArtwork { return Theme.brandTile(source) }
         return nil
     }
 }
@@ -127,7 +127,7 @@ struct MonogramBadge: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-            .fill(Theme.brand(source).gradient)
+            .fill(Theme.brandTile(source).gradient)
             .overlay {
                 Text(source.monogram)
                     .font(.system(size: size * (source.monogram.count > 1 ? 0.42 : 0.55), weight: .bold, design: .rounded))
@@ -196,7 +196,7 @@ struct SourceMark: View {
         case .observator: .plate(Theme.brand(.observator))
         case .agerpres, .hotnews, .kanald: .plate(.white)
         // Custom logos: white artwork on its accent colour, everything else on a white tile.
-        default: LogoStore.appearance(for: source).isLightArtwork ? .plate(Theme.brand(source)) : .plate(.white)
+        default: LogoStore.appearance(for: source).isLightArtwork ? .plate(Theme.brandTile(source)) : .plate(.white)
         }
     }
 }

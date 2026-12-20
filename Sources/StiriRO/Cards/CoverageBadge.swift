@@ -1,9 +1,11 @@
 import StiriCore
 import SwiftUI
 
-/// "Acoperit de 3 surse" pill; opens the story with the outlet comparison expanded.
+/// "3 surse" pill; opens the story with the outlet comparison expanded.
 struct CoverageBadge: View {
     let story: RankedStory
+    /// Without logos, for a footer that is short on room.
+    var compact = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -11,13 +13,7 @@ struct CoverageBadge: View {
             Button {
                 model.openComparison(story.lead)
             } label: {
-                // Gives way to the byline first: full text, short text, then the count alone.
-                ViewThatFits(in: .horizontal) {
-                    label(logos: true, text: "Acoperit de \(story.sourceCount) surse")
-                    label(logos: true, text: "\(story.sourceCount) surse")
-                    label(logos: false, text: "\(story.sourceCount) surse")
-                    label(logos: false, text: "\(story.sourceCount)")
-                }
+                label(logos: !compact, text: "\(story.sourceCount) surse")
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(Theme.accent.opacity(0.12), in: .capsule)
