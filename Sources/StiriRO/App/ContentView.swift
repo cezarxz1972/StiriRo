@@ -14,7 +14,9 @@ struct ContentView: View {
             NavigationStack(path: $model.path) {
                 DetailView()
                     .navigationDestination(for: Article.self) { article in
-                        ReaderView(article: article)
+                        // The comparison panel swaps the article in place: a new identity per
+                        // article gives it a fresh reader, find bar and player.
+                        ReaderView(article: article).id(article.id)
                     }
             }
             .overlay(alignment: .top) {

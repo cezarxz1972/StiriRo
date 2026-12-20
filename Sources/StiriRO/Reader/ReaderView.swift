@@ -152,7 +152,7 @@ struct ReaderView: View {
     }
 }
 
-/// Scrollable article: header, lead image, body blocks, gallery and coverage comparison.
+/// Scrollable article: header, outlet comparison, lead image, body blocks and gallery.
 struct ReaderContent: View {
     let article: Article
     let reader: ReaderModel
@@ -200,6 +200,9 @@ struct ReaderContent: View {
 
                 ReaderByline(article: article, content: content)
                 ReaderRevisionNote(article: article)
+                if let story, story.sourceCount > 1 {
+                    StoryComparisonSection(article: article, story: story)
+                }
 
                 if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.
@@ -239,10 +242,11 @@ struct ReaderContent: View {
 
                 if let story, story.sourceCount > 1 {
                     Divider().padding(.vertical, 8)
-                    CoverageList(story: story) { other in
-                        if other.id != article.id { model.open(other) }
+                    Button("Compară relatările celor \(story.sourceCount) surse", systemImage: "square.stack.3d.up.fill") {
+                        model.openComparison(article)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(.bordered)
+                    .help("Cine a dat primul și cum a relatat fiecare redacție")
                 }
             }
             .frame(maxWidth: 720, alignment: .leading)
@@ -255,6 +259,10 @@ struct ReaderContent: View {
             withAnimation(.easeInOut(duration: 0.2)) {
                 proxy.scrollTo(ReaderFindModel.scrollID(match.segment), anchor: .center)
             }
+        }
+        .onChange(of: model.comparisonScrollRequest) {
+            guard model.currentArticle?.id == article.id else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(StoryComparisonSection.scrollID, anchor: .top) }
         }
         }
         .onAppear { find?.setSegments(findSegments) }

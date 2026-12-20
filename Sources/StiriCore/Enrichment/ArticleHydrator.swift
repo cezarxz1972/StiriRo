@@ -133,15 +133,15 @@ public actor ArticleHydrator {
 
     /// Whether a row still needs its page read: slug headline, no verified date, no byline
     /// (when wanted), or no / a non-editorial thumbnail (when wanted).
-    public static func needsHydration(_ article: Article, authors: Bool, images: Bool = false) -> Bool {
-        article.isPlaceholderTitle || !article.hasVerifiedDate || (authors && article.author == nil)
+    public static func needsHydration(_ article: Article, authors: Bool, images: Bool = false, summaries: Bool = false) -> Bool {
+        (summaries && article.summary.isEmpty) || article.isPlaceholderTitle || !article.hasVerifiedDate || (authors && article.author == nil)
             || (article.imageURL.map(PromoImageFilter.isPromo) ?? images)
     }
 
     /// Reads the pages of `articles` (in order), delivering each improved copy as soon as it is known.
-    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false,
+    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, summaries: Bool = false,
                         onHydrated: @escaping @Sendable (Article) async -> Void) async {
-        await hydrate(articles, authors: authors, images: images, relevance: nil) { result in
+        await hydrate(articles, authors: authors, images: images, summaries: summaries, relevance: nil) { result in
             await onHydrated(result.article)
         }
     }
@@ -149,12 +149,12 @@ public actor ArticleHydrator {
     /// Reads the pages of `articles` in order (4 at once, 6 s each). Without `relevance`, only rows
     /// that `needsHydration`; with it, every given row is read once for that query and the result
     /// says whether the article really mentions it (search false-positive eviction).
-    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?,
+    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, summaries: Bool = false, relevance: SearchQuery?,
                         onResult: @escaping @Sendable (HydrationResult) async -> Void) async {
         let key = relevance.map { "|" + SearchMatcher.terms($0.text).joined(separator: " ") + "|\($0.mode)" } ?? ""
         var seen = Set<String>()
         let queue = articles.filter { article in
-            (relevance != nil || Self.needsHydration(article, authors: authors, images: images))
+            (relevance != nil || Self.needsHydration(article, authors: authors, images: images, summaries: summaries))
                 && !attempted.contains(article.id + key) && seen.insert(article.id).inserted
         }
         guard !queue.isEmpty else { return }

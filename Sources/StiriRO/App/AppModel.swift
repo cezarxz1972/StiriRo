@@ -34,6 +34,16 @@ final class AppModel {
     private(set) var findRequest = 0
     func requestFind() { findRequest += 1 }
 
+    // MARK: Outlet comparison (see AppModel+Comparison)
+
+    /// Articles whose "Cine a dat primul" panel is open.
+    var expandedComparisons: Set<String> = []
+    /// Bumped by an `N surse` badge; the reader scrolls to the panel.
+    var comparisonScrollRequest = 0
+    /// Leads read from article pages for rows whose feed carries none.
+    var comparisonLeads: [String: String] = [:]
+    @ObservationIgnored let comparisonHydrator = ArticleHydrator()
+
     // MARK: Feed state
 
     private(set) var stories: [RankedStory] = []
@@ -367,7 +377,7 @@ final class AppModel {
         showPill(added > 0 ? "+\(added) \(added == 1 ? "știre nouă" : "știri noi")" : "Ești la zi · \(time)")
     }
 
-    private func showPill(_ text: String) {
+    func showPill(_ text: String) {
         refreshPill = text
         pillTask?.cancel()
         pillTask = Task { [weak self] in
@@ -840,6 +850,11 @@ final class AppModel {
         if path.last != article {
             path.append(article)
         }
+        recordOpened(article)
+    }
+
+    /// Marks the article read and adds it to the history.
+    func recordOpened(_ article: Article) {
         readIDs.insert(article.id)
         Task {
             await store?.recordRead(article)
@@ -882,6 +897,7 @@ final class AppModel {
 
     func story(containing article: Article) -> RankedStory? {
         stories.first { story in story.allArticles.contains { $0.id == article.id } }
+            ?? dateEdition.stories.first { story in story.allArticles.contains { $0.id == article.id } }
     }
 
     var currentArticle: Article? { path.last }
