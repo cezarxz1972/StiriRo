@@ -11,10 +11,16 @@ public actor ArticleContentService {
     }
 
     public func content(for article: Article) async throws -> ExtractedArticle {
-        if let cached = await store?.extracted(id: article.id), cached.method != .feedSummary, cached.isCurrentFormat {
-            return cached
+        let cached = await store?.extracted(id: article.id).flatMap { $0.method == .feedSummary ? nil : $0 }
+        if let cached, cached.isCurrentFormat { return cached }
+        let data: Data
+        do {
+            data = try await client.getData(article.url)
+        } catch {
+            // Offline: a copy from an older extractor or a restored backup is still readable.
+            if let cached, !Task.isCancelled { return cached }
+            throw error
         }
-        let data = try await client.getData(article.url)
         try Task.checkCancellation()
         let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         var extracted = ArticleExtractor.extract(
@@ -23,6 +29,8 @@ public actor ArticleContentService {
             fallbackTitle: article.title,
             fallbackSummary: article.summary
         )
+        // The page no longer gives its text (paywall, removed): keep the full copy we have.
+        if extracted.method == .feedSummary, let cached { return cached }
         if extracted.leadImageURL == nil { extracted.leadImageURL = article.imageURL }
         if extracted.title.isEmpty { extracted.title = article.title }
         if extracted.method != .feedSummary {

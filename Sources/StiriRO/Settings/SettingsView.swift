@@ -16,7 +16,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape") {
                 generalForm
             }
-            Tab("Stocare", systemImage: "internaldrive") {
+            Tab("Stocare & Backup", systemImage: "internaldrive") {
                 StorageSettingsView()
                     .frame(width: 560)
             }
@@ -68,7 +68,7 @@ struct SettingsView: View {
                 HStack {
                     Button("Golește istoricul", role: .destructive, action: model.clearHistory)
                 }
-                Text("Limitele de stocare și curățarea automată sunt în fila Stocare. Articolele salvate se păstrează mereu.")
+                Text("Limitele de stocare și curățarea automată sunt în fila Stocare & Backup. Articolele salvate se păstrează mereu.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

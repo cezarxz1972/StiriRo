@@ -1,7 +1,7 @@
 import StiriCore
 import SwiftUI
 
-/// Settings › Stocare: "Stocare & Curățare automată".
+/// Settings › Stocare & Backup.
 struct StorageSettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -45,6 +45,8 @@ struct StorageSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            BackupSection()
 
             Section {
                 HStack {
@@ -92,7 +94,8 @@ struct StorageSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
+        // Scrolls inside the window: taller than a 13" screen with every section shown.
+        .frame(height: 620)
         .task { await storage.refreshUsage() }
     }
 

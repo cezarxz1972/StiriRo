@@ -10,11 +10,11 @@ import Foundation
 public actor ArticleStore {
     public static let retention: TimeInterval = 7 * 24 * 3600
     /// Read markers kept (most recent first); keeps the database tiny.
-    public static let readLimit = 1000
+    public static let readLimit = 2000
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 6
+    static let schemaVersion = 7
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -99,6 +99,11 @@ public actor ArticleStore {
             // v6: user-added RSS / Atom sources. Additive: no existing row changes, and the six
             // built-in outlets keep their ids.
             try createCustomSourcesTable(db)
+        }
+        if version < 7 {
+            // v7: indexes for the library lists, per-outlet counts and cleanup, and the word list
+            // used for mid-word search. Additive: no row changes.
+            try addQueryIndexes(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -279,13 +284,10 @@ public actor ArticleStore {
         var seen = Set<String>()
         var found: [Article] = []
         let decode: (SQLiteDatabase.Row) -> Article? = { row in row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) } }
+        // Saved and opened stories are always in `catalog` too (the storage cap spares them).
         for table in ["articles", "catalog"] {
             let rows = (try? db.query("SELECT json FROM \(table) WHERE published >= ? AND published < ? LIMIT 5000", [.double(start), .double(end)], decode)) ?? []
             for article in rows where seen.insert(article.id).inserted { found.append(article) }
-        }
-        for table in ["saved", "history"] {
-            let rows = (try? db.query("SELECT json FROM \(table)", [], decode)) ?? []
-            for article in rows where day.contains(article.publishedAt) && seen.insert(article.id).inserted { found.append(article) }
         }
         return Array(applyingRevisions(applyingAuthors(DateArchiveProvider.filter(found, to: day)))
             .sorted { $0.publishedAt > $1.publishedAt }.prefix(limit))
@@ -316,8 +318,8 @@ public actor ArticleStore {
         // Revision metadata follows the feed cache, except for saved stories.
         try? db.execute("DELETE FROM revisions WHERE published < ? AND id NOT IN (SELECT id FROM saved)", [.double(cutoff)])
         try? db.execute("""
-            DELETE FROM revisions WHERE id NOT IN (SELECT id FROM saved)
-                AND id NOT IN (SELECT id FROM revisions ORDER BY published DESC LIMIT \(Self.revisionLimit))
+            DELETE FROM revisions WHERE id IN (SELECT id FROM revisions ORDER BY published DESC LIMIT -1 OFFSET \(Self.revisionLimit))
+                AND id NOT IN (SELECT id FROM saved)
             """)
         // "Looked, no byline" markers outlive the feed by far (only recent articles are ever
         // queued); found bylines stay, since they feed author search.
@@ -375,7 +377,7 @@ public actor ArticleStore {
 
     /// Keeps only the newest `readLimit` read markers.
     private func trimReads() {
-        try? db.execute("DELETE FROM reads WHERE id NOT IN (SELECT id FROM reads ORDER BY read DESC LIMIT \(Self.readLimit))")
+        try? db.execute("DELETE FROM reads WHERE id IN (SELECT id FROM reads ORDER BY read DESC LIMIT -1 OFFSET \(Self.readLimit))")
     }
 
     // MARK: Alerts

@@ -107,7 +107,7 @@ final class AppModel {
     private(set) var saved: [LibraryEntry] = []
     private(set) var history: [LibraryEntry] = []
     private(set) var savedIDs: Set<String> = []
-    /// Articles marked read (persisted per canonical URL, newest 1,000).
+    /// Articles marked read (persisted per canonical URL, newest 2,000).
     private(set) var readIDs: Set<String> = [] {
         didSet { if quickFilters.hideRead && readIDs != oldValue { applyFilters() } }
     }
@@ -190,6 +190,8 @@ final class AppModel {
     let contentService: ArticleContentService
     /// Disk usage, storage cap and automatic cache cleanup (Settings › Stocare).
     let storage: StorageModel
+    /// Backup file export / import (Settings › Stocare & Backup).
+    let backup = BackupModel()
     private let feedService = FeedService()
     private let rankingService = RankingService()
     private let defaults = UserDefaults.standard
@@ -967,6 +969,57 @@ final class AppModel {
         saved = await store.savedEntries()
         history = await store.historyEntries()
         savedIDs = Set(saved.map(\.id))
+    }
+
+    // MARK: Backup
+
+    var backupSettings: NewsBackup.Settings {
+        var settings = NewsBackup.Settings()
+        settings.refreshIntervalMinutes = refreshInterval.rawValue
+        settings.theme = "system"
+        settings.readerFontScale = readerFontScale
+        settings.hideNoise = hideNoise
+        settings.disabledSources = (defaults.stringArray(forKey: Keys.disabledSources) ?? []).sorted()
+        settings.maxStorageMB = storage.limit.rawValue
+        settings.autoClearInterval = storage.interval.rawValue
+        settings.quickFilters = .init(hardNewsOnly: quickFilters.hardNewsOnly, hideRead: quickFilters.hideRead)
+        return settings
+    }
+
+    /// Applies an already checked backup, then shows it everywhere: library, read marks, sources
+    /// (with their first articles and logos), alert rules and, when replacing, settings.
+    func restore(_ file: NewsBackup, mode: BackupImportMode) async throws -> BackupImportResult {
+        guard let store else { throw BackupError.database }
+        let result = try await store.importBackup(file, mode: mode)
+        await customSources.load()
+        customSources.onChange?([], [])
+        readIDs = await store.readIDs()
+        await reloadLibrary()
+        alertSettings = file.alerts.applied(to: alertSettings, mode: mode, sourceIDs: result.sourceIDs)
+        if mode == .replaceSettings {
+            apply(file.settings, sourceIDs: result.sourceIDs)
+            // Turning alerts on may ask for the system's permission.
+            if file.alerts.isEnabled != alertSettings.isEnabled { await setAlertsEnabled(file.alerts.isEnabled) }
+        }
+        Task {
+            await customSources.fetchMissingLogos()
+            if result.sourcesAdded > 0 { await refresh() }
+        }
+        return result
+    }
+
+    private func apply(_ settings: NewsBackup.Settings, sourceIDs: [String: String]) {
+        if let value = settings.refreshIntervalMinutes.flatMap(RefreshInterval.init(rawValue:)) { refreshInterval = value }
+        if let value = settings.readerFontScale, value.isFinite { readerFontScale = min(max(value, 0.8), 1.6) }
+        if let value = settings.hideNoise { hideNoise = value }
+        if let value = settings.maxStorageMB.flatMap(StorageLimit.init(rawValue:)) { storage.limit = value }
+        if let value = settings.autoClearInterval.flatMap(AutoClearInterval.init(rawValue:)) { storage.interval = value }
+        if let value = settings.quickFilters { quickFilters = QuickFilters(hardNewsOnly: value.hardNewsOnly, hideRead: value.hideRead) }
+        if let disabled = settings.disabledSources {
+            let all = Set(allSources)
+            let visible = all.subtracting(disabled.compactMap { NewsSource(rawValue: sourceIDs[$0] ?? $0) })
+            if !visible.isEmpty { enabledSources = visible }
+        }
     }
 
     func openInSafari(_ article: Article) {
