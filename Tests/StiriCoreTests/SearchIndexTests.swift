@@ -5,7 +5,7 @@ import Testing
 @Suite("Compact FTS5 search index")
 struct SearchIndexTests {
     private func makeURL() -> URL {
-        URL.temporaryDirectory.appending(path: "stiri-index-\(UUID().uuidString)/db.sqlite")
+        TestFolder.root.appending(path: "stiri-index-\(UUID().uuidString)/db.sqlite")
     }
 
     private func article(_ title: String, _ source: NewsSource = .digi24, summary: String = "", author: String? = nil,

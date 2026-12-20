@@ -45,7 +45,7 @@ struct CacheMaintenanceTests {
 
     @Test("Thumbnails unused for 3 days are evicted; the size cap evicts least recently used")
     func thumbnailTTL() throws {
-        let directory = URL.temporaryDirectory.appending(path: "stiri-janitor-\(UUID().uuidString)")
+        let directory = TestFolder.root.appending(path: "stiri-janitor-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let blob = Data(repeating: 1, count: 1000)
         func write(_ name: String, daysAgo: Double) throws {
@@ -70,7 +70,7 @@ struct CacheMaintenanceTests {
 
     @Test("Stale temporary files go; the image folder and fresh files stay")
     func staleFiles() throws {
-        let root = URL.temporaryDirectory.appending(path: "stiri-root-\(UUID().uuidString)")
+        let root = TestFolder.root.appending(path: "stiri-root-\(UUID().uuidString)")
         let images = root.appending(path: "Images")
         try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
         let stale = root.appending(path: "download.tmp")
@@ -89,7 +89,7 @@ struct CacheMaintenanceTests {
 
     @Test("A cleanup pass trims images, clears HTTP/web, prunes old unsaved bodies, keeps saved, records the time")
     func fullPass() async throws {
-        let base = URL.temporaryDirectory.appending(path: "stiri-maint-\(UUID().uuidString)")
+        let base = TestFolder.root.appending(path: "stiri-maint-\(UUID().uuidString)")
         let store = try ArticleStore(fileURL: base.appending(path: "db.sqlite"))
         let images = base.appending(path: "Images")
         try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)

@@ -43,7 +43,7 @@ struct ListingDateTests {
 
     @Test("Schema v8 re-reads guessed days and decodes stored teasers")
     func migration() async throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: "v8-\(UUID().uuidString).sqlite")
+        let file = TestFolder.root.appending(path: "v8-\(UUID().uuidString).sqlite")
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path() + suffix) } }
         let guessed = ArticleListingParser.article(url: URL(string: "https://www.kanald.ro/cu-cat-cresc-pensiile-20552537")!, title: "Cu cât cresc pensiile",
                                                    summary: "c&acirc;t cresc", imageURL: nil, published: now, author: nil, source: .kanald, precision: .day)
@@ -60,5 +60,18 @@ struct ListingDateTests {
         #expect(await reopened.storedDate(id: dated.id)?.precision == .day)
         let texts = try raw.query("SELECT summary_norm FROM catalog WHERE id = ?", [.text(guessed.id)]) { $0.text(0) }
         #expect(texts == ["cat cresc"])
+    }
+
+    @Test("A card wrapped in one link gives its heading, not the photo credit and date around it")
+    func cardHeading() throws {
+        let link = "https://stirileprotv.ro/stiri/actualitate/bucurestiul-ar-putea-introduce-noi-restrictii-de-circulatie.html"
+        let html = """
+            <article><a href="\(link)"><div class="article-source">Shutterstock</div>
+            <h2>Bucureștiul ar putea introduce noi restricții de circulație</h2>
+            <time datetime="2026-12-20T17:46:46+02:00">20-12-2026 | 17:46</time></a></article>
+            """
+        let item = try #require(ArticleListingParser.items(html: html, source: .protv).first)
+        #expect(item.title == "Bucureștiul ar putea introduce noi restricții de circulație")
+        #expect(item.published?.precision == .second)
     }
 }

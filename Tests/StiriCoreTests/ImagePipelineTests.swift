@@ -56,7 +56,7 @@ struct ImagePipelineTests {
 
     @Test("Disk cache evicts least-recently-used files beyond its byte limit")
     func diskLRU() async throws {
-        let directory = URL.temporaryDirectory.appending(path: "stiri-img-\(UUID().uuidString)")
+        let directory = TestFolder.root.appending(path: "stiri-img-\(UUID().uuidString)")
         let disk = DiskImageCache(directory: directory, byteLimit: 2500)
         let blob = Data(repeating: 7, count: 1000)
         for index in 0..<5 {

@@ -548,7 +548,7 @@ struct CustomSourcesTests {
     // MARK: Persistence & search
 
     private func makeStore() throws -> ArticleStore {
-        try ArticleStore(fileURL: URL.temporaryDirectory.appending(path: "stiri-custom-\(UUID().uuidString)/db.sqlite"))
+        try ArticleStore(fileURL: TestFolder.root.appending(path: "stiri-custom-\(UUID().uuidString)/db.sqlite"))
     }
 
     @Test("SQLite: upsert / edit / delete of custom sources; built-in rows untouched")
@@ -613,7 +613,7 @@ struct CustomSourcesTests {
 
     @Test("Logo files live in their own folder and are removed with the source")
     func logoStorage() throws {
-        let storage = CustomLogoStorage(directory: URL.temporaryDirectory.appending(path: "logos-\(UUID().uuidString)", directoryHint: .isDirectory))
+        let storage = CustomLogoStorage(directory: TestFolder.root.appending(path: "logos-\(UUID().uuidString)", directoryHint: .isDirectory))
         let name = CustomLogoStorage.filename(for: "custom:g4media-ro", logoURL: URL(string: "https://g4media.ro/logo.png"))
         #expect(name.hasPrefix("g4media-ro-") && name.hasSuffix(".png"))
         try storage.write(Data([1, 2, 3]), filename: name)

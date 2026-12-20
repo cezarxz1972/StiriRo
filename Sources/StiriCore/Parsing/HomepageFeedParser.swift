@@ -36,11 +36,23 @@ public enum HomepageFeedParser {
     /// Longest visible text of any `<a href="URL">…</a>` and where it is, keyed by absolute URL.
     static func anchorTitles(html: String, source: NewsSource) -> [String: (text: String, location: String.Index)] {
         var titles: [String: (text: String, location: String.Index)] = [:]
+        var headings = Set<String>()
         for match in html.matches(of: /<a\b[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/.dotMatchesNewlines()) {
             guard let url = URL(string: String(match.output.1), relativeTo: source.homepageURL)?.absoluteURL else { continue }
             // Widgets glue the time onto the headline ("21:55 Titlu", "Titlu 21:37").
-            let text = ListingTitle.clean(HTMLText.plainText(String(match.output.2)))
-            guard !text.isEmpty, text.count > (titles[url.absoluteString]?.text.count ?? 0) else { continue }
+            let inner = match.output.2
+            // A whole card inside one link (Știrile ProTV) also holds the photo credit and the
+            // date: its heading is the headline, and no longer text replaces it.
+            if let heading = inner.firstMatch(of: /<h[1-4]\b[^>]*>(.*?)<\/h[1-4]>/.dotMatchesNewlines().ignoresCase()) {
+                let text = ListingTitle.clean(HTMLText.plainText(String(heading.output.1)))
+                if text.count >= 15 {
+                    if headings.insert(url.absoluteString).inserted { titles[url.absoluteString] = (text, match.range.lowerBound) }
+                    continue
+                }
+            }
+            let text = ListingTitle.clean(HTMLText.plainText(String(inner)))
+            guard !text.isEmpty, !headings.contains(url.absoluteString),
+                  text.count > (titles[url.absoluteString]?.text.count ?? 0) else { continue }
             titles[url.absoluteString] = (text, match.range.lowerBound)
         }
         return titles

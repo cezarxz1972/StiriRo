@@ -75,7 +75,7 @@ struct DatabaseBenchmarkTests {
 
     @Test("Prefix, phrase, author, substring and date queries: correct, fast, and never a table scan", .timeLimit(.minutes(5)))
     func benchmark() async throws {
-        let folder = URL.temporaryDirectory.appending(path: "newsro-bench-\(UUID().uuidString)")
+        let folder = TestFolder.root.appending(path: "newsro-bench-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try await Self.filledStore(at: folder.appending(path: "bench.sqlite"))
         let all = (0..<Self.count).map(Self.article)
@@ -150,7 +150,7 @@ struct DatabaseBenchmarkTests {
 
     @Test("Every lookup column the app filters or sorts by has an index")
     func indexes() async throws {
-        let folder = URL.temporaryDirectory.appending(path: "newsro-index-\(UUID().uuidString)")
+        let folder = TestFolder.root.appending(path: "newsro-index-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "a.sqlite")
         let store = try ArticleStore(fileURL: url)
@@ -168,7 +168,7 @@ struct DatabaseBenchmarkTests {
 
     @Test("Re-running every migration over a full database changes no row", arguments: 0...6)
     func migrationsAreIdempotent(from version: Int) async throws {
-        let folder = URL.temporaryDirectory.appending(path: "newsro-migrate-\(UUID().uuidString)")
+        let folder = TestFolder.root.appending(path: "newsro-migrate-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "a.sqlite")
         let store = try ArticleStore(fileURL: url)

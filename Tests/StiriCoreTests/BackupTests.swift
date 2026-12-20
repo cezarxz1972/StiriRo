@@ -7,7 +7,7 @@ struct BackupTests {
     static let now = Date(timeIntervalSince1970: 1_797_776_000.25)
 
     static func temporaryStore() throws -> (ArticleStore, URL) {
-        let folder = URL.temporaryDirectory.appending(path: "newsro-backup-\(UUID().uuidString)")
+        let folder = TestFolder.root.appending(path: "newsro-backup-\(UUID().uuidString)")
         return (try ArticleStore(fileURL: folder.appending(path: "a.sqlite")), folder)
     }
 

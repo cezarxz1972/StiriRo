@@ -7,7 +7,7 @@ import Testing
 @Suite("Verified dates, listing hygiene and search relevance")
 struct DateCertaintyTests {
     static func makeStore() throws -> ArticleStore {
-        let url = URL.temporaryDirectory.appending(path: "stiri-dates-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-dates-\(UUID().uuidString)/db.sqlite")
         return try ArticleStore(fileURL: url)
     }
 

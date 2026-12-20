@@ -140,7 +140,7 @@ struct SearchMatchingTests {
 
     @Test("Local archive search has no date cutoff and sees enriched authors")
     func localStore() async throws {
-        let url = URL.temporaryDirectory.appending(path: "stiri-search-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-search-\(UUID().uuidString)/db.sqlite")
         let store = try ArticleStore(fileURL: url)
         let ancient = article("Alegeri prezidențiale 2014", .agerpres, hoursAgo: 24 * 365 * 12)
         await store.storeArchive([ancient])
@@ -217,7 +217,7 @@ struct AuthorTests {
 
     @Test("Enriched bylines persist and are applied to cached articles")
     func persistence() async throws {
-        let url = URL.temporaryDirectory.appending(path: "stiri-authors-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-authors-\(UUID().uuidString)/db.sqlite")
         let store = try ArticleStore(fileURL: url)
         let a = Fixture.article("Știre cu autor", source: .observator, hoursAgo: 1)
         let b = Fixture.article("Știre fără autor", source: .kanald, hoursAgo: 1)
