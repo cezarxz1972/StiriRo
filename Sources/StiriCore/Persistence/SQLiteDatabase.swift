@@ -79,7 +79,9 @@ final class SQLiteDatabase {
         ((try? query(sql, values) { Int($0.double(0)) })?.first) ?? 0
     }
 
+    /// Inside another transaction `body` simply joins it.
     func transaction(_ body: () throws -> Void) throws {
+        guard sqlite3_get_autocommit(handle) != 0 else { return try body() }
         try execute("BEGIN IMMEDIATE")
         do {
             try body()

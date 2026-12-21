@@ -48,6 +48,35 @@ final class CustomSourcesModel {
         await reloadCounts()
     }
 
+    /// A sync added, changed or removed definitions. Logos are per Mac: a new source fetches its own.
+    func reloadAfterSync() async {
+        guard let store else { return }
+        let known = Set(sources.map(\.id))
+        // Without the orphan pass of `load()`, which could race the logos fetched below.
+        sources = await store.customSources()
+        CustomSourceRegistry.shared.replaceAll(sources)
+        await reloadCounts()
+        logoRevision += 1
+        LogoStore.invalidateCustomLogos()
+        let added = sources.filter { !known.contains($0.id) }
+        onChange?([], [])
+        Task { [weak self] in
+            for source in added where source.logoFilename == nil {
+                guard let self, let logo = source.logoURL else { continue }
+                await self.restoreLogo(of: source, from: logo)
+            }
+        }
+    }
+
+    /// Keeps the definition's date: a logo file is not an edit worth syncing back.
+    private func restoreLogo(of source: CustomSource, from logo: URL) async {
+        let updated = await attachLogo(to: source, candidates: [LogoCandidate(url: logo, kind: .touchIcon)])
+        guard updated.logoFilename != nil, let index = sources.firstIndex(where: { $0.id == source.id }) else { return }
+        sources[index].logoFilename = updated.logoFilename
+        CustomSourceRegistry.shared.upsert(sources[index])
+        await store?.storeLogoFilename(updated.logoFilename, forSource: source.id)
+    }
+
     func reloadCounts() async {
         articleCounts = await store?.customSourceArticleCounts() ?? [:]
     }

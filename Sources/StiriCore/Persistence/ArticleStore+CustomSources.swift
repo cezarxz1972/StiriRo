@@ -38,6 +38,11 @@ extension ArticleStore {
 
     /// Inserts or updates one source (all fields).
     public func upsertCustomSource(_ source: CustomSource) {
+        putCustomSource(source)
+        noteChange(.source, source.id)
+    }
+
+    func putCustomSource(_ source: CustomSource) {
         try? db.execute("""
             INSERT INTO custom_sources (id, name, feed_url, site_url, logo_url, logo_filename, accent_hex, is_wordpress, is_enabled, added_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -51,9 +56,16 @@ extension ArticleStore {
              .double(source.addedAt.timeIntervalSince1970)])
     }
 
+    /// The logo file belongs to this Mac: storing it is not an edit of the definition.
+    public func storeLogoFilename(_ filename: String?, forSource id: String) {
+        try? db.execute("UPDATE custom_sources SET logo_filename = ? WHERE id = ?", [filename.map(SQLiteDatabase.Value.text) ?? .null, .text(id)])
+    }
+
     /// Removes the definition. With `removeCachedArticles`, also its unsaved feed cache and
     /// search-index rows (saved stories and reading history always stay).
     public func deleteCustomSource(id: String, removeCachedArticles: Bool) {
+        let date = syncDate(.source, id) ?? customSources().first { $0.id == id }?.addedAt
+        defer { noteDeletion(.source, id, of: date) }
         try? db.transaction {
             try db.execute("DELETE FROM custom_sources WHERE id = ?", [.text(id)])
             guard removeCachedArticles else { return }

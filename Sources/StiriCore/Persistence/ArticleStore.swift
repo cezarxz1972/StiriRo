@@ -25,6 +25,8 @@ public actor ArticleStore {
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
     let fileURL: URL
+    /// See ArticleStore+Sync.
+    var syncObserver: (@Sendable () -> Void)?
 
     public init(fileURL: URL) throws {
         try FileManager.default.createDirectory(
@@ -109,10 +111,11 @@ public actor ArticleStore {
             try createSmartFoldersTable(db)
         }
         if version < 9 {
-            // v9: conditional-request values per URL (feed validators move here from `meta`) and the
-            // entity index of „Dosare". Additive: article rows gain one nullable marker column.
+            // v9: conditional-request values per URL (feed validators move here from `meta`), the
+            // entity index of „Dosare" and the sync clock. Additive: article rows gain one nullable marker column.
             try createHTTPValidatorsTable(db)
             try createEntityTables(db)
+            try createSyncStateTable(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -354,6 +357,7 @@ public actor ArticleStore {
                         [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         try? db.execute("DELETE FROM sent_alerts WHERE sent < ?", [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         trimReads()
+        pruneSyncState(now: now)
         pruneHTTPValidators(now: now)
         // Plain-text bodies of unsaved articles: rolling 7 days / 150 articles.
         pruneBodies(now: now)
@@ -373,17 +377,38 @@ public actor ArticleStore {
         indexMetadata([article])
         // Saved stories keep their full text searchable permanently.
         if let extracted = extracted(id: article.id) { indexBody(extracted, for: article) }
+        noteChange(.saved, article.id)
     }
-    public func unsave(id: String) { try? db.execute("DELETE FROM saved WHERE id = ?", [.text(id)]) }
+    public func unsave(id: String) {
+        let date = rowDate(id: id, table: "saved")
+        try? db.execute("DELETE FROM saved WHERE id = ?", [.text(id)])
+        noteDeletion(.saved, id, of: date)
+    }
     /// Opening an article: adds it to the history and marks it read.
     public func recordRead(_ article: Article, at date: Date = .now) {
         put(article, table: "history", date: date)
         indexMetadata([article])
+        noteChange(.history, article.id)
         markRead(id: article.id, at: date)
     }
-    public func removeFromHistory(id: String) { try? db.execute("DELETE FROM history WHERE id = ?", [.text(id)]) }
+    public func removeFromHistory(id: String) {
+        let date = rowDate(id: id, table: "history")
+        try? db.execute("DELETE FROM history WHERE id = ?", [.text(id)])
+        noteDeletion(.history, id, of: date)
+    }
     /// Empties the history list; read markers stay so cards remain dimmed.
-    public func clearHistory() { try? db.execute("DELETE FROM history") }
+    public func clearHistory() {
+        let dates = (try? db.query("SELECT id, date FROM history") { row in row.text(0).map { ($0, Date(timeIntervalSince1970: row.double(1))) } }) ?? []
+        try? db.transaction {
+            try db.execute("DELETE FROM history")
+            for (id, date) in dates { noteDeletion(.history, id, of: date, notify: false) }
+        }
+        syncObserver?()
+    }
+
+    private func rowDate(id: String, table: String) -> Date? {
+        (try? db.query("SELECT date FROM \(table) WHERE id = ?", [.text(id)]) { Date(timeIntervalSince1970: $0.double(0)) })?.first
+    }
 
     // MARK: Read / unread
 
@@ -399,10 +424,13 @@ public actor ArticleStore {
     public func markRead(id: String, at date: Date = .now) {
         try? db.execute("INSERT OR REPLACE INTO reads (id, read) VALUES (?, ?)", [.text(id), .double(date.timeIntervalSince1970)])
         trimReads()
+        noteChange(.read, id)
     }
 
     public func markUnread(id: String) {
+        let date = readDate(id: id)
         try? db.execute("DELETE FROM reads WHERE id = ?", [.text(id)])
+        noteDeletion(.read, id, of: date)
     }
 
     /// Keeps only the newest `readLimit` read markers.
@@ -418,7 +446,14 @@ public actor ArticleStore {
         return settings
     }
 
+    /// Storing the rules already stored (after a launch or a sync) is not a change.
     public func storeAlertSettings(_ settings: AlertSettings) {
+        guard settings != alertSettings() else { return }
+        putAlertSettings(settings)
+        noteChange(.alerts, SyncPayload.alertsID)
+    }
+
+    func putAlertSettings(_ settings: AlertSettings) {
         guard let data = try? encoder.encode(settings) else { return }
         try? db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('alertSettings', ?)", [.blob(data)])
     }
@@ -467,7 +502,7 @@ public actor ArticleStore {
         return entries.map { LibraryEntry(article: revised[$0.article.id] ?? $0.article, date: $0.date) }
     }
 
-    private func put(_ article: Article, table: String, date: Date) {
+    func put(_ article: Article, table: String, date: Date) {
         guard let data = try? encoder.encode(article) else { return }
         try? db.execute(
             "INSERT OR REPLACE INTO \(table) (id, date, json) VALUES (?, ?, ?)",

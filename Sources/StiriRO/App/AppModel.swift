@@ -161,7 +161,7 @@ final class AppModel {
     var quickFilters = QuickFilters() {
         didSet {
             guard quickFilters != oldValue else { return }
-            if quickFilters.hideClickbait != oldValue.hideClickbait { defaults.set(quickFilters.hideClickbait, forKey: Keys.hideClickbait) }
+            if quickFilters.hideClickbait != oldValue.hideClickbait { persist(.bool(quickFilters.hideClickbait), forKey: Keys.hideClickbait) }
             applyFilters()
         }
     }
@@ -197,14 +197,14 @@ final class AppModel {
 
     var refreshInterval: RefreshInterval {
         didSet {
-            defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
+            persist(.number(Double(refreshInterval.rawValue)), forKey: Keys.refreshInterval)
             scheduleAutoRefresh()
             scheduleAlertChecks()
         }
     }
     var hideNoise: Bool {
         didSet {
-            defaults.set(hideNoise, forKey: Keys.hideNoise)
+            persist(.bool(hideNoise), forKey: Keys.hideNoise)
             applyFilters()
         }
     }
@@ -212,12 +212,12 @@ final class AppModel {
         didSet {
             // Stored as the disabled set so sources added in later versions start enabled.
             let disabled = Set(NewsSource.allCases).subtracting(enabledSources)
-            defaults.set(disabled.map(\.rawValue), forKey: Keys.disabledSources)
+            persist(.strings(disabled.map(\.rawValue).sorted()), forKey: Keys.disabledSources)
             applyFilters()
         }
     }
     var readerFontScale: Double {
-        didSet { defaults.set(readerFontScale, forKey: Keys.readerFontScale) }
+        didSet { persist(.number(readerFontScale), forKey: Keys.readerFontScale) }
     }
 
     // MARK: Custom RSS sources
@@ -232,6 +232,13 @@ final class AppModel {
         return NewsSource.allCases
     }
 
+    // MARK: Sync (see AppModel+Sync)
+
+    /// Settings › Sincronizare & Backup.
+    let sync: SyncModel
+    /// Set while a sync's changes are applied: they are not changes made here.
+    @ObservationIgnored var isApplyingSync = false
+
     // MARK: Services
 
     let store: ArticleStore?
@@ -240,7 +247,7 @@ final class AppModel {
     let storage: StorageModel
     private let feedService: FeedService
     private let rankingService = RankingService()
-    private let defaults = UserDefaults.standard
+    let defaults = UserDefaults.standard
     private var cachedArticles: [Article] = []
     private var homepageSlugs: [NewsSource: [String]] = [:]
     @ObservationIgnored private var autoRefreshTask: Task<Void, Never>?
@@ -265,7 +272,7 @@ final class AppModel {
     @ObservationIgnored private var lastCatchUpAt: Date?
     @ObservationIgnored private var alertSchedule: BackgroundAlertSchedule?
 
-    private enum Keys {
+    enum Keys {
         static let refreshInterval = "refreshInterval"
         static let hideNoise = "hideNoise"
         static let enabledSources = "enabledSources"
@@ -286,6 +293,7 @@ final class AppModel {
         search = SearchModel(store: store)
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
+        sync = SyncModel(store: store)
 
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
@@ -308,7 +316,7 @@ final class AppModel {
         notifications.onOpenSummary = { [weak self] in self?.openAlertSummary() }
         customSources.onChange = { [weak self] added, articles in self?.customSourcesChanged(added: added, articles: articles) }
         // A due cleanup runs (at most 3 s) before NewsRo quits.
-        AppDelegate.beforeTerminate = { [weak self] in await self?.storage.runBeforeTermination() }
+        AppDelegate.beforeTerminate = { [weak self] in await self?.finishBeforeTermination() }
     }
 
     // MARK: Lifecycle
@@ -338,6 +346,24 @@ final class AppModel {
         await refresh()
         scheduleAutoRefresh()
         await refreshLatest()
+        await connectSync()
+    }
+
+    /// Quitting: a change still waiting to be synced is written, then a due cleanup runs, each
+    /// within its own few seconds.
+    private func finishBeforeTermination() async {
+        // A race, not a task group: a folder that does not answer must not hold up quitting.
+        let (finished, continuation) = AsyncStream<Void>.makeStream()
+        Task { [sync] in
+            await sync.flushPending()
+            continuation.finish()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            continuation.finish()
+        }
+        for await _ in finished {}
+        await storage.runBeforeTermination()
     }
 
     /// Fetches all outlets concurrently; failures fall back to the local cache without alerts.
@@ -702,6 +728,8 @@ final class AppModel {
         } else {
             pauseEnrichment()
             cancelEntityIndexing()
+            // Written now instead of leaving its countdown running in the background.
+            Task { [weak self] in await self?.sync.flushPending() }
             cancelAutoRefresh()
         }
         scheduleLatestAutoRefresh()
@@ -1001,6 +1029,11 @@ final class AppModel {
     func noteMarkedRead(_ ids: [String]) {
         guard !ids.isEmpty else { return }
         readIDs.formUnion(ids)
+    }
+
+    /// Read markers replaced by a sync.
+    func reloadReads(_ ids: Set<String>) {
+        if ids != readIDs { readIDs = ids }
     }
 
     // MARK: Read / unread
