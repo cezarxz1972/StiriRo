@@ -139,6 +139,10 @@ final class AppModel {
     var smartFolderDraft: SmartFolderDraft?
     @ObservationIgnored var smartFolderCountTask: Task<Void, Never>?
 
+    // MARK: Entity dossiers (see AppModel+Entities)
+
+    @ObservationIgnored var entityIndexTask: Task<Void, Never>?
+
     // MARK: Breaking acum / Subiectele zilei (see AppModel+Trends)
 
     /// Computed once per ranking pass, locally; nothing runs in between.
@@ -155,7 +159,11 @@ final class AppModel {
     // MARK: Quick filters (Latest and Astăzi)
 
     var quickFilters = QuickFilters() {
-        didSet { if quickFilters != oldValue { applyFilters() } }
+        didSet {
+            guard quickFilters != oldValue else { return }
+            if quickFilters.hideClickbait != oldValue.hideClickbait { defaults.set(quickFilters.hideClickbait, forKey: Keys.hideClickbait) }
+            applyFilters()
+        }
     }
 
     // MARK: Briefing
@@ -262,6 +270,7 @@ final class AppModel {
         static let hideNoise = "hideNoise"
         static let enabledSources = "enabledSources"
         static let disabledSources = "disabledSources"
+        static let hideClickbait = "hideClickbait"
         static let readerFontScale = "readerFontScale"
         /// Read by the app delegate: keep running without a window for background alerts.
         static let keepRunningForAlerts = "keepRunningForAlerts"
@@ -285,6 +294,7 @@ final class AppModel {
         ])
         refreshInterval = RefreshInterval(rawValue: defaults.integer(forKey: Keys.refreshInterval)) ?? .thirty
         hideNoise = defaults.bool(forKey: Keys.hideNoise)
+        quickFilters = QuickFilters(hideClickbait: defaults.bool(forKey: Keys.hideClickbait))
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
@@ -418,6 +428,7 @@ final class AppModel {
         // New rows are in the index: folder badges are recounted once, in SQLite.
         refreshSmartFolderCounts()
         scheduleEnrichment()
+        scheduleEntityIndexing()
         await reloadSourceHealth()
         await evaluateAlerts()
     }
@@ -686,9 +697,11 @@ final class AppModel {
         if isBackgroundWorkAllowed {
             // Restarted only after a pause; new work (refresh, cards on screen) starts it itself.
             if enrichmentPaused { runEnrichment() }
+            if started, new != previous { scheduleEntityIndexing() }
             if autoRefreshTask == nil { scheduleAutoRefresh() }
         } else {
             pauseEnrichment()
+            cancelEntityIndexing()
             cancelAutoRefresh()
         }
         scheduleLatestAutoRefresh()

@@ -129,6 +129,7 @@ struct TopicResults: View {
             SectionHeader(title: topic.display,
                           subtitle: "\(topic.articleCount) articole · \(topic.outletCount) redacții · ultimele 24 de ore")
             Spacer()
+            DossierButton(text: topic.display)
             Button("Toate știrile", systemImage: "xmark.circle.fill") { model.clearTopic() }
                 .buttonStyle(.bordered)
                 .help("Renunță la filtrul de subiect")

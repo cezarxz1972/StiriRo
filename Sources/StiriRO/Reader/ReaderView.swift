@@ -300,6 +300,8 @@ struct ReaderContent: View {
                     FallbackNotice(article: article)
                 }
 
+                if reader.phase != .loading { EntityStrip(article: article, content: content) }
+
                 if let story, story.sourceCount > 1 {
                     Divider().padding(.vertical, 8)
                     CoverageList(
