@@ -55,6 +55,9 @@ struct ContentView: View {
                 OpenURLReaderSheet(opensInNewTab: newTab)
             }
         }
+        .sheet(item: $model.smartFolderDraft) { draft in
+            SmartFolderEditor(draft: draft)
+        }
         .frame(minWidth: 820, minHeight: 560)
         .task { await model.start() }
         .onAppear {

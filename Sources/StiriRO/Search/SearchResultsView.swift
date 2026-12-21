@@ -176,6 +176,11 @@ struct SearchResultsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
+                // Pins this query (or author filter) and the outlet chip as a live local folder.
+                Button("Salvează ca dosar inteligent", systemImage: "folder.badge.plus") { model.saveSearchAsSmartFolder() }
+                    .buttonStyle(.bordered)
+                    .help("Salvează căutarea în bara laterală, la „Dosare inteligente”: se actualizează local, fără interogări noi")
             }
         }
         .padding(.top, 22)

@@ -312,7 +312,7 @@ struct ReadStateAndCitationTests {
         #expect(await reopened.readIDs() == [article.id])
     }
 
-    @Test("Read history is bounded to the newest 1,000 items")
+    @Test("Read history is bounded to the newest readLimit items")
     func bounded() async throws {
         let (store, _) = try makeStore()
         for index in 0..<(ArticleStore.readLimit + 25) {

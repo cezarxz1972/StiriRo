@@ -17,10 +17,15 @@ struct TodayView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FeedMetrics.spacing) {
                 Masthead(isRefreshing: model.isRefreshing)
+                // Local analysis of the stories already on screen (no network, no animation).
+                BreakingBanner()
+                TopicsBar()
                 SourceStatusBanner()
                 QuickFilterBar()
 
-                if layout.isEmpty {
+                if let topic = model.selectedTopic {
+                    TopicResults(topic: topic, metrics: metrics)
+                } else if layout.isEmpty {
                     if model.quickFilters.isActive && !model.stories.isEmpty {
                         ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
                                                description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
