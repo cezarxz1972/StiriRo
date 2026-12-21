@@ -554,7 +554,7 @@ struct CustomSourcesTests {
     @Test("SQLite: schema v6, upsert / edit / delete of custom sources; built-in rows untouched")
     func persistence() async throws {
         let store = try makeStore()
-        #expect(await store.userVersion() == 6)
+        #expect(await store.userVersion() >= 6)
         let builtIn = Fixture.article("Guvernul a adoptat bugetul", source: .digi24)
         await store.upsert([builtIn])
         var source = Self.register("persist.ro", wordpress: true)

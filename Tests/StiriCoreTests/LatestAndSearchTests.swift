@@ -228,7 +228,7 @@ struct AuthorTests {
         #expect(lookup[a.id] == .some("Iulia Pop"))
         #expect(lookup[b.id] == .some(nil))
         #expect(lookup["missing"] == nil)
-        let cached = await store.cachedArticles()
+        let cached = await store.cachedArticles(now: Fixture.captureDate)
         #expect(cached.first { $0.id == a.id }?.author == "Iulia Pop")
     }
 }

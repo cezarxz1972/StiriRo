@@ -16,9 +16,10 @@ struct ArticleStoreTests {
         let old = Fixture.article("Știre veche", source: .protv, hoursAgo: 24 * 8)
         await store.upsert([fresh, old])
         await store.prune(now: Fixture.captureDate)
-        let cached = await store.cachedArticles()
+        // Read at the fixtures' capture time so the test never expires with the calendar.
+        let cached = await store.cachedArticles(now: Fixture.captureDate)
         #expect(cached.contains { $0.id == fresh.id })
-        let all = await store.cachedArticles()
+        let all = await store.cachedArticles(now: Fixture.captureDate)
         #expect(!all.contains { $0.id == old.id })
     }
 
