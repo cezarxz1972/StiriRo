@@ -120,7 +120,7 @@ final class AppModel {
 
     private(set) var saved: [LibraryEntry] = []
     private(set) var history: [LibraryEntry] = []
-    private(set) var savedIDs: Set<String> = []
+    var savedIDs: Set<String> = []
     /// Articles marked read (persisted per canonical URL, newest 1,000).
     private(set) var readIDs: Set<String> = [] {
         didSet { if quickFilters.hideRead && readIDs != oldValue { applyFilters() } }

@@ -2,6 +2,12 @@ import Foundation
 
 /// A multi-day story timeline ("Evoluția subiectului" / "Cronologie").
 public struct StoryTimeline: Sendable, Hashable {
+    public init(query: String, days: [Day], order: Order) {
+        self.query = query
+        self.days = days
+        self.order = order
+    }
+
     public enum Order: String, CaseIterable, Sendable, Identifiable {
         case newestFirst, oldestFirst
         public var id: String { rawValue }
