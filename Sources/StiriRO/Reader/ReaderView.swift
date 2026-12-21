@@ -192,6 +192,10 @@ struct ReaderView: View {
             }
             Divider()
             Button("Copiază link", systemImage: "link") { model.copyLink(article) }
+            Button("Verifică arhiva Wayback", systemImage: "clock.arrow.circlepath") {
+                Task { await reader.checkWayback(using: model.wayback) }
+            }
+            .help("Caută o copie arhivată pe web.archive.org (pagini șterse sau mutate)")
             if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
                 Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
             }
@@ -254,6 +258,11 @@ struct ReaderContent: View {
 
                 ReaderByline(article: article, content: content)
                 ReaderRevisionNote(article: article, revision: reader.revision)
+                if let snapshot = reader.archivedSnapshot {
+                    ArchivedCopyBanner(snapshot: snapshot)
+                } else if reader.offersWayback || reader.wayback != .idle {
+                    WaybackCard(article: article, reader: reader)
+                }
 
                 if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.
@@ -397,4 +406,111 @@ struct FallbackNotice: View {
 struct WebModeTarget: Hashable {
     var url: URL
     var blocking: VideoFallback.Blocking
+}
+
+/// Link rot: the page is gone (404/410), unreachable or empty. One click asks the Wayback
+/// Machine for its closest capture; nothing is looked up automatically.
+struct WaybackCard: View {
+    let article: Article
+    let reader: ReaderModel
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 8) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if reader.wayback != .idle && !reader.offersWayback {
+                Button("Închide", systemImage: "xmark") { reader.dismissWayback() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Theme.card, in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.cardBorder, lineWidth: 1) }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch reader.wayback {
+        case .idle:
+            Text("Pagina nu mai poate fi citită (ștearsă, mutată sau indisponibilă).")
+                .font(.callout.weight(.semibold))
+            Text("Wayback Machine (archive.org) păstrează copii ale multor articole.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            searchButton("Caută în Wayback Machine")
+        case .checking:
+            HStack(spacing: 8) {
+                Spinner(.small)
+                Text("Se caută în Wayback Machine…").foregroundStyle(.secondary)
+            }
+        case .found(let snapshot), .loadingCopy(let snapshot):
+            Text("Copie arhivată: \(snapshot.dayText)")
+                .font(.callout.weight(.semibold))
+                .monospacedDigit()
+            HStack(spacing: 8) {
+                if case .loadingCopy = reader.wayback {
+                    Spinner(.small)
+                    Text("Se încarcă copia…").foregroundStyle(.secondary)
+                } else {
+                    Button("Citește copia în Reader") {
+                        Task { await reader.loadArchivedCopy(snapshot, using: model.wayback) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                }
+                Button("Deschide pe web.archive.org") { model.openURLInSafari(snapshot.snapshotURL) }
+                    .buttonStyle(.bordered)
+            }
+        case .notArchived:
+            Text("Wayback Machine nu are nicio copie arhivată a acestei pagini.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        case .failed(let message):
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            searchButton("Reîncearcă")
+        }
+    }
+
+    private func searchButton(_ title: String) -> some View {
+        Button(title, systemImage: "magnifyingglass") {
+            Task { await reader.checkWayback(using: model.wayback) }
+        }
+        .buttonStyle(.bordered)
+    }
+}
+
+/// Amber notice over a body read from the Internet Archive instead of the live page.
+struct ArchivedCopyBanner: View {
+    let snapshot: WaybackSnapshot
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "archivebox.fill")
+                .foregroundStyle(.orange)
+            Text("Copie arhivată din Wayback Machine · \(snapshot.dayText)")
+                .font(.callout.weight(.semibold))
+                .monospacedDigit()
+            Spacer()
+            Button("Deschide pe web.archive.org") { model.openURLInSafari(snapshot.snapshotURL) }
+                .buttonStyle(.link)
+                .font(.callout)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1) }
+        .accessibilityElement(children: .combine)
+    }
 }

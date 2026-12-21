@@ -9,12 +9,12 @@ import Foundation
 /// saved stories, alert rules and settings are never removed by automatic cleaning.
 public actor ArticleStore {
     public static let retention: TimeInterval = 7 * 24 * 3600
-    /// Read markers kept (most recent first); keeps the database tiny.
-    public static let readLimit = 1000
+    /// Read markers kept (most recent first; a smart folder can mark a few hundred at once).
+    public static let readLimit = 3000
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 7
+    static let schemaVersion = 8
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -103,6 +103,10 @@ public actor ArticleStore {
         if version < 7 {
             // v7: body-text revisions. Two nullable columns on `revisions`; no row changes.
             try addBodyRevisionColumns(db)
+        }
+        if version < 8 {
+            // v8: „Dosare inteligente" definitions. A new table only; no existing row changes.
+            try createSmartFoldersTable(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -395,7 +399,7 @@ public actor ArticleStore {
     }
 
     /// Keeps only the newest `readLimit` read markers.
-    private func trimReads() {
+    func trimReads() {
         try? db.execute("DELETE FROM reads WHERE id NOT IN (SELECT id FROM reads ORDER BY read DESC LIMIT \(Self.readLimit))")
     }
 

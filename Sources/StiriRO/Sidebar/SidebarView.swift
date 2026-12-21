@@ -16,6 +16,7 @@ struct SidebarView: View {
         get { sourcesExpandedState.wrappedValue }
         nonmutating set { sourcesExpandedState.wrappedValue = newValue }
     }
+    private let foldersExpandedState = State<Bool>(initialValue: true)
     private let categoriesExpandedState = State<Bool>(initialValue: true)
     private var categoriesExpanded: Bool {
         get { categoriesExpandedState.wrappedValue }
@@ -56,6 +57,31 @@ struct SidebarView: View {
                     .tag(SidebarItem.saved)
                 SidebarRow(title: "Istoric", symbol: "clock.fill", tint: Theme.accent)
                     .tag(SidebarItem.history)
+            }
+
+            Section(isExpanded: foldersExpandedState.projectedValue) {
+                ForEach(model.smartFolders) { folder in
+                    SidebarRow(title: folder.name, symbol: folder.icon, tint: Theme.accent,
+                               count: model.smartFolderUnread[folder.id] ?? 0)
+                        .tag(SidebarItem.smartFolder(folder.id))
+                        .contextMenu {
+                            Button("Editează", systemImage: "slider.horizontal.3") { model.editSmartFolder(folder) }
+                            Button("Marchează toate ca citite", systemImage: "envelope.open") { model.markSmartFolderRead(folder) }
+                                .disabled((model.smartFolderUnread[folder.id] ?? 0) == 0)
+                            Divider()
+                            Button("Șterge", systemImage: "trash", role: .destructive) { model.deleteSmartFolder(folder) }
+                        }
+                }
+                .onMove { offsets, destination in model.moveSmartFolders(from: offsets, to: destination) }
+            } header: {
+                HStack {
+                    Text("Dosare inteligente")
+                    Spacer()
+                    Button("Dosar inteligent nou", systemImage: "plus") { model.newSmartFolder() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Dosar inteligent nou: o căutare, un jurnalist sau o sursă + temă, actualizat local")
+                }
             }
 
             Section("Surse", isExpanded: sourcesExpandedState.projectedValue) {

@@ -19,3 +19,11 @@ extension RankingService {
         DateEdition.rank(articles, on: day, now: now, engine: engine)
     }
 }
+
+extension RankingService {
+    /// „Breaking acum" and „Subiectele zilei" for the ranked Astăzi stories, computed once per
+    /// refresh on this actor (pure local analysis, no network).
+    public func trends(stories: [RankedStory], articles: [Article], now: Date = .now) -> (spikes: [BreakingSpike], topics: [TrendingTopic]) {
+        (TrendAndSpikeDetector.breakingSpikes(in: stories, now: now), TrendAndSpikeDetector.topics(in: articles, now: now))
+    }
+}

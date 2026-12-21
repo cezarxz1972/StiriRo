@@ -149,7 +149,7 @@ struct BodyRevisionTests {
 
         // Persisted: a relaunch sees it on cards, saved entries and single lookups.
         let reopened = try ArticleStore(fileURL: url)
-        #expect(await reopened.userVersion() == 7)
+        #expect(await reopened.userVersion() >= 7)
         let cached = await reopened.cachedArticles(now: t2).first
         #expect(cached?.bodyUpdatedAt == t2)
         #expect(cached?.contentUpdatedAt == t2)

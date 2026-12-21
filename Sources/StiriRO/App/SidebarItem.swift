@@ -12,6 +12,8 @@ enum SidebarItem: Hashable, Identifiable {
     case history
     case source(NewsSource)
     case category(NewsCategory)
+    /// „Dosare inteligente": a saved local query (`SmartFolder.id`).
+    case smartFolder(String)
 
     var id: String {
         switch self {
@@ -24,6 +26,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .history: "history"
         case .source(let source): "source-\(source.rawValue)"
         case .category(let category): "category-\(category.rawValue)"
+        case .smartFolder(let id): "smart-\(id)"
         }
     }
 
@@ -38,6 +41,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .history: "Istoric"
         case .source(let source): source.displayName
         case .category(let category): category.displayName
+        case .smartFolder: "Dosar inteligent"
         }
     }
 }

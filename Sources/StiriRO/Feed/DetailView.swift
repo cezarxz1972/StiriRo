@@ -34,6 +34,9 @@ struct DetailView: View {
             case .category(let category):
                 StoryGridView(title: category.displayName, subtitle: RomanianDate.masthead(.now),
                               stories: model.stories(for: .category(category)))
+            case .smartFolder(let id):
+                SmartFolderView(folderID: id)
+                    .id(id)
             }
         }
     }

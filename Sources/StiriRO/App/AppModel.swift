@@ -126,6 +126,32 @@ final class AppModel {
         didSet { if quickFilters.hideRead && readIDs != oldValue { applyFilters() } }
     }
 
+    // MARK: Smart folders (see AppModel+SmartFolders)
+
+    /// „Dosare inteligente" in sidebar order.
+    var smartFolders: [SmartFolder] = []
+    /// Unread matches of the last 7 days per folder id (sidebar badges). Recomputed in SQLite only
+    /// after a feed refresh or a read-state change: never on a timer.
+    var smartFolderUnread: [String: Int] = [:]
+    /// Bumped with every recount, so an open folder page reloads its rows.
+    var smartFolderRevision = 0
+    /// The folder being created or edited (sheet).
+    var smartFolderDraft: SmartFolderDraft?
+    @ObservationIgnored var smartFolderCountTask: Task<Void, Never>?
+
+    // MARK: Breaking acum / Subiectele zilei (see AppModel+Trends)
+
+    /// Computed once per ranking pass, locally; nothing runs in between.
+    var breakingSpikes: [BreakingSpike] = []
+    var trendingTopics: [TrendingTopic] = []
+    /// The „Subiectele zilei" pill filtering Astăzi, if any.
+    var selectedTopic: TrendingTopic?
+    /// Spikes closed with ✕ this session (by article id, so a new lead does not bring one back).
+    var dismissedSpikeArticleIDs: Set<String> = []
+
+    /// On-demand Wayback Machine lookups from the Reader (never automatic).
+    let wayback = WaybackService()
+
     // MARK: Quick filters (Latest and Astăzi)
 
     var quickFilters = QuickFilters() {
@@ -289,6 +315,7 @@ final class AppModel {
             readIDs = await store.readIDs()
             alertSettings = await store.alertSettings()
             await reloadLibrary()
+            await loadSmartFolders()
         }
         // Periodic cache cleanup is checked 5 s after launch on a low-priority task.
         storage.scheduleLaunchCheck()
@@ -357,6 +384,8 @@ final class AppModel {
             await store.storeValidators(newValidators)
         }
         await rerank()
+        // New rows are in the index: folder badges are recounted once, in SQLite.
+        refreshSmartFolderCounts()
         scheduleEnrichment()
         await reloadSourceHealth()
         await evaluateAlerts()
@@ -789,6 +818,11 @@ final class AppModel {
         if candidates.count < 30 { candidates = cachedArticles }
         stories = await rankingService.rank(articles: candidates, homepageSlugs: homepageSlugs)
         applyFilters()
+        // „Breaking acum" and „Subiectele zilei" from the same local data, once per pass.
+        let sources = enabledSources
+        let trends = await rankingService.trends(stories: visibleStories,
+                                                 articles: candidates.filter { sources.contains($0.source) })
+        applyTrends(spikes: trends.spikes, topics: trends.topics)
     }
 
     private func applyFilters() {
@@ -842,7 +876,7 @@ final class AppModel {
         switch item {
         case .today, .top:
             Array(visibleStories.prefix(60))
-        case .briefing, .dateEdition:
+        case .briefing, .dateEdition, .smartFolder:
             []
         case .latest:
             visibleWire.map { RankedStory(article: $0.article) }
@@ -873,11 +907,19 @@ final class AppModel {
 
     /// History, read marker and library refresh for an article put on screen.
     func noteOpened(_ article: Article) {
+        let wasRead = readIDs.contains(article.id)
         readIDs.insert(article.id)
         Task {
             await store?.recordRead(article)
             await reloadLibrary()
+            if !wasRead { refreshSmartFolderCounts() }
         }
+    }
+
+    /// Read markers written elsewhere (a smart folder's „Marchează toate ca citite").
+    func noteMarkedRead(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        readIDs.formUnion(ids)
     }
 
     // MARK: Read / unread
@@ -886,8 +928,9 @@ final class AppModel {
 
     func setRead(_ article: Article, _ read: Bool) {
         if read { readIDs.insert(article.id) } else { readIDs.remove(article.id) }
-        Task { [store] in
+        Task { [weak self, store] in
             if read { await store?.markRead(id: article.id) } else { await store?.markUnread(id: article.id) }
+            self?.refreshSmartFolderCounts()
         }
     }
 
