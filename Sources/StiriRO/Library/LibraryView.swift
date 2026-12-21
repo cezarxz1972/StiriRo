@@ -79,6 +79,7 @@ struct LibraryView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
+        .modifier(LibrarySelection(enabled: kind == .saved, articles: filtered.map(\.article)))
         .confirmationDialog("Golești istoricul?", isPresented: confirmClearState.projectedValue) {
             Button("Golește istoricul", role: .destructive) { model.clearHistory() }
             Button("Anulează", role: .cancel) {}
@@ -99,6 +100,8 @@ struct LibraryView: View {
             }
             Spacer()
             if kind == .saved {
+                SelectToggleButton()
+                    .disabled(count == 0)
                 Button("Exportă Markdown (.md)", systemImage: "square.and.arrow.down") { model.exportSaved() }
                     .disabled(count == 0)
                     .help("Exportă colecția: titlu, sursă, autor, dată exactă, rezumat și link")
@@ -159,5 +162,20 @@ struct LibraryView: View {
                 .help(kind == .saved ? "Șterge din salvate" : "Elimină din istoric")
                 .accessibilityLabel(kind == .saved ? "Șterge din salvate" : "Elimină din istoric")
             }
+    }
+}
+
+/// „Revista presei" multi-select on Salvate only (the history list keeps its plain behaviour).
+private struct LibrarySelection: ViewModifier {
+    let enabled: Bool
+    let articles: [Article]
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.pressReviewSelection(model.articleSelection, articles: articles)
+        } else {
+            content
+        }
     }
 }

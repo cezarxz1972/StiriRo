@@ -22,6 +22,9 @@ struct AppCommands: Commands {
             Button("Dimensiune normală", action: model.resetFont)
                 .keyboardShortcut("0")
             Divider()
+            Button("Statistici redacții…", action: model.showPressroomStats)
+                .keyboardShortcut("i", modifiers: [.command, .option])
+            Divider()
         }
 
         CommandMenu("Articol") {
@@ -58,6 +61,18 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("c", modifiers: [.command, .option])
             .disabled(model.currentArticle == nil)
+
+            Divider()
+
+            Button("Evoluția subiectului…") {
+                if let article = model.currentArticle { model.showTimeline(for: article) }
+            }
+            .disabled(model.currentArticle == nil)
+
+            Button("Vezi modificările (ACTUALIZAT)…") {
+                if let article = model.currentArticle { model.showRevision(article) }
+            }
+            .disabled(model.currentArticle?.isUpdated != true)
 
             Divider()
 

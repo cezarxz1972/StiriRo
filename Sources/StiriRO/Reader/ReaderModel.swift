@@ -13,6 +13,10 @@ final class ReaderModel {
 
     let article: Article
     private(set) var phase: Phase = .loading
+    /// Editorial quotes of the loaded body (computed once per extraction, locally).
+    private(set) var quotes: [ExtractedQuote] = []
+    /// Headline / body edits known for this URL ("ACTUALIZAT"); refreshed after a re-check.
+    private(set) var revision: RevisionSnapshot?
 
     init(article: Article) {
         self.article = article
@@ -23,12 +27,31 @@ final class ReaderModel {
         phase = .loading
         do {
             let content = try await service.content(for: article)
-            phase = .loaded(content)
+            setContent(content)
         } catch is CancellationError {
             // View went away; nothing to show.
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// After the cached body is on screen: one user-initiated re-check of a stale cache for a
+    /// recent (or saved) article, so a newsroom edit of the text shows up as ACTUALIZAT with a
+    /// full diff. No timer, nothing in the background: it runs once, only while the reader is open.
+    func refreshIfStale(using service: ArticleContentService, isSaved: Bool) async {
+        guard case .loaded = phase else { return }
+        if let updated = await service.refreshIfStale(article, isSaved: isSaved), !Task.isCancelled {
+            setContent(updated)
+        }
+    }
+
+    func loadRevision(using model: AppModel) async {
+        revision = await model.revisionSnapshot(for: article)
+    }
+
+    private func setContent(_ content: ExtractedArticle) {
+        phase = .loaded(content)
+        quotes = content.method == .feedSummary ? [] : QuoteExtractor.extract(from: content.blocks)
     }
 
     var content: ExtractedArticle? {

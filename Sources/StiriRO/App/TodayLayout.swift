@@ -14,6 +14,13 @@ struct TodayLayout {
         var id: NewsCategory { category }
     }
 
+    /// Every story lead on the page, in page order, once each ("Selectează tot").
+    var shownLeads: [Article] {
+        var seen = Set<String>()
+        let all = hero + split + multiSource + latest + categories.flatMap(\.stories)
+        return all.map(\.lead).filter { seen.insert($0.id).inserted }
+    }
+
     var isEmpty: Bool {
         hero.isEmpty && split.isEmpty && multiSource.isEmpty && latest.isEmpty && categories.isEmpty
     }

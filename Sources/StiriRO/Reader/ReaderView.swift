@@ -79,6 +79,11 @@ struct ReaderView: View {
             if let content = reader.content, content.method != .feedSummary {
                 model.notePublished(content.publishedAt, for: article)
             }
+            await reader.loadRevision(using: model)
+            // One re-check of a stale cached body (recent or saved stories): newsroom edits to the
+            // text are archived and shown as ACTUALIZAT with the full diff.
+            await reader.refreshIfStale(using: model.contentService, isSaved: model.isSaved(article))
+            await reader.loadRevision(using: model)
         }
         .onExitCommand {
             if find.isVisible {
@@ -106,6 +111,9 @@ struct ReaderView: View {
                 }
                 .disabled(isWebMode)
                 .help("Caută în articol (⌘F)")
+
+                ReaderQuotesButton(article: article, reader: reader)
+                    .disabled(isWebMode)
 
                 Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
                        systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
@@ -141,6 +149,11 @@ struct ReaderView: View {
                 .help("Deschide în Safari (⌘O)")
 
                 Menu("Mai multe", systemImage: "ellipsis.circle") {
+                    Button("Evoluția subiectului", systemImage: "calendar.day.timeline.left") { model.showTimeline(for: article) }
+                    if article.isUpdated || reader.revision != nil {
+                        Button("Vezi modificările (ACTUALIZAT)", systemImage: "pencil.and.list.clipboard") { model.showRevision(article) }
+                    }
+                    Divider()
                     Button("Copiază link", systemImage: "link") { model.copyLink(article) }
                     if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
                         Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
@@ -199,7 +212,7 @@ struct ReaderContent: View {
                     .accessibilityAddTraits(.isHeader)
 
                 ReaderByline(article: article, content: content)
-                ReaderRevisionNote(article: article)
+                ReaderRevisionNote(article: article, revision: reader.revision)
 
                 if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.
@@ -244,6 +257,14 @@ struct ReaderContent: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+
+                Button {
+                    model.showTimeline(for: article)
+                } label: {
+                    Label("Evoluția subiectului", systemImage: "calendar.day.timeline.left")
+                }
+                .buttonStyle(.bordered)
+                .help("Toate articolele despre acest subiect, zi cu zi, din arhiva locală")
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, 40)

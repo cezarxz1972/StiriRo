@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 6
+    static let schemaVersion = 7
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -99,6 +99,10 @@ public actor ArticleStore {
             // v6: user-added RSS / Atom sources. Additive: no existing row changes, and the six
             // built-in outlets keep their ids.
             try createCustomSourcesTable(db)
+        }
+        if version < 7 {
+            // v7: body-text revisions. Two nullable columns on `revisions`; no row changes.
+            try addBodyRevisionColumns(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -214,28 +218,43 @@ public actor ArticleStore {
     public func applyingRevisions(_ articles: [Article]) -> [Article] {
         guard !articles.isEmpty else { return articles }
         let ids = Array(Set(articles.map(\.id)))
-        var found: [String: (String?, String?, Date)] = [:]
+        var found: [String: (title: String?, summary: String?, updated: Date?, bodyUpdated: Date?)] = [:]
         for chunk in stride(from: 0, to: ids.count, by: 400).map({ Array(ids[$0..<min($0 + 400, ids.count)]) }) {
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
             let rows = (try? db.query(
-                "SELECT id, previous_title, previous_summary, updated FROM revisions WHERE updated IS NOT NULL AND id IN (\(placeholders))",
+                """
+                SELECT id, previous_title, previous_summary, updated, body_updated_at FROM revisions
+                WHERE (updated IS NOT NULL OR (body_updated_at IS NOT NULL AND previous_body_text IS NOT NULL))
+                    AND id IN (\(placeholders))
+                """,
                 chunk.map(SQLiteDatabase.Value.text)
-            ) { row -> (String, String?, String?, Date)? in
+            ) { row -> (String, String?, String?, Date?, Date?)? in
                 guard let id = row.text(0) else { return nil }
-                return (id, row.text(1), row.text(2), Date(timeIntervalSince1970: row.double(3)))
+                return (id, row.text(1), row.text(2),
+                        row.isNull(3) ? nil : Date(timeIntervalSince1970: row.double(3)),
+                        row.isNull(4) ? nil : Date(timeIntervalSince1970: row.double(4)))
             }) ?? []
-            for (id, title, summary, date) in rows { found[id] = (title, summary, date) }
+            for (id, title, summary, date, body) in rows { found[id] = (title, summary, date, body) }
         }
         return articles.map { article in
             var copy = article
             copy.previousTitle = nil
             copy.previousSummary = nil
             copy.contentUpdatedAt = nil
-            guard let (title, summary, date) = found[article.id] else { return copy }
+            copy.bodyUpdatedAt = nil
+            guard let revision = found[article.id] else { return copy }
             // Never show a "previous" version identical to what is displayed now.
-            if let title, RevisionDetector.key(title) != RevisionDetector.key(article.title) { copy.previousTitle = title }
-            if let summary, RevisionDetector.key(summary) != RevisionDetector.key(article.summary) { copy.previousSummary = summary }
-            if copy.previousTitle != nil || copy.previousSummary != nil { copy.contentUpdatedAt = date }
+            if let title = revision.title, RevisionDetector.key(title) != RevisionDetector.key(article.title) { copy.previousTitle = title }
+            if let summary = revision.summary, RevisionDetector.key(summary) != RevisionDetector.key(article.summary) {
+                copy.previousSummary = summary
+            }
+            var dates: [Date] = []
+            if copy.previousTitle != nil || copy.previousSummary != nil, let updated = revision.updated { dates.append(updated) }
+            if let body = revision.bodyUpdated {
+                copy.bodyUpdatedAt = body
+                dates.append(body)
+            }
+            copy.contentUpdatedAt = dates.max()
             return copy
         }
     }
@@ -327,6 +346,8 @@ public actor ArticleStore {
         trimReads()
         // Plain-text bodies of unsaved articles: rolling 7 days / 150 articles.
         pruneBodies(now: now)
+        // Body-text revision snapshots follow the same bound; saved stories keep theirs.
+        pruneBodyRevisions(now: now)
         // Fold the WAL back into the database and shrink it after the bulk deletes.
         try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }
@@ -452,17 +473,28 @@ public actor ArticleStore {
     }
 
     /// Caches the extracted article and indexes its plain text for full-text search.
-    public func storeExtracted(_ extracted: ExtractedArticle, for article: Article) {
-        storeExtracted(extracted, id: article.id)
-        indexBody(extracted, for: article)
+    /// A re-extraction whose body text changed meaningfully archives the prior text as the
+    /// article's body revision ("ACTUALIZAT", full text diff) before the new text replaces it.
+    public func storeExtracted(_ extracted: ExtractedArticle, for article: Article, now: Date = .now) {
+        let previous = storedBodyText(id: article.id)
+        storeExtracted(extracted, id: article.id, at: now)
+        indexBody(extracted, for: article, now: now)
+        if let previous {
+            captureBodyRevision(for: article, previous: previous, current: Self.plainText(of: extracted), now: now)
+        }
     }
 
-    public func storeExtracted(_ article: ExtractedArticle, id: String) {
+    public func storeExtracted(_ article: ExtractedArticle, id: String, at date: Date = .now) {
         guard let data = try? encoder.encode(article) else { return }
         try? db.execute(
             "INSERT OR REPLACE INTO extracted (id, date, json) VALUES (?, ?, ?)",
-            [.text(id), .double(Date.now.timeIntervalSince1970), .blob(data)]
+            [.text(id), .double(date.timeIntervalSince1970), .blob(data)]
         )
+    }
+
+    /// When the cached extraction of a URL was made (nil when none is cached).
+    public func extractedDate(id: String) -> Date? {
+        (try? db.query("SELECT date FROM extracted WHERE id = ?", [.text(id)]) { Date(timeIntervalSince1970: $0.double(0)) })?.first
     }
 
     // MARK: HTTP validators

@@ -32,6 +32,16 @@ struct ContentView: View {
             MainToolbar()
         }
         .tint(Theme.accent)
+        .sheet(item: $model.editorialSheet) { sheet in
+            switch sheet {
+            case .revision(let article):
+                RevisionDiffSheet(article: article)
+            case .timeline(let article):
+                TimelineSheet(article: article)
+            case .pressroomStats:
+                PressroomStatsView()
+            }
+        }
         .frame(minWidth: 820, minHeight: 560)
         .task { await model.start() }
         .onAppear {
@@ -114,5 +124,22 @@ struct FilterMenu: View {
             Label("Filtru", systemImage: "line.3.horizontal.decrease.circle")
         }
         .help("Filtrează sursele")
+    }
+}
+
+/// "Evoluția subiectului" as a sheet over the reader.
+struct TimelineSheet: View {
+    let article: Article
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        StoryTimelineView(source: .article(article))
+            .frame(minWidth: 620, idealWidth: 760, maxWidth: 980, minHeight: 480, idealHeight: 720)
+            .background(Theme.canvas)
+            .overlay(alignment: .topTrailing) {
+                Button("Gata") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .padding(16)
+            }
     }
 }

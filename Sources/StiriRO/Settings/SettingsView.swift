@@ -10,6 +10,7 @@ struct SettingsView: View {
         get { diskBytesState.wrappedValue }
         nonmutating set { diskBytesState.wrappedValue = newValue }
     }
+    private let statsShownState = State(initialValue: false)
 
     var body: some View {
         TabView {
@@ -63,6 +64,15 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Analiză") {
+                LabeledContent("Statistici redacții") {
+                    Button("Deschide…") { statsShownState.wrappedValue = true }
+                }
+                Text("Scorul de viteză al redacțiilor, distribuția pe categorii și top jurnaliști, calculate local doar când deschizi fereastra.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Spațiu local") {
                 LabeledContent("Imagini în cache", value: diskBytes.formatted(.byteCount(style: .file)))
                 HStack {
@@ -77,5 +87,12 @@ struct SettingsView: View {
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
         .task { diskBytes = await ImagePipeline.shared.diskBytes() }
+        .sheet(isPresented: statsShownState.projectedValue) {
+            PressroomStatsView { name in
+                model.filterByAuthor(name)
+                model.openMainWindow?()
+            }
+            .environment(model)
+        }
     }
 }

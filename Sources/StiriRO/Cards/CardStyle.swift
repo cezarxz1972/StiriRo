@@ -9,6 +9,8 @@ struct CardContainer: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    /// Present only on pages that support the „Revista presei" multi-select.
+    @Environment(ArticleSelection.self) private var selection: ArticleSelection?
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
     // is declared with the `State` property-wrapper type directly (see README).
     private let isHoveredState = State<Bool>(initialValue: false)
@@ -54,13 +56,34 @@ struct CardContainer: ViewModifier {
                     }
                     .onEnded { value in
                         isPressed = false
-                        if Self.isWithinHysteresis(value.translation) { model.open(article) }
+                        guard Self.isWithinHysteresis(value.translation) else { return }
+                        if let selection, selection.isActive {
+                            selection.toggle(article)
+                        } else {
+                            model.open(article)
+                        }
                     }
             )
+            .overlay(alignment: .topLeading) {
+                if let selection, selection.isActive {
+                    SelectionCheckmark(isSelected: selection.isSelected(article))
+                        .padding(8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if let selection, selection.isActive, selection.isSelected(article) {
+                    RoundedRectangle(cornerRadius: Theme.cornerRadius)
+                        .strokeBorder(Theme.accent, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
             .contextMenu { StoryMenuItems(article: article) }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { model.open(article) }
+            .accessibilityAction {
+                if let selection, selection.isActive { selection.toggle(article) } else { model.open(article) }
+            }
     }
 
     private static func isWithinHysteresis(_ translation: CGSize) -> Bool {

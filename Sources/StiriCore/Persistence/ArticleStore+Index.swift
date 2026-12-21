@@ -164,6 +164,7 @@ extension ArticleStore {
         light.previousTitle = nil
         light.previousSummary = nil
         light.contentUpdatedAt = nil
+        light.bodyUpdatedAt = nil
         guard let data = try? JSONEncoder().encode(light) else { return }
         try db.execute(
             """
@@ -392,6 +393,10 @@ extension ArticleStore {
         var rounds = 0
         while usedBytes() > maxBytes, rounds < 400 {
             rounds += 1
+            // Unsaved body revision snapshots are the most expendable text.
+            let snapshots = stripOldestBodyRevisions()
+            report.bodiesStripped += snapshots
+            if snapshots > 0 { continue }
             try? db.execute("""
                 UPDATE catalog SET body_text = NULL, body_norm = '', body_at = NULL
                 WHERE rowid IN (SELECT rowid FROM catalog WHERE body_at IS NOT NULL AND id NOT IN (SELECT id FROM saved)

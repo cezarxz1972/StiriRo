@@ -58,6 +58,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// decode; nil (legacy) is read as a real date (see `ArticleStore` v5 cleanup for the rows
     /// that were not).
     public var datePrecision: DatePrecision?
+    /// When a meaningful edit of the article's body text was detected locally (the previous body
+    /// is kept in the store, see `ArticleStore.revisionSnapshot`). Optional so older caches decode.
+    public var bodyUpdatedAt: Date?
 
     public init(
         id: String,
@@ -74,7 +77,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         previousTitle: String? = nil,
         previousSummary: String? = nil,
         contentUpdatedAt: Date? = nil,
-        datePrecision: DatePrecision? = .second
+        datePrecision: DatePrecision? = .second,
+        bodyUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.source = source
@@ -91,6 +95,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.previousSummary = previousSummary
         self.contentUpdatedAt = contentUpdatedAt
         self.datePrecision = datePrecision
+        self.bodyUpdatedAt = bodyUpdatedAt
     }
 
     /// The precision to reason with (legacy rows count as exact).
@@ -114,8 +119,11 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         return copy
     }
 
-    /// The outlet edited the headline or summary after we first saw it ("ACTUALIZAT").
+    /// The outlet edited the headline, summary or body after we first saw it ("ACTUALIZAT").
     public var isUpdated: Bool { contentUpdatedAt != nil }
+
+    /// The body text itself was edited (a full text diff is available).
+    public var hasBodyRevision: Bool { bodyUpdatedAt != nil }
 
     /// Copy with a byline filled in (enrichment); keeps an existing journalist over a desk name.
     public func withAuthor(_ name: String?) -> Article {
@@ -141,7 +149,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             url: primary.url, imageURL: primary.imageURL ?? secondary.imageURL, publishedAt: primary.publishedAt,
             category: primary.category, rawCategory: primary.rawCategory ?? secondary.rawCategory, isNoise: primary.isNoise,
             author: primary.author, previousTitle: primary.previousTitle, previousSummary: primary.previousSummary,
-            contentUpdatedAt: primary.contentUpdatedAt, datePrecision: primary.datePrecision)
+            contentUpdatedAt: primary.contentUpdatedAt, datePrecision: primary.datePrecision,
+            bodyUpdatedAt: primary.bodyUpdatedAt)
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
         if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
             if secondary.hasVerifiedDate {
