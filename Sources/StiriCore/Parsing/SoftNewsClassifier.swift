@@ -63,18 +63,22 @@ public struct QuickFilters: Hashable, Sendable {
     public var hardNewsOnly: Bool
     /// "Ascunde citite".
     public var hideRead: Bool
+    /// "Fără clickbait": the only one remembered across launches; off by default.
+    public var hideClickbait: Bool
 
-    public init(hardNewsOnly: Bool = false, hideRead: Bool = false) {
+    public init(hardNewsOnly: Bool = false, hideRead: Bool = false, hideClickbait: Bool = false) {
         self.hardNewsOnly = hardNewsOnly
         self.hideRead = hideRead
+        self.hideClickbait = hideClickbait
     }
 
-    public var isActive: Bool { hardNewsOnly || hideRead }
+    public var isActive: Bool { hardNewsOnly || hideRead || hideClickbait }
 
     /// Whether `article` passes the filters; `isRead` comes from the app's state.
     public func allows(_ article: Article, isRead: Bool) -> Bool {
         if hideRead && isRead { return false }
         if hardNewsOnly && SoftNewsClassifier.isSoft(article) { return false }
+        if hideClickbait && EditorialQualityAnalyzer.isLikelyClickbait(article) { return false }
         return true
     }
 }

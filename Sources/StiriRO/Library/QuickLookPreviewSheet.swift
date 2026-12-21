@@ -161,11 +161,7 @@ private struct QuickLookList: ViewModifier {
         .animation(.snappy(duration: 0.16), value: controller.previewed?.id)
         .onAppear {
             controller.listChanged(articles)
-            let model = model
-            monitorState.wrappedValue.install { [weak controller] event in
-                guard let controller else { return false }
-                return Self.handle(event, controller: controller, model: model)
-            }
+            monitorState.wrappedValue.install(Self.keyHandler(controller: controller, model: model))
         }
         .onDisappear {
             monitorState.wrappedValue.remove()
@@ -174,6 +170,15 @@ private struct QuickLookList: ViewModifier {
         .onChange(of: articles.map(\.id)) { controller.listChanged(articles) }
         .onChange(of: model.isFeedOnScreen) { _, onScreen in
             if !onScreen { controller.close() }
+        }
+    }
+
+    /// Built outside the view's closures, so the monitor holds neither object, not even through
+    /// an enclosing closure.
+    private static func keyHandler(controller: QuickLookController, model: AppModel) -> @MainActor (NSEvent) -> Bool {
+        { [weak controller, weak model] event in
+            guard let controller, let model else { return false }
+            return handle(event, controller: controller, model: model)
         }
     }
 
@@ -249,7 +254,7 @@ struct QuickLookPreviewPanel: View {
                             RemoteImage(url: content?.leadImageURL ?? article.imageURL, source: article.source, articleURL: article.url)
                                 .aspectRatio(16 / 9, contentMode: .fill)
                                 .frame(maxWidth: .infinity, maxHeight: 230)
-                                .clipShape(.rect(cornerRadius: 10))
+                                .clipShape(.rect(cornerRadius: Theme.innerRadius))
                         }
                         if let lead {
                             Text(lead)
@@ -294,9 +299,9 @@ struct QuickLookPreviewPanel: View {
                 .padding(.vertical, 12)
             }
             .frame(width: 580)
-            .background(.regularMaterial, in: .rect(cornerRadius: 18, style: .continuous))
+            .background(.regularMaterial, in: .rect(cornerRadius: Theme.panelRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.cardBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous).strokeBorder(Theme.cardBorder, lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
             .accessibilityElement(children: .contain)

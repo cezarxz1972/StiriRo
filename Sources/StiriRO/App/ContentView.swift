@@ -49,6 +49,8 @@ struct ContentView: View {
                 RevisionDiffSheet(article: article)
             case .timeline(let article):
                 TimelineSheet(article: article)
+            case .dossier(let entity):
+                EntityDossierView(entity: entity)
             case .pressroomStats:
                 PressroomStatsView()
             case .openLink(let newTab):

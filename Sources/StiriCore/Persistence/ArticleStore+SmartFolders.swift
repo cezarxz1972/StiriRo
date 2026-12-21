@@ -48,6 +48,11 @@ extension ArticleStore {
 
     /// Inserts or updates one folder (all fields). A new folder without an explicit order goes last.
     public func upsertSmartFolder(_ folder: SmartFolder) {
+        putSmartFolder(folder)
+        noteChange(.folder, folder.id)
+    }
+
+    func putSmartFolder(_ folder: SmartFolder) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let sources = (try? encoder.encode(folder.sourceIDs)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
@@ -70,16 +75,21 @@ extension ArticleStore {
     }
 
     public func deleteSmartFolder(id: String) {
+        let created = smartFolder(id: id)?.createdAt
         try? db.execute("DELETE FROM smart_folders WHERE id = ?", [.text(id)])
+        noteDeletion(.folder, id, of: syncDate(.folder, id) ?? created)
     }
 
     /// Persists a new sidebar order (ids first to last).
     public func reorderSmartFolders(_ ids: [String]) {
         try? db.transaction {
             for (position, id) in ids.enumerated() {
-                try db.execute("UPDATE smart_folders SET sort_order = ? WHERE id = ?", [.double(Double(position)), .text(id)])
+                try db.execute("UPDATE smart_folders SET sort_order = ? WHERE id = ? AND sort_order <> ?",
+                               [.double(Double(position)), .text(id), .double(Double(position))])
+                if db.changes() > 0 { noteChange(.folder, id, notify: false) }
             }
         }
+        syncObserver?()
     }
 
     // MARK: Evaluation
@@ -160,8 +170,10 @@ extension ArticleStore {
         try? db.transaction {
             for id in ids {
                 try db.execute("INSERT OR REPLACE INTO reads (id, read) VALUES (?, ?)", [.text(id), .double(now.timeIntervalSince1970)])
+                noteChange(.read, id, notify: false)
             }
         }
+        syncObserver?()
         trimReads()
         return ids
     }

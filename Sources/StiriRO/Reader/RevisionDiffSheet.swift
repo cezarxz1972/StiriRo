@@ -234,8 +234,7 @@ struct RevisionDiffSheet: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: .rect(cornerRadius: Theme.cornerRadius))
-        .overlay { RoundedRectangle(cornerRadius: Theme.cornerRadius).strokeBorder(Theme.cardBorder, lineWidth: 1) }
+        .cardSurface()
     }
 
     private func note(_ text: String) -> some View {

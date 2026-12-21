@@ -1,51 +1,83 @@
 import Foundation
 
-/// Finds a thumbnail for articles whose feed gave none (for example HotNews items that are
-/// not on its homepage) by reading the page's `og:image`. Only runs for cards actually on
-/// screen, fetches each page at most once per session and remembers misses too.
+/// Finds a thumbnail for articles whose feed gave none, or whose thumbnail no longer loads, by
+/// reading the page's `og:image` (`ThumbnailExtractor.pageImage`). Only runs for cards on screen;
+/// pages already read for a byline hand their image over (`record`), so nothing is fetched twice.
+/// A page without a usable photo is remembered for hours, a failed download for two minutes.
 public actor ArticleImageResolver {
     public static let shared = ArticleImageResolver()
 
-    private let client: HTTPClient
-    private var resolved: [URL: URL?] = [:]
-    private var inFlight: [URL: Task<URL?, Never>] = [:]
+    private let client: any HTTPFetching
+    private var resolved: [URL: URL] = [:]
+    private var misses = NegativeCache<URL>()
+    private var inFlight: [URL: Task<Result, Never>] = [:]
     private let capacity = 400
 
-    public init(client: HTTPClient = HTTPClient()) {
+    private enum Result: Sendable {
+        case found(URL)
+        case none
+        case failed(permanent: Bool)
+        case cancelled
+    }
+
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10)) {
         self.client = client
     }
 
-    public func imageURL(forArticle articleURL: URL) async -> URL? {
-        if let known = resolved[articleURL] { return known }
-        if let task = inFlight[articleURL] { return await task.value }
-        let client = client
-        let task = Task<URL?, Never> {
-            guard let data = try? await client.getData(articleURL),
-                  let html = String(data: data.prefix(200_000), encoding: .utf8) ?? String(data: data.prefix(200_000), encoding: .isoLatin1)
-            else { return nil }
-            return Self.openGraphImage(in: html, baseURL: articleURL)
+    /// - Parameter failed: a thumbnail that did not load; the page's image is returned only when
+    ///   it is a different one.
+    public func imageURL(forArticle articleURL: URL, replacing failed: URL? = nil) async -> URL? {
+        if let known = resolved[articleURL] { return known == failed ? nil : known }
+        guard !misses.contains(articleURL) else { return nil }
+        let task: Task<Result, Never>
+        if let running = inFlight[articleURL] {
+            task = running
+        } else {
+            let client = client
+            task = Task<Result, Never> {
+                do {
+                    let data = try await client.data(from: articleURL)
+                    let html = String(decoding: data.prefix(300_000), as: UTF8.self)
+                    return ThumbnailExtractor.pageImage(html: html, baseURL: articleURL).map(Result.found) ?? .none
+                } catch {
+                    let kind = FetchFailureKind(error)
+                    return kind == .cancelled ? .cancelled : .failed(permanent: kind == .permanent)
+                }
+            }
+            inFlight[articleURL] = task
         }
-        inFlight[articleURL] = task
         let result = await task.value
         inFlight[articleURL] = nil
-        if resolved.count >= capacity { resolved.removeAll(keepingCapacity: true) }
-        resolved[articleURL] = result
-        return result
-    }
-
-    /// `og:image` (either attribute order), then `twitter:image`.
-    public static func openGraphImage(in html: String, baseURL: URL) -> URL? {
-        let patterns: [Regex<(Substring, Substring)>] = [
-            /<meta[^>]+property="og:image"[^>]+content="([^"]+)"/,
-            /<meta[^>]+content="([^"]+)"[^>]+property="og:image"/,
-            /<meta[^>]+name="twitter:image"[^>]+content="([^"]+)"/,
-        ]
-        for pattern in patterns {
-            if let match = html.firstMatch(of: pattern) {
-                let value = String(match.output.1).replacing("&amp;", with: "&")
-                if let url = URL(string: value, relativeTo: baseURL)?.absoluteURL { return url }
-            }
+        switch result {
+        case .found(let url):
+            remember(url, for: articleURL)
+            return url == failed ? nil : url
+        case .none:
+            misses.insert(articleURL, permanent: true)
+        case .failed(let permanent):
+            misses.insert(articleURL, permanent: permanent)
+        case .cancelled:
+            break
         }
         return nil
+    }
+
+    /// The image of a page read for another reason (byline and date enrichment).
+    public func record(_ imageURL: URL?, forArticle articleURL: URL) {
+        if let imageURL { remember(imageURL, for: articleURL) } else { misses.insert(articleURL, permanent: true) }
+    }
+
+    private func remember(_ url: URL, for articleURL: URL) {
+        if resolved.count >= capacity { resolved.removeAll(keepingCapacity: true) }
+        resolved[articleURL] = url
+        misses.remove(articleURL)
+    }
+
+    /// ⌘R: pages that failed are read again when their card is on screen.
+    public func retryFailed() { misses.removeAll() }
+
+    /// `og:image` or `twitter:image` of a page.
+    public static func openGraphImage(in html: String, baseURL: URL) -> URL? {
+        ThumbnailExtractor.pageImage(html: html, baseURL: baseURL)
     }
 }

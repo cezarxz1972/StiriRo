@@ -105,7 +105,7 @@ struct ReaderRevisionNote: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(UpdateTint.background, in: .rect(cornerRadius: 8))
+                .background(UpdateTint.background, in: .rect(cornerRadius: Theme.controlRadius))
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)

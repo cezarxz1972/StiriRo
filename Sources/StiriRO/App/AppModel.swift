@@ -139,6 +139,10 @@ final class AppModel {
     var smartFolderDraft: SmartFolderDraft?
     @ObservationIgnored var smartFolderCountTask: Task<Void, Never>?
 
+    // MARK: Entity dossiers (see AppModel+Entities)
+
+    @ObservationIgnored var entityIndexTask: Task<Void, Never>?
+
     // MARK: Breaking acum / Subiectele zilei (see AppModel+Trends)
 
     /// Computed once per ranking pass, locally; nothing runs in between.
@@ -155,7 +159,11 @@ final class AppModel {
     // MARK: Quick filters (Latest and Astăzi)
 
     var quickFilters = QuickFilters() {
-        didSet { if quickFilters != oldValue { applyFilters() } }
+        didSet {
+            guard quickFilters != oldValue else { return }
+            if quickFilters.hideClickbait != oldValue.hideClickbait { persist(.bool(quickFilters.hideClickbait), forKey: Keys.hideClickbait) }
+            applyFilters()
+        }
     }
 
     // MARK: Briefing
@@ -189,14 +197,14 @@ final class AppModel {
 
     var refreshInterval: RefreshInterval {
         didSet {
-            defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
+            persist(.number(Double(refreshInterval.rawValue)), forKey: Keys.refreshInterval)
             scheduleAutoRefresh()
             scheduleAlertChecks()
         }
     }
     var hideNoise: Bool {
         didSet {
-            defaults.set(hideNoise, forKey: Keys.hideNoise)
+            persist(.bool(hideNoise), forKey: Keys.hideNoise)
             applyFilters()
         }
     }
@@ -204,12 +212,12 @@ final class AppModel {
         didSet {
             // Stored as the disabled set so sources added in later versions start enabled.
             let disabled = Set(NewsSource.allCases).subtracting(enabledSources)
-            defaults.set(disabled.map(\.rawValue), forKey: Keys.disabledSources)
+            persist(.strings(disabled.map(\.rawValue).sorted()), forKey: Keys.disabledSources)
             applyFilters()
         }
     }
     var readerFontScale: Double {
-        didSet { defaults.set(readerFontScale, forKey: Keys.readerFontScale) }
+        didSet { persist(.number(readerFontScale), forKey: Keys.readerFontScale) }
     }
 
     // MARK: Custom RSS sources
@@ -224,15 +232,22 @@ final class AppModel {
         return NewsSource.allCases
     }
 
+    // MARK: Sync (see AppModel+Sync)
+
+    /// Settings › Sincronizare & Backup.
+    let sync: SyncModel
+    /// Set while a sync's changes are applied: they are not changes made here.
+    @ObservationIgnored var isApplyingSync = false
+
     // MARK: Services
 
     let store: ArticleStore?
     let contentService: ArticleContentService
     /// Disk usage, storage cap and automatic cache cleanup (Settings › Stocare).
     let storage: StorageModel
-    private let feedService = FeedService()
+    private let feedService: FeedService
     private let rankingService = RankingService()
-    private let defaults = UserDefaults.standard
+    let defaults = UserDefaults.standard
     private var cachedArticles: [Article] = []
     private var homepageSlugs: [NewsSource: [String]] = [:]
     @ObservationIgnored private var autoRefreshTask: Task<Void, Never>?
@@ -257,11 +272,12 @@ final class AppModel {
     @ObservationIgnored private var lastCatchUpAt: Date?
     @ObservationIgnored private var alertSchedule: BackgroundAlertSchedule?
 
-    private enum Keys {
+    enum Keys {
         static let refreshInterval = "refreshInterval"
         static let hideNoise = "hideNoise"
         static let enabledSources = "enabledSources"
         static let disabledSources = "disabledSources"
+        static let hideClickbait = "hideClickbait"
         static let readerFontScale = "readerFontScale"
         /// Read by the app delegate: keep running without a window for background alerts.
         static let keepRunningForAlerts = "keepRunningForAlerts"
@@ -271,11 +287,13 @@ final class AppModel {
         let store = try? ArticleStore(fileURL: ArticleStore.defaultURL())
         self.store = store
         contentService = ArticleContentService(store: store)
+        feedService = FeedService(validatorCache: HTTPValidatorCache(store: store))
         enrichment = AuthorEnrichmentService(store: store)
         dateEdition = DateEditionModel(store: store)
         search = SearchModel(store: store)
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
+        sync = SyncModel(store: store)
 
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
@@ -284,6 +302,7 @@ final class AppModel {
         ])
         refreshInterval = RefreshInterval(rawValue: defaults.integer(forKey: Keys.refreshInterval)) ?? .thirty
         hideNoise = defaults.bool(forKey: Keys.hideNoise)
+        quickFilters = QuickFilters(hideClickbait: defaults.bool(forKey: Keys.hideClickbait))
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
@@ -297,7 +316,7 @@ final class AppModel {
         notifications.onOpenSummary = { [weak self] in self?.openAlertSummary() }
         customSources.onChange = { [weak self] added, articles in self?.customSourcesChanged(added: added, articles: articles) }
         // A due cleanup runs (at most 3 s) before NewsRo quits.
-        AppDelegate.beforeTerminate = { [weak self] in await self?.storage.runBeforeTermination() }
+        AppDelegate.beforeTerminate = { [weak self] in await self?.finishBeforeTermination() }
     }
 
     // MARK: Lifecycle
@@ -327,42 +346,90 @@ final class AppModel {
         await refresh()
         scheduleAutoRefresh()
         await refreshLatest()
+        await connectSync()
+    }
+
+    /// Quitting: a change still waiting to be synced is written, then a due cleanup runs, each
+    /// within its own few seconds.
+    private func finishBeforeTermination() async {
+        // A race, not a task group: a folder that does not answer must not hold up quitting.
+        let (finished, continuation) = AsyncStream<Void>.makeStream()
+        Task { [sync] in
+            await sync.flushPending()
+            continuation.finish()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            continuation.finish()
+        }
+        for await _ in finished {}
+        await storage.runBeforeTermination()
     }
 
     /// Fetches all outlets concurrently; failures fall back to the local cache without alerts.
     /// - Parameter policy: `.forceRefresh` (⌘R / toolbar / "Actualizează acum") bypasses
     ///   URLCache and intermediaries and ignores stored ETags, so every outlet is fresh to the second.
+    ///
+    /// The work runs in a task of its own that nobody cancels: the timer, view or gesture that asked
+    /// for it only waits. Losing focus or minimizing mid-refresh used to cancel the requests and
+    /// leave every outlet marked offline; now a started refresh always completes (bounded by the
+    /// request timeouts). Callers arriving meanwhile share it; ⌘R during an automatic pass waits
+    /// for it, then runs a forced one.
     func refresh(policy: HTTPClient.FetchPolicy = .standard) async {
-        guard !isRefreshing else { return }
+        while let running = refreshTask {
+            let isEnough = policy != .forceRefresh || refreshTaskIsForced
+            await running.value
+            if isEnough { return }
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performRefresh(policy: policy)
+            self.refreshTask = nil
+        }
+        refreshTask = task
+        refreshTaskIsForced = policy == .forceRefresh
+        await task.value
+    }
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTaskIsForced = false
+
+    private func performRefresh(policy: HTTPClient.FetchPolicy) async {
         isRefreshing = true
         defer { isRefreshing = false }
+        if policy == .forceRefresh {
+            await ImagePipeline.shared.retryFailedImages()
+            await ArticleImageResolver.shared.retryFailed()
+        }
 
-        let cachedBySource = Dictionary(grouping: cachedArticles, by: \.source)
-        let storedValidators = await store?.validators() ?? [:]
+        let sourcesWithCache = Set(cachedArticles.map(\.source))
         // Only send conditional headers when a 304 can be served from local cache.
-        let validators = storedValidators.filter { cachedBySource[$0.key]?.isEmpty == false }
+        let validators = (await store?.validators() ?? [:]).filter { sourcesWithCache.contains($0.key) }
 
         let snapshot = await feedService.refresh(validators: validators, policy: policy)
         var merged: [Article] = []
         var fresh: [Article] = []
-        var newValidators = storedValidators
+        // Read after the network: bylines, dates and images found meanwhile are kept.
+        let cachedBySource = Dictionary(grouping: cachedArticles, by: \.source)
 
         for source in NewsSource.allCases {
             let cached = cachedBySource[source] ?? []
             switch snapshot.results[source] {
-            case .fresh(let articles):
+            case .fresh(var articles):
+                // A thumbnail recovered earlier from the page survives a feed that prints none.
+                let images = Dictionary(cached.compactMap { article in article.imageURL.map { (article.id, $0) } }, uniquingKeysWith: { a, _ in a })
+                for index in articles.indices where articles[index].imageURL == nil { articles[index].imageURL = images[articles[index].id] }
                 fresh += articles
                 let freshIDs = Set(articles.map(\.id))
                 merged += articles + cached.filter { !freshIDs.contains($0.id) }
                 sourceStatus[source] = .ok(articleCount: articles.count)
-                if let value = snapshot.validators[source] { newValidators[source] = value }
             case .notModified:
                 merged += cached
                 sourceStatus[source] = .ok(articleCount: cached.count)
             case .failed(let message):
                 merged += cached
                 sourceStatus[source] = .offline(message: message, cachedCount: cached.count)
-            case nil:
+            case .cancelled, nil:
+                // No answer either way: the outlet keeps the state it had.
                 merged += cached
             }
         }
@@ -381,12 +448,13 @@ final class AppModel {
 
         if let store {
             await store.upsert(fresh)
-            await store.storeValidators(newValidators)
+            await store.storeValidators(snapshot.validators)
         }
         await rerank()
         // New rows are in the index: folder badges are recounted once, in SQLite.
         refreshSmartFolderCounts()
         scheduleEnrichment()
+        scheduleEntityIndexing()
         await reloadSourceHealth()
         await evaluateAlerts()
     }
@@ -403,7 +471,7 @@ final class AppModel {
         isCheckingSources = true
         defer { isCheckingSources = false }
         async let feeds: Void = refresh(policy: .forceRefresh)
-        async let latest: Void = refreshLatest()
+        async let latest: Void = refreshLatest(policy: .forceRefresh)
         _ = await (feeds, latest)
         await reloadSourceHealth()
     }
@@ -412,7 +480,7 @@ final class AppModel {
     func forceRefresh() async {
         let before = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
         async let feeds: Void = refresh(policy: .forceRefresh)
-        async let latest: Void = refreshLatest()
+        async let latest: Void = refreshLatest(policy: .forceRefresh)
         _ = await (feeds, latest)
         let after = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
         let added = before.isEmpty ? 0 : after.subtracting(before).count
@@ -433,12 +501,31 @@ final class AppModel {
     // MARK: Latest
 
     /// Dual-layer fetch (RSS + listing pages) of all outlets, newest first to the second.
-    func refreshLatest() async {
-        guard !isRefreshingWire else { return }
+    /// Like `refresh`, the work runs in its own task, so stopping the auto-refresh timer (focus
+    /// lost, another page opened) never cuts it short.
+    func refreshLatest(policy: HTTPClient.FetchPolicy = .standard) async {
+        while let running = wireTask {
+            let isEnough = policy != .forceRefresh || wireTaskIsForced
+            await running.value
+            if isEnough { return }
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performLatestRefresh(policy: policy)
+            self.wireTask = nil
+        }
+        wireTask = task
+        wireTaskIsForced = policy == .forceRefresh
+        await task.value
+    }
+    @ObservationIgnored private var wireTask: Task<Void, Never>?
+    @ObservationIgnored private var wireTaskIsForced = false
+
+    private func performLatestRefresh(policy: HTTPClient.FetchPolicy) async {
         isRefreshingWire = true
         wireCompleted = []
         defer { isRefreshingWire = false }
-        let snapshot = await wireService.refresh(sources: NewsSource.allCases) { [weak self] source, _ in
+        let snapshot = await wireService.refresh(sources: NewsSource.allCases, policy: policy) { [weak self] source, _ in
             await MainActor.run { _ = self?.wireCompleted.insert(source) }
         }
         await reloadSourceHealth()
@@ -636,9 +723,13 @@ final class AppModel {
         if isBackgroundWorkAllowed {
             // Restarted only after a pause; new work (refresh, cards on screen) starts it itself.
             if enrichmentPaused { runEnrichment() }
+            if started, new != previous { scheduleEntityIndexing() }
             if autoRefreshTask == nil { scheduleAutoRefresh() }
         } else {
             pauseEnrichment()
+            cancelEntityIndexing()
+            // Written now instead of leaving its countdown running in the background.
+            Task { [weak self] in await self?.sync.flushPending() }
             cancelAutoRefresh()
         }
         scheduleLatestAutoRefresh()
@@ -734,7 +825,8 @@ final class AppModel {
             await enrichment.setPaused(false, epoch: generation)
             while !Task.isCancelled {
                 await enrichment.drain(onBatch: { [weak self] found in await self?.applyAuthors(found) },
-                                       onDates: { [weak self] found in await self?.applyDates(found) })
+                                       onDates: { [weak self] found in await self?.applyDates(found) },
+                                       onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
                 // or empty service returns at once, so this never spins.
                 guard !Task.isCancelled, await enrichment.hasPendingWork, !(await enrichment.isPaused) else { break }
@@ -791,6 +883,23 @@ final class AppModel {
         search.applyDates(found)
     }
 
+    /// Thumbnails read from article pages (already persisted) for rows whose feed gave none: the
+    /// resolver knows them (cards on screen), and so do the cached copies used for the next ranking.
+    func applyImages(_ found: [String: URL]) {
+        guard cachedArticles.contains(where: { $0.imageURL == nil && found[$0.id] != nil }) else { return }
+        var pages: [URL: URL] = [:]
+        cachedArticles = cachedArticles.map { article in
+            guard article.imageURL == nil, let image = found[article.id] else { return article }
+            pages[article.url] = image
+            var copy = article
+            copy.imageURL = image
+            return copy
+        }
+        Task { [pages] in
+            for (page, image) in pages { await ArticleImageResolver.shared.record(image, forArticle: page) }
+        }
+    }
+
     /// The reader extracted the page's own publication date (already persisted by
     /// `ArticleContentService`): an unknown date becomes verified everywhere at once.
     func notePublished(_ date: Date?, for article: Article) {
@@ -826,14 +935,17 @@ final class AppModel {
     }
 
     private func applyFilters() {
-        visibleStories = stories.filter { story in
+        // Assigned only when they really changed: every assignment re-renders the pages reading them.
+        let visible = stories.filter { story in
             (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
         }
+        if visible != visibleStories { visibleStories = visible }
         // The quick filter bar lives on Astăzi and Latest only; other pages stay unfiltered.
         let filters = quickFilters
-        today = TodayLayout(stories: filters.isActive ? visibleStories.filter { story in
+        let layout = TodayLayout(stories: filters.isActive ? visible.filter { story in
             filters.allows(story.lead, isRead: readIDs.contains(story.lead.id))
-        } : visibleStories)
+        } : visible)
+        if layout != today { today = layout }
     }
 
     /// The date edition through the same filters and layout as Astăzi.
@@ -920,6 +1032,11 @@ final class AppModel {
     func noteMarkedRead(_ ids: [String]) {
         guard !ids.isEmpty else { return }
         readIDs.formUnion(ids)
+    }
+
+    /// Read markers replaced by a sync.
+    func reloadReads(_ ids: Set<String>) {
+        if ids != readIDs { readIDs = ids }
     }
 
     // MARK: Read / unread

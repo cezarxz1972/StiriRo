@@ -90,7 +90,9 @@ struct ClusteringTests {
         let articles = try [NewsSource.digi24, .protv, .observator].flatMap(Fixture.articles)
         let ranked = RankingEngine().rank(articles: articles, homepageSlugs: try Fixture.homepageSlugs(), now: Fixture.captureDate)
         let top = ranked.prefix(5)
-        let serbia = try #require(ranked.first { RomanianText.normalize($0.lead.title).contains("serbia") && $0.sourceCount == 3 })
+        let serbia = try #require(ranked.first { story in
+            story.sourceCount == 3 && story.allArticles.contains { RomanianText.normalize($0.title).contains("fabrica de armament din serbia") }
+        })
         #expect(top.contains(serbia))
         // Clusters should not snowball into giant unrelated groups.
         #expect(ranked.allSatisfy { $0.allArticles.count <= 40 })

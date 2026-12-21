@@ -116,12 +116,12 @@ private struct ReaderTabItem: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: 240, minHeight: 26)
         .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(isActive ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Color.primary.opacity(isHovered ? 0.05 : 0)))
         }
         .overlay {
             if isActive {
-                RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.cardBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.cardBorder, lineWidth: 1)
             }
         }
         .contentShape(.rect)

@@ -22,7 +22,7 @@ struct CompactCard: View {
 
             StoryThumbnail(article: story.lead, badgeSize: .small)
                 .frame(width: 120, height: 90)
-                .clipShape(.rect(cornerRadius: 9))
+                .clipShape(.rect(cornerRadius: Theme.innerRadius))
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)

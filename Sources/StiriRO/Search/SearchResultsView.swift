@@ -120,8 +120,7 @@ struct SearchResultsView: View {
                     .font(.title3.weight(.semibold))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Theme.card, in: .capsule)
-                    .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: 1) }
+                    .pillSurface()
                     .accessibilityLabel("Arhiva zilei de \(date.day.title)")
 
                 Button {
@@ -177,6 +176,7 @@ struct SearchResultsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if search.query.mode != .author { DossierButton(text: search.query.trimmed) }
                 // Pins this query (or author filter) and the outlet chip as a live local folder.
                 Button("Salvează ca dosar inteligent", systemImage: "folder.badge.plus") { model.saveSearchAsSmartFolder() }
                     .buttonStyle(.bordered)
@@ -374,8 +374,7 @@ struct FilterChip: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .foregroundStyle(isOn ? Color.white : Color.primary)
-            .background(isOn ? Theme.accent : Theme.card, in: .capsule)
-            .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: isOn ? 0 : 1) }
+            .pillSurface(isOn: isOn)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])

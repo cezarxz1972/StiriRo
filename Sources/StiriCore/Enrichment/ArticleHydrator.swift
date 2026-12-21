@@ -25,7 +25,7 @@ public enum PageMetadataParser {
         metadata.publishedAt = published.flatMap(parseDate)
         if metadata.publishedAt != nil { metadata.publishedPrecision = published.map(precision(of:)) }
         // Never a store badge, logo or placeholder as the thumbnail.
-        metadata.imageURL = meta(head, "og:image").flatMap { URL(string: $0) }.flatMap { PromoImageFilter.isPromo($0) ? nil : $0 }
+        metadata.imageURL = ThumbnailExtractor.pageImage(html: head, baseURL: url)
         metadata.author = AuthorExtractor.author(html: html, url: url)
         return metadata
     }

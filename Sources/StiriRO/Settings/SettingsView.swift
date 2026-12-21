@@ -33,6 +33,10 @@ struct SettingsView: View {
                 AlertSettingsView()
                     .frame(width: 560, height: 640)
             }
+            Tab("Sincronizare & Backup", systemImage: "arrow.triangle.2.circlepath") {
+                SyncSettingsView()
+                    .frame(width: 560, height: 520)
+            }
         }
         .scenePadding()
     }

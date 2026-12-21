@@ -21,6 +21,8 @@ struct ReaderView: View {
         get { webTargetState.wrappedValue }
         nonmutating set { webTargetState.wrappedValue = newValue }
     }
+    /// The quotes popover asked for from „•••".
+    private let showsQuotesState = State<Bool>(initialValue: false)
     private var isWebMode: Bool {
         get { webTarget != nil }
         nonmutating set { webTarget = newValue ? cleanWebTarget : nil }
@@ -123,15 +125,28 @@ struct ReaderView: View {
         }
     }
 
+    /// Four controls everyone uses; everything else is one click away in „•••".
     @ViewBuilder
     private var toolbarItems: some View {
-        ControlGroup {
-            Button("Micșorează textul", systemImage: "textformat.size.smaller", action: model.decreaseFont)
-                .disabled(model.readerFontScale <= 0.8 || isWebMode)
-            Button("Mărește textul", systemImage: "textformat.size.larger", action: model.increaseFont)
-                .disabled(model.readerFontScale >= 1.6 || isWebMode)
+        if isWebMode {
+            // The only extra control, and only while there is something to come back from.
+            Button("Înapoi la Reader", systemImage: "doc.plaintext") { isWebMode = false }
+                .labelStyle(.titleAndIcon)
+                .help("Închide modul web (Esc)")
         }
-        .help("Dimensiunea textului (⌘− / ⌘+)")
+
+        Menu {
+            Button("Mărește textul", systemImage: "textformat.size.larger", action: model.increaseFont)
+                .disabled(model.readerFontScale >= 1.6)
+            Button("Micșorează textul", systemImage: "textformat.size.smaller", action: model.decreaseFont)
+                .disabled(model.readerFontScale <= 0.8)
+            Button("Dimensiune implicită (\(Int((model.readerFontScale * 100).rounded()))%)", action: model.resetFont)
+                .disabled(model.readerFontScale == 1)
+        } label: {
+            Label("Dimensiunea textului", systemImage: "textformat.size")
+        }
+        .disabled(isWebMode)
+        .help("AA: dimensiunea textului (⌘− / ⌘+)")
 
         Button("Caută în articol", systemImage: "magnifyingglass") {
             withAnimation(.snappy(duration: 0.18)) {
@@ -141,67 +156,109 @@ struct ReaderView: View {
         .disabled(isWebMode)
         .help("Caută în articol (⌘F)")
 
-        ReaderQuotesButton(article: article, reader: reader)
-            .disabled(isWebMode)
-
         Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
                systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
             model.toggleSaved(article)
         }
         .help(model.isSaved(article) ? "Șterge din salvate (⌘S)" : "Salvează pentru mai târziu (⌘S)")
 
-        Button(model.isRead(article) ? "Marchează ca necitit" : "Marchează ca citit",
-               systemImage: model.isRead(article) ? "envelope.open" : "envelope.badge") {
-            model.toggleRead(article)
-        }
-        .help(model.isRead(article) ? "Marchează ca necitit (⇧⌘U)" : "Marchează ca citit (⇧⌘U)")
-
-        Menu {
-            Button("Copiază referință text") { model.copy(.reference, article, content: reader.content) }
-            Button("Copiază link Markdown") { model.copy(.markdownLink, article, content: reader.content) }
-            Button("Copiază textul curat al articolului") { model.copy(.cleanText, article, content: reader.content) }
-        } label: {
-            Label("Copiază referința", systemImage: "text.quote")
-        } primaryAction: {
-            model.copy(.reference, article, content: reader.content)
-        }
-        .help("Copiază referința: Titlu — Autor, Sursă (dată) | link (⇧⌘C)")
-
-        Toggle(isOn: isWebModeBinding) {
-            Label("Mod Web (fără reclame)", systemImage: "globe")
-        }
-        .help("Mod Web (fără reclame): pagina originală, cu reclamele și trackerele blocate")
-
-        Button("Deschide în Safari", systemImage: "safari") {
-            model.openInSafari(article)
-        }
-        .help("Deschide în Safari (⌘O)")
-
-        Button("Compară alături", systemImage: "rectangle.split.2x1") {
-            model.toggleSplit(for: article)
-        }
-        .help(model.isWorkspaceVisible && model.tabs.active?.isSplit == true
-              ? "Închide comparația alăturată" : "Compară alături: altă sursă despre același subiect, în paralel")
-
         ReaderShareButton(article: article, title: reader.content?.title ?? article.title)
 
-        Menu("Mai multe", systemImage: "ellipsis.circle") {
-            Button("Evoluția subiectului", systemImage: "calendar.day.timeline.left") { model.showTimeline(for: article) }
-            if article.isUpdated || reader.revision != nil {
-                Button("Vezi modificările (ACTUALIZAT)", systemImage: "pencil.and.list.clipboard") { model.showRevision(article) }
+        moreMenu
+    }
+
+    private var moreMenu: some View {
+        let quotes = reader.quotes.count
+        return Menu {
+            Section {
+                Button(quotes == 0 ? "Citate" : "Citate (\(quotes))", systemImage: "quote.opening") { showsQuotesState.wrappedValue = true }
+                    .disabled(isWebMode || quotes == 0)
+                Button(model.isWorkspaceVisible && model.tabs.active?.isSplit == true ? "Închide comparația" : "Compară alături",
+                       systemImage: "rectangle.split.2x1") { model.toggleSplit(for: article) }
+                Button("Evoluția subiectului", systemImage: "calendar.day.timeline.left") { model.showTimeline(for: article) }
+                if article.isUpdated || reader.revision != nil {
+                    Button("Vezi modificările (ACTUALIZAT)", systemImage: "pencil.and.list.clipboard") { model.showRevision(article) }
+                }
+                if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
+                    Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
+                }
             }
-            Divider()
-            Button("Copiază link", systemImage: "link") { model.copyLink(article) }
-            Button("Verifică arhiva Wayback", systemImage: "clock.arrow.circlepath") {
-                Task { await reader.checkWayback(using: model.wayback) }
+            Section {
+                Button("Arhivă Wayback", systemImage: "clock.arrow.circlepath") {
+                    isWebMode = false
+                    Task { await reader.checkWayback(using: model.wayback) }
+                }
+                Toggle("Mod web curat", systemImage: "globe", isOn: isWebModeBinding)
+                Button("Deschide în Safari", systemImage: "safari") { model.openInSafari(article) }
             }
-            .help("Caută o copie arhivată pe web.archive.org (pagini șterse sau mutate)")
-            if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
-                Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
+            Section {
+                Menu("Copiază citare / MD", systemImage: "text.quote") {
+                    Button("Copiază referință text") { model.copy(.reference, article, content: reader.content) }
+                    Button("Copiază link Markdown") { model.copy(.markdownLink, article, content: reader.content) }
+                    Button("Copiază textul curat al articolului") { model.copy(.cleanText, article, content: reader.content) }
+                }
+                Button("Copiază link", systemImage: "link") { model.copyLink(article) }
             }
-            Divider()
-            Button("Deschide link în Reader…", systemImage: "link.badge.plus") { model.showOpenLink() }
+            Section {
+                Button(model.isRead(article) ? "Marchează ca necitit" : "Marchează ca citit",
+                       systemImage: model.isRead(article) ? "envelope.badge" : "envelope.open") { model.toggleRead(article) }
+                Button("Deschide link în Reader…", systemImage: "link.badge.plus") { model.showOpenLink() }
+            }
+        } label: {
+            Label("Mai multe", systemImage: "ellipsis.circle")
         }
+        .menuIndicator(.hidden)
+        .help("Citate, comparație, arhivă, mod web, copiere…")
+        .popover(isPresented: showsQuotesState.projectedValue, arrowEdge: .bottom) {
+            ReaderQuotesPopover(article: article, reader: reader)
+                .environment(model)
+        }
+    }
+}
+
+/// What this article has beyond its text, right under the byline and only when it has it.
+struct ReaderContextPills: View {
+    let article: Article
+    let reader: ReaderModel
+    let story: RankedStory?
+    let pane: ReaderPane
+
+    @Environment(AppModel.self) private var model
+    private let showsQuotesState = State<Bool>(initialValue: false)
+
+    var body: some View {
+        let quotes = reader.quotes.count
+        let sources = pane == .single ? story?.sourceCount ?? 1 : 1
+        if quotes > 0 || sources > 1 {
+            HStack(spacing: Theme.Spacing.small) {
+                if quotes > 0 {
+                    pill(RomanianCount.format(quotes, one: "citat", many: "citate"), symbol: "quote.opening") { showsQuotesState.wrappedValue = true }
+                        .help("Citatele din articol")
+                        .popover(isPresented: showsQuotesState.projectedValue, arrowEdge: .bottom) {
+                            ReaderQuotesPopover(article: article, reader: reader)
+                                .environment(model)
+                        }
+                }
+                if sources > 1 {
+                    pill("Compară \(sources) surse", symbol: "rectangle.split.2x1") { model.toggleSplit(for: article) }
+                        .help("Altă sursă despre același subiect, în paralel")
+                }
+            }
+        }
+    }
+
+    private func pill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Theme.accent.opacity(0.12), in: .capsule)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -257,6 +314,7 @@ struct ReaderContent: View {
                     .accessibilityAddTraits(.isHeader)
 
                 ReaderByline(article: article, content: content)
+                ReaderContextPills(article: article, reader: reader, story: story, pane: pane)
                 ReaderRevisionNote(article: article, revision: reader.revision)
                 if let snapshot = reader.archivedSnapshot {
                     ArchivedCopyBanner(snapshot: snapshot)
@@ -299,6 +357,8 @@ struct ReaderContent: View {
                     ReaderBlocksView(blocks: [.paragraph(article.summary)], scale: scale, find: find)
                     FallbackNotice(article: article)
                 }
+
+                if reader.phase != .loading { EntityStrip(article: article, content: content) }
 
                 if let story, story.sourceCount > 1 {
                     Divider().padding(.vertical, 8)
@@ -398,7 +458,7 @@ struct FallbackNotice: View {
                 .tint(Theme.accent)
         }
         .padding(12)
-        .background(Theme.card, in: .rect(cornerRadius: 10))
+        .cardSurface(radius: Theme.innerRadius)
     }
 }
 
@@ -433,8 +493,7 @@ struct WaybackCard: View {
             }
         }
         .padding(14)
-        .background(Theme.card, in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.cardBorder, lineWidth: 1) }
+        .cardSurface(radius: Theme.innerRadius)
     }
 
     @ViewBuilder
@@ -509,8 +568,8 @@ struct ArchivedCopyBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1) }
+        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: Theme.innerRadius))
+        .overlay { RoundedRectangle(cornerRadius: Theme.innerRadius).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1) }
         .accessibilityElement(children: .combine)
     }
 }

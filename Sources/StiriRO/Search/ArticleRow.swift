@@ -49,7 +49,7 @@ struct ArticleRow<DateLabel: View>: View {
 
             StoryThumbnail(article: article, badgeSize: .small)
                 .frame(width: 112, height: 74)
-                .clipShape(.rect(cornerRadius: 8))
+                .clipShape(.rect(cornerRadius: Theme.controlRadius))
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)

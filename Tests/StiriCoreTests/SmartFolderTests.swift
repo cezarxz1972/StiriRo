@@ -85,7 +85,7 @@ struct SmartFolderTests {
         folders = await reopened.smartFolders()
         #expect(folders.map(\.id) == ["f2", "f1"])
         #expect(await reopened.userVersion() == ArticleStore.schemaVersion)
-        #expect(ArticleStore.schemaVersion == 8)
+        #expect(ArticleStore.schemaVersion == 9)
 
         await reopened.deleteSmartFolder(id: "f2")
         #expect(await reopened.smartFolders().map(\.id) == ["f1"])

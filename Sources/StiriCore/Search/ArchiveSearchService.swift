@@ -42,7 +42,7 @@ public actor ArchiveSearchService {
                     }
                     let snapshot = result?.health ?? SourceHealthSnapshot(
                         source: source, channel: .archive, httpStatus: nil, itemCount: 0, strategy: .primary,
-                        endpoint: "—", error: "Timp de așteptare depășit")
+                        endpoint: "—", error: "Timeout")
                     await health.record(snapshot)
                     return (source, result?.articles)
                 }

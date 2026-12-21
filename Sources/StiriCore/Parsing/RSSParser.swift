@@ -5,8 +5,8 @@ import FoundationXML
 
 /// Streaming RSS 2.0 parser built on Foundation's `XMLParser`.
 ///
-/// Images are taken from `<enclosure>` (used by all three outlets), falling back to
-/// `media:content` / `media:thumbnail`.
+/// Images are taken from `media:content` (the rendition closest to a card), `media:thumbnail`, then
+/// `<enclosure>`; badges, placeholders and tracking pixels are skipped (`ThumbnailExtractor`).
 public enum RSSParser {
     public enum ParseError: Error, Sendable {
         case malformed(String)
@@ -35,10 +35,34 @@ public enum RSSParser {
         return value.contains("@") ? "" : value
     }
 
+    /// One image an item offers (`kind`: 0 media:content, 1 media:thumbnail, 2 enclosure).
+    struct FeedImage {
+        var kind: Int
+        var url: String
+        var width: Int?
+        var height: Int?
+
+        static func best(_ images: [FeedImage]) -> String? {
+            let ideal = ThumbnailExtractor.idealWidths
+            func distance(_ image: FeedImage) -> Int {
+                guard let width = image.width, !ideal.contains(width) else { return 0 }
+                return width < ideal.lowerBound ? ideal.lowerBound - width : width - ideal.upperBound
+            }
+            return images.enumerated()
+                .filter { ($0.element.width ?? 100) > 2 && ($0.element.height ?? 100) > 2 }
+                .sorted { a, b in
+                    (a.element.kind, distance(a.element), a.offset) < (b.element.kind, distance(b.element), b.offset)
+                }
+                .map(\.element.url)
+                .first { ThumbnailExtractor.resolve($0, base: URL(string: "https://feed.invalid/")) != nil }
+        }
+    }
+
     private final class Delegate: NSObject, XMLParserDelegate {
         var items: [RSSItem] = []
         private var current: RSSItem?
         private var text = ""
+        private var images: [FeedImage] = []
 
         func parser(
             _ parser: XMLParser,
@@ -50,6 +74,7 @@ public enum RSSParser {
             let name = elementName.lowercased()
             if name == "item" {
                 current = RSSItem()
+                images = []
                 return
             }
             guard current != nil else { return }
@@ -57,12 +82,12 @@ public enum RSSParser {
             switch name {
             case "enclosure":
                 let type = attributeDict["type"]?.lowercased() ?? "image/"
-                if type.hasPrefix("image"), let url = attributeDict["url"], current?.imageURL == nil {
-                    current?.imageURL = url
-                }
+                if type.hasPrefix("image"), let url = attributeDict["url"] { images.append(FeedImage(kind: 2, url: url)) }
             case "media:content", "media:thumbnail":
-                if current?.imageURL == nil, let url = attributeDict["url"] {
-                    current?.imageURL = url
+                let isVideo = attributeDict["medium"]?.lowercased() == "video" || attributeDict["type"]?.lowercased().hasPrefix("video") == true
+                if !isVideo, let url = attributeDict["url"] {
+                    images.append(FeedImage(kind: name == "media:content" ? 0 : 1, url: url,
+                                            width: attributeDict["width"].flatMap(Int.init), height: attributeDict["height"].flatMap(Int.init)))
                 }
             default:
                 break
@@ -90,6 +115,7 @@ public enum RSSParser {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             switch name {
             case "item":
+                item.imageURL = FeedImage.best(images)
                 items.append(item)
                 current = nil
                 return

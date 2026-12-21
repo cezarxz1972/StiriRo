@@ -37,22 +37,26 @@ public enum FetchOutcome: Sendable {
             case .notModified: return .notModified
             case .data(let data, let validators): return .data(data, validators, status: 200)
             }
-        } catch is CancellationError {
-            return .failed(status: nil, reason: "Anulat")
         } catch HTTPClient.HTTPError.status(let code) {
             return .failed(status: code, reason: "HTTP \(code)")
         } catch {
+            if FetchFailureKind(error) == .cancelled { return .failed(status: nil, reason: cancelledReason) }
             return .failed(status: nil, reason: FetchOutcome.describe(error))
         }
     }
+
+    /// Reason of a request its caller stopped. It is not a fault of the outlet, so it never becomes
+    /// an error state (see `SourceFetchResult.cancelled`).
+    public static let cancelledReason = "Anulat"
 
     /// Short Romanian reason for a transport error (timeouts, DNS, offline).
     static func describe(_ error: any Error) -> String {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain {
             switch nsError.code {
-            case NSURLErrorTimedOut: return "Timp de așteptare depășit"
-            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost: return "Fără conexiune"
+            case NSURLErrorTimedOut: return "Timeout"
+            case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed: return "Fără conexiune"
+            case NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost: return "Conexiune întreruptă"
             case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "Domeniu negăsit (DNS)"
             case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted: return "Conexiune securizată eșuată"
             default: break

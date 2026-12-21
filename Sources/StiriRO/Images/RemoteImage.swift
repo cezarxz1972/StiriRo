@@ -6,7 +6,7 @@ import SwiftUI
 struct RemoteImage: View {
     let url: URL?
     var source: NewsSource?
-    /// When `url` is nil, the article page whose `og:image` should be used instead.
+    /// The article page whose own image is used when `url` is nil or does not load.
     var articleURL: URL?
 
     @Environment(\.displayScale) private var displayScale
@@ -23,13 +23,21 @@ struct RemoteImage: View {
         get { loadedState.wrappedValue }
         nonmutating set { loadedState.wrappedValue = newValue }
     }
-    private let resolvedURLState = State<URL?>(initialValue: nil)
-    private var resolvedURL: URL? {
-        get { resolvedURLState.wrappedValue }
-        nonmutating set { resolvedURLState.wrappedValue = newValue }
+    /// The page image standing in for a missing or broken thumbnail, with the page it belongs to.
+    private struct Resolved: Equatable {
+        var article: URL
+        var image: URL
+    }
+    private let resolvedState = State<Resolved?>(initialValue: nil)
+    private var resolved: Resolved? {
+        get { resolvedState.wrappedValue }
+        nonmutating set { resolvedState.wrappedValue = newValue }
     }
 
-    private var effectiveURL: URL? { url ?? resolvedURL }
+    private var effectiveURL: URL? {
+        if let resolved, resolved.article == articleURL { return resolved.image }
+        return url
+    }
 
     var body: some View {
         let image = loaded ?? cachedImage
@@ -52,23 +60,45 @@ struct RemoteImage: View {
             } action: { bucket in
                 pixelBucket = bucket
             }
-            .task(id: ResolveKey(articleURL: articleURL, idle: isAppIdle)) {
-                guard !isAppIdle, url == nil, let articleURL, resolvedURL == nil else { return }
-                resolvedURL = await ArticleImageResolver.shared.imageURL(forArticle: articleURL)
-            }
-            .task(id: LoadKey(url: effectiveURL, bucket: pixelBucket, idle: isAppIdle)) {
-                // Idle (minimized / hidden): the load is cancelled and starts again on restore;
+            .task(id: LoadKey(url: url, articleURL: articleURL, bucket: pixelBucket, idle: isAppIdle)) {
+                // Idle (minimized / hidden): nothing new starts, and it starts again on restore;
                 // an image already shown stays.
-                guard !isAppIdle, let url = effectiveURL, pixelBucket > 0 else { return }
-                if let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: pixelBucket) {
-                    loaded = cached
-                    return
-                }
-                let image = await ImagePipeline.shared.image(for: url, maxPixelSize: pixelBucket)
-                guard !Task.isCancelled else { return }
-                withAnimation(Motion.reduced) { loaded = image }
+                guard !isAppIdle, pixelBucket > 0 else { return }
+                await load()
             }
             .accessibilityHidden(true)
+    }
+
+    /// The given thumbnail, else (none given, or it failed) the article page's own image.
+    private func load() async {
+        if let target = effectiveURL {
+            if let cached = ImagePipeline.shared.cachedImage(for: target, maxPixelSize: pixelBucket) {
+                loaded = cached
+                return
+            }
+            if let image = await ImagePipeline.shared.image(for: target, maxPixelSize: pixelBucket) {
+                show(image)
+                return
+            }
+        }
+        guard !Task.isCancelled else { return }
+        if let articleURL, resolved?.article != articleURL,
+           let found = await ArticleImageResolver.shared.imageURL(forArticle: articleURL, replacing: url) {
+            let image = await ImagePipeline.shared.image(for: found, maxPixelSize: pixelBucket)
+            guard !Task.isCancelled else { return }
+            if let image {
+                resolved = Resolved(article: articleURL, image: found)
+                show(image)
+                return
+            }
+        }
+        guard !Task.isCancelled else { return }
+        loaded = nil
+    }
+
+    private func show(_ image: DecodedImage) {
+        guard !Task.isCancelled else { return }
+        withAnimation(Motion.reduced) { loaded = image }
     }
 
     private var cachedImage: DecodedImage? {
@@ -76,13 +106,9 @@ struct RemoteImage: View {
         return ImagePipeline.shared.cachedImage(for: url, maxPixelSize: pixelBucket)
     }
 
-    private struct ResolveKey: Equatable {
-        let articleURL: URL?
-        let idle: Bool
-    }
-
     private struct LoadKey: Equatable {
         let url: URL?
+        let articleURL: URL?
         let bucket: Int
         let idle: Bool
     }

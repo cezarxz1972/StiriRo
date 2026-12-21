@@ -6,7 +6,20 @@ public enum RomanianText {
     public static func normalize(_ text: String) -> String {
         var result = ""
         result.reserveCapacity(text.utf8.count)
-        for scalar in text.lowercased().unicodeScalars {
+        for scalar in text.unicodeScalars {
+            // Almost every character of a Romanian text is ASCII: no table lookups for those.
+            switch scalar.value {
+            case 0x61...0x7A, 0x30...0x39: result.unicodeScalars.append(scalar)
+            case 0x41...0x5A: result.unicodeScalars.append(Unicode.Scalar(UInt8(scalar.value) | 0x20))
+            case 0..<0x80: result.append(" ")
+            default: appendFolded(scalar, to: &result)
+            }
+        }
+        return result
+    }
+
+    private static func appendFolded(_ scalar: Unicode.Scalar, to result: inout String) {
+        for scalar in scalar.properties.lowercaseMapping.unicodeScalars {
             switch scalar {
             case "ă", "â", "à", "á", "ä": result.append("a")
             case "î", "í", "ï": result.append("i")
@@ -16,18 +29,14 @@ public enum RomanianText {
             case "ó", "ö", "ô": result.append("o")
             case "ú", "ü": result.append("u")
             default:
-                if CharacterSet.alphanumerics.contains(scalar), scalar.isASCII {
-                    result.unicodeScalars.append(scalar)
-                } else if CharacterSet.alphanumerics.contains(scalar) {
+                if CharacterSet.alphanumerics.contains(scalar) {
                     // Fold any other accented letter via Unicode decomposition.
-                    let folded = String(scalar).folding(options: [.diacriticInsensitive], locale: nil)
-                    result.append(folded)
+                    result.append(String(scalar).folding(options: [.diacriticInsensitive], locale: nil))
                 } else {
                     result.append(" ")
                 }
             }
         }
-        return result
     }
 
     /// Splits text into normalized word tokens, dropping stopwords and very short words.

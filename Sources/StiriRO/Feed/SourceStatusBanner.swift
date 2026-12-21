@@ -25,7 +25,7 @@ struct SourceStatusBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background(Theme.card, in: .rect(cornerRadius: 10))
+            .cardSurface(radius: Theme.innerRadius)
         }
     }
 }

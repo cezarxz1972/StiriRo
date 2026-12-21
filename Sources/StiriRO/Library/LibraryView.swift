@@ -131,8 +131,7 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Theme.card, in: .capsule)
-            .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: 1) }
+            .pillSurface()
             .frame(maxWidth: 280)
 
             ScrollView(.horizontal, showsIndicators: false) {

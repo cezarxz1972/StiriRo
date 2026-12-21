@@ -9,6 +9,8 @@ enum EditorialSheet: Identifiable {
     case revision(Article)
     /// "Evoluția subiectului": the multi-day timeline of an article's topic.
     case timeline(Article)
+    /// „Dosar: [Nume]".
+    case dossier(NamedEntity)
     /// „Statistici redacții".
     case pressroomStats
     /// „Deschide link în Reader…" (⇧⌘O), or ⌘T with `newTab`.
@@ -18,6 +20,7 @@ enum EditorialSheet: Identifiable {
         switch self {
         case .revision(let article): "revision:\(article.id)"
         case .timeline(let article): "timeline:\(article.id)"
+        case .dossier(let entity): "dossier:\(entity.norm)"
         case .pressroomStats: "stats"
         case .openLink: "openLink"
         }

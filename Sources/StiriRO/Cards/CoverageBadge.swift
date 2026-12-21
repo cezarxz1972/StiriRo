@@ -66,7 +66,9 @@ extension CoverageBadge {
     }
 }
 
-/// Every outlet's take on the same story.
+/// „Cine a dat primul & ce unghi are": every outlet's take on the same story, in the order they
+/// published, with length, quotes and a quality label. The texts behind the numbers come from the
+/// local cache or are read once, only while this list is on screen.
 struct CoverageList: View {
     let story: RankedStory
     let onSelect: (Article) -> Void
@@ -76,56 +78,143 @@ struct CoverageList: View {
     var onCompare: ((Article) -> Void)?
 
     @Environment(AppModel.self) private var model
+    private let densitiesState = State<[String: FactualDensity]>(initialValue: [:])
+    private let isVisibleState = State<Bool>(initialValue: false)
+    private let isLoadingState = State<Bool>(initialValue: false)
+
+    private struct LoadKey: Equatable {
+        let ids: [String]
+        let isVisible: Bool
+    }
 
     var body: some View {
+        let articles = story.allArticles
+        let comparison = StoryComparison(articles: articles, densities: densitiesState.wrappedValue, dates: model.exactDates(for: articles))
         VStack(alignment: .leading, spacing: 10) {
-            Text("Acoperit de \(story.sourceCount) surse")
-                .font(.headline)
-                .foregroundStyle(Theme.accent)
-            ForEach(story.allArticles) { article in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cine a dat primul & ce unghi are")
+                        .font(.headline)
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Acoperit de \(story.sourceCount) surse")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if isLoadingState.wrappedValue { Spinner(.small) }
+            }
+            ForEach(comparison.rows) { row in
                 HStack(alignment: .top, spacing: 4) {
                     Button {
-                        onSelect(article)
+                        onSelect(row.article)
                     } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                SourceWordmark(source: article.source, size: 11)
-                                Spacer()
-                                if let age = RomanianDate.relative(model.publishedDate(for: article)) {
-                                    Text(age)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Text(article.title)
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
+                        ComparisonRow(row: row, age: RomanianDate.relative(model.publishedDate(for: row.article)))
                     }
                     .buttonStyle(CoverageRowStyle())
-                    if let onCompare, article.id != currentID {
-                        Button("Compară alături", systemImage: "rectangle.split.2x1") { onCompare(article) }
+                    if let onCompare, row.id != currentID {
+                        Button("Compară alături", systemImage: "rectangle.split.2x1") { onCompare(row.article) }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
                             .padding(.top, 8)
-                            .help("Compară alături: \(article.source.displayName) în paralel")
+                            .help("Compară alături: \(row.article.source.displayName) în paralel")
                     }
                 }
             }
         }
         .padding(14)
-        .frame(width: 380)
+        .frame(width: 420)
+        .onScrollVisibilityChange(threshold: 0.05) { isVisibleState.wrappedValue = $0 }
+        .task(id: LoadKey(ids: articles.map(\.id), isVisible: isVisibleState.wrappedValue || currentID == nil)) {
+            guard isVisibleState.wrappedValue || currentID == nil else { return }
+            let missing = articles.filter { densitiesState.wrappedValue[$0.id] == nil }
+            guard !missing.isEmpty else { return }
+            isLoadingState.wrappedValue = true
+            // Each row fills in as its text arrives.
+            await model.loadDensities(for: missing) { id, density in
+                densitiesState.wrappedValue[id] = density
+            }
+            isLoadingState.wrappedValue = false
+        }
+    }
+}
+
+private struct ComparisonRow: View {
+    let row: StoryComparison.Row
+    let age: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                SourceWordmark(source: row.article.source, size: 11)
+                if row.isFirst {
+                    pill("Primul", color: Theme.accent)
+                } else if let lag = row.lagText {
+                    Text(lag)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .help("După prima redacție")
+                }
+                Spacer(minLength: 0)
+                if let age {
+                    Text(age)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text(row.article.title)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if row.badge != nil || row.wordText != nil {
+                HStack(spacing: 8) {
+                    if let words = row.wordText { Text(words) }
+                    if let quotes = row.quoteText { Text(quotes) }
+                    if let badge = row.badge {
+                        pill(badge.rawValue, color: color(badge)).help(explanation(badge))
+                    }
+                }
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+    }
+
+    private func pill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: .capsule)
+    }
+
+    private func color(_ badge: StoryComparison.Badge) -> Color {
+        switch badge {
+        case .clickbait: .orange
+        case .documented: .green
+        case .brief: .secondary
+        }
+    }
+
+    private func explanation(_ badge: StoryComparison.Badge) -> String {
+        switch badge {
+        case .clickbait: row.verdict.reasons.joined(separator: "\n")
+        case .documented: "Text amplu, cu citate, cifre și surse oficiale"
+        case .brief: "Text foarte scurt"
+        }
     }
 }
 
 private struct CoverageRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(.quaternary.opacity(configuration.isPressed ? 1 : 0.5), in: .rect(cornerRadius: 8))
+            .background(.quaternary.opacity(configuration.isPressed ? 1 : 0.5), in: .rect(cornerRadius: Theme.controlRadius))
     }
 }

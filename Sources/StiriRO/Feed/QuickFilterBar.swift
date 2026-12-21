@@ -1,7 +1,7 @@
 import StiriCore
 import SwiftUI
 
-/// Compact triage toggles shared by Latest and Astăzi: hard news only, hide read.
+/// Compact triage toggles shared by Latest and Astăzi: hard news only, hide read, no clickbait.
 struct QuickFilterBar: View {
     @Environment(AppModel.self) private var model
 
@@ -12,6 +12,8 @@ struct QuickFilterBar: View {
                             help: "Doar hard news: fără (P), horoscop, monden, lifestyle sau clickbait")
             QuickToggleChip(title: "Ascunde citite", symbol: "eye.slash", isOn: $model.quickFilters.hideRead,
                             help: "Ascunde articolele deja citite")
+            QuickToggleChip(title: "Fără clickbait", symbol: "hand.raised", isOn: $model.quickFilters.hideClickbait,
+                            help: "Ascunde titlurile senzaționaliste („ȘOCANT”, „Nu o să crezi”…); setarea se păstrează")
             if model.quickFilters.isActive {
                 Button("Resetează") { model.quickFilters = QuickFilters() }
                     .buttonStyle(.link)
@@ -42,8 +44,7 @@ struct QuickToggleChip: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .foregroundStyle(isOn.wrappedValue ? Color.white : Color.primary)
-                .background(isOn.wrappedValue ? Theme.accent : Theme.card, in: .capsule)
-                .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: isOn.wrappedValue ? 0 : 1) }
+                .pillSurface(isOn: isOn.wrappedValue)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)

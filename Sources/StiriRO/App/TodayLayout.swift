@@ -1,14 +1,14 @@
 import StiriCore
 
 /// The precomputed sections of the "Astăzi" editorial page.
-struct TodayLayout {
+struct TodayLayout: Equatable {
     var hero: [RankedStory] = []
     var split: [RankedStory] = []
     var multiSource: [RankedStory] = []
     var latest: [RankedStory] = []
     var categories: [CategorySection] = []
 
-    struct CategorySection: Identifiable {
+    struct CategorySection: Identifiable, Equatable {
         let category: NewsCategory
         let stories: [RankedStory]
         var id: NewsCategory { category }

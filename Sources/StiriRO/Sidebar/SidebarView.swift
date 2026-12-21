@@ -231,7 +231,7 @@ struct LatestSidebarButton: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(isSelected ? Theme.accent : Color.primary.opacity(0.05), in: .rect(cornerRadius: 8))
+            .background(isSelected ? Theme.accent : Color.primary.opacity(0.05), in: .rect(cornerRadius: Theme.controlRadius))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

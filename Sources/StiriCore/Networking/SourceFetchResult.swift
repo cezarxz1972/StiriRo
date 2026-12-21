@@ -6,6 +6,8 @@ public enum SourceFetchResult: Sendable {
     /// The server confirmed nothing changed since the last fetch (HTTP 304).
     case notModified
     case failed(String)
+    /// The request was stopped before the outlet answered: its previous state stands.
+    case cancelled
 }
 
 /// Everything one refresh produced.

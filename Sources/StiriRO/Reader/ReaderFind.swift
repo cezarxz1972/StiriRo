@@ -162,8 +162,8 @@ struct ReaderFindBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardBorder, lineWidth: 1) }
+        .background(.regularMaterial, in: .rect(cornerRadius: Theme.innerRadius))
+        .overlay { RoundedRectangle(cornerRadius: Theme.innerRadius).strokeBorder(Theme.cardBorder, lineWidth: 1) }
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
         .fixedSize()
         .onAppear { focus.wrappedValue = true }

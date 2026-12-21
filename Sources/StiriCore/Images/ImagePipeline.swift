@@ -5,7 +5,9 @@ import FoundationNetworking
 
 /// Actor-based image loader: memory cache → disk cache → network, always downsampled
 /// to the requested pixel size. Concurrent requests for the same image share one task, at most
-/// `maxConcurrentLoads` loads run at once, and a load nobody waits for any more is cancelled.
+/// `maxConcurrentLoads` loads run at once, and a load nobody waits for any more is dropped before it
+/// starts or before its decode. A download that has started always finishes into the disk cache, so
+/// losing focus or minimizing never leaves a half-loaded, permanently blank card.
 public actor ImagePipeline {
     /// App-wide pipeline with a tight decoded-bitmap budget (12 MB / 32 thumbnails) so the
     /// whole app stays well under 100 MB while browsing.
@@ -20,6 +22,9 @@ public actor ImagePipeline {
     private let disk: DiskImageCache
     private let session: URLSession
     private var inFlight: [String: Task<DecodedImage?, Never>] = [:]
+    /// Downloads by URL, independent of who still waits for them.
+    private var downloads: [URL: Task<Data?, Never>] = [:]
+    private var failures = NegativeCache<URL>()
 
     public init(
         memory: MemoryImageCache = MemoryImageCache(),
@@ -29,10 +34,11 @@ public actor ImagePipeline {
         self.disk = disk
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
         configuration.httpMaximumConnectionsPerHost = 6
         configuration.httpAdditionalHeaders = ["User-Agent": HTTPClient.userAgent]
-        session = URLSession(configuration: configuration)
+        session = URLSession(configuration: configuration, delegate: HTTPClient.RedirectPolicy(), delegateQueue: nil)
     }
 
     /// Bucketing keeps one thumbnail per ~160 px step instead of one per exact layout width.
@@ -67,7 +73,8 @@ public actor ImagePipeline {
         if let existing = inFlight[key] {
             task = existing
         } else {
-            let disk = disk, session = session, memory = memory
+            if failures.contains(url) { return nil }
+            let disk = disk, memory = memory
             task = Task<DecodedImage?, Never> { [weak self] in
                 guard let self else { return nil }
                 await self.acquireSlot()
@@ -77,13 +84,14 @@ public actor ImagePipeline {
                 if let cached = await disk.data(for: url) {
                     data = cached
                 } else {
-                    guard let (downloaded, response) = try? await session.data(from: url),
-                          let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                          !downloaded.isEmpty else { return nil }
-                    await disk.store(downloaded, for: url)
+                    guard let downloaded = await self.download(url) else { return nil }
                     data = downloaded
                 }
-                guard !Task.isCancelled, let image = await Self.decode(data, maxPixelSize: size) else { return nil }
+                guard !Task.isCancelled else { return nil }
+                guard let image = await Self.decode(data, maxPixelSize: size) else {
+                    await self.recordFailure(url, permanent: true)
+                    return nil
+                }
                 memory.insert(image, forKey: key)
                 return image
             }
@@ -103,6 +111,44 @@ public actor ImagePipeline {
         return result
     }
 
+    /// One network download per URL, in its own task: cancelling a caller (cell scrolled off, app
+    /// idle) never aborts it. Bounded by the session's 15 s / 30 s timeouts.
+    private func download(_ url: URL) async -> Data? {
+        if let running = downloads[url] { return await running.value }
+        let session = session, disk = disk
+        let task = Task<Data?, Never> { [weak self] in
+            do {
+                let (data, response) = try await session.data(for: ImageRequest.make(url))
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else { throw HTTPClient.HTTPError.status(status) }
+                guard !data.isEmpty, response.mimeType?.hasPrefix("text/") != true else { throw HTTPClient.HTTPError.status(404) }
+                await disk.store(data, for: url)
+                await self?.finishDownload(url, failure: nil)
+                return data
+            } catch {
+                await self?.finishDownload(url, failure: FetchFailureKind(error))
+                return nil
+            }
+        }
+        downloads[url] = task
+        return await task.value
+    }
+
+    private func finishDownload(_ url: URL, failure: FetchFailureKind?) {
+        downloads[url] = nil
+        switch failure {
+        case nil: failures.remove(url)
+        case .permanent?: failures.insert(url, permanent: true)
+        case .transient?: failures.insert(url, permanent: false)
+        case .cancelled?, .offline?: break
+        }
+    }
+
+    private func recordFailure(_ url: URL, permanent: Bool) { failures.insert(url, permanent: permanent) }
+
+    /// Forgets failed images (⌘R): they are tried again.
+    public func retryFailedImages() { failures.removeAll() }
+
     /// Decodes off the actor so cache hits and other requests are never blocked by a decode.
     @concurrent
     private nonisolated static func decode(_ data: Data, maxPixelSize: Int) async -> DecodedImage? {
@@ -113,7 +159,8 @@ public actor ImagePipeline {
         interest[key, default: 1] -= 1
     }
 
-    /// The last interested caller went away (cell scrolled off): stop the download/decode.
+    /// The last interested caller went away (cell scrolled off): no decode; a queued load never
+    /// starts, a started download still reaches the disk cache.
     private func loseInterest(in key: String) {
         guard inFlight[key] != nil else {
             interest[key] = nil
@@ -154,8 +201,8 @@ public actor ImagePipeline {
         memory.removeAll()
     }
 
-    /// Cancels every download / decode in flight (the app went idle). Callers get nil and load
-    /// again when they are back on screen; bytes already on disk are kept.
+    /// The app went idle: queued loads never start and nothing more is decoded. Downloads already
+    /// running finish into the disk cache, so the pictures are there on restore.
     public func cancelInFlightLoads() {
         for task in inFlight.values { task.cancel() }
         inFlight = [:]

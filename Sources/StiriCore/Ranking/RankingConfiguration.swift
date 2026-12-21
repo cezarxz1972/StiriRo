@@ -2,8 +2,9 @@ import Foundation
 
 /// Tunable weights of the importance engine. Defaults are calibrated on live feeds.
 public struct RankingConfiguration: Sendable, Hashable {
-    /// Two articles cluster only if published within this window.
-    public var clusterWindow: TimeInterval = 12 * 3600
+    /// Two articles cluster only if published within this window. Beyond 12 h they must be more alike,
+    /// beyond 18 h much more (`EditorialClusterEngine.requiredScore`).
+    public var clusterWindow: TimeInterval = 36 * 3600
     /// Minimum similarity for cross-source clustering.
     public var clusterThreshold: Double = 0.30
     /// Minimum title similarity to treat two same-source items as duplicates.
