@@ -1,3 +1,4 @@
+import AppKit
 import StiriCore
 import SwiftUI
 
@@ -11,6 +12,9 @@ struct CardContainer: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
     /// Present only on pages that support the „Revista presei" multi-select.
     @Environment(ArticleSelection.self) private var selection: ArticleSelection?
+    /// Present only on lists with Quick Look (Latest, search, Salvate, Istoric).
+    @Environment(QuickLookController.self) private var quickLook: QuickLookController?
+    @Environment(\.quickLookSelectedID) private var quickLookSelectedID
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
     // is declared with the `State` property-wrapper type directly (see README).
     private let isHoveredState = State<Bool>(initialValue: false)
@@ -59,11 +63,28 @@ struct CardContainer: ViewModifier {
                         guard Self.isWithinHysteresis(value.translation) else { return }
                         if let selection, selection.isActive {
                             selection.toggle(article)
+                        } else if NSEvent.modifierFlags.contains(.command) {
+                            // ⌘Click: a new reader tab, like Safari.
+                            model.openInNewTab(article)
                         } else {
                             model.open(article)
                         }
                     }
             )
+            .overlay {
+                if quickLookSelectedID == article.id {
+                    RoundedRectangle(cornerRadius: Theme.cornerRadius)
+                        .strokeBorder(Theme.accent.opacity(0.85), lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let quickLook, isHovered, selection?.isActive != true {
+                    QuickLookHoverButton(article: article, controller: quickLook)
+                        .padding(8)
+                        .transition(.opacity)
+                }
+            }
             .overlay(alignment: .topLeading) {
                 if let selection, selection.isActive {
                     SelectionCheckmark(isSelected: selection.isSelected(article))

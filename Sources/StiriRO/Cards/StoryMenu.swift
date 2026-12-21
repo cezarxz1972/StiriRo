@@ -30,8 +30,18 @@ struct StoryMenuItems: View {
     /// The reader's extracted body, when shown from the reader.
     var content: ExtractedArticle?
     @Environment(AppModel.self) private var model
+    @Environment(QuickLookController.self) private var quickLook: QuickLookController?
 
     var body: some View {
+        Button("Deschide în tab nou", systemImage: "plus.square.on.square") {
+            model.openInNewTab(article)
+        }
+        if let quickLook {
+            Button("Quick Look (Space)", systemImage: "eye") {
+                quickLook.preview(article)
+            }
+        }
+        Divider()
         Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
                systemImage: model.isSaved(article) ? "bookmark.slash" : "bookmark") {
             model.toggleSaved(article)

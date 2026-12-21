@@ -4,10 +4,13 @@ import Foundation
 public actor ArticleContentService {
     private let client: HTTPClient
     private let store: ArticleStore?
+    /// „Deschide link în Reader": arbitrary sites, strict 10 s limit, Safari User-Agent.
+    private let externalClient: any HTTPFetching
 
-    public init(client: HTTPClient = HTTPClient(timeout: 20), store: ArticleStore?) {
+    public init(client: HTTPClient = HTTPClient(timeout: 20), externalClient: (any HTTPFetching)? = nil, store: ArticleStore?) {
         self.client = client
         self.store = store
+        self.externalClient = externalClient ?? HTTPClient(timeout: ExternalPage.timeout)
     }
 
     public func content(for article: Article) async throws -> ExtractedArticle {
@@ -64,5 +67,74 @@ public actor ArticleContentService {
         if extracted.title.isEmpty { extracted.title = previous.title }
         await store.storeExtracted(extracted, for: article, now: now)
         return extracted.blocks == previous.blocks ? nil : extracted
+    }
+
+    // MARK: Any link in the Reader (⇧⌘O)
+
+    /// Fetches any web page (at most `ExternalPage.timeout` seconds) and runs it through the
+    /// same extraction as the outlets: clean blocks, byline (`AuthorExtractor`), publication date.
+    /// The body is cached so the Reader, ⌘F and quotes work at once and the page reopens offline;
+    /// it reaches Salvate only through `ArticleStore.saveExternal`. When the site cannot be
+    /// reached, a copy cached earlier is served instead.
+    public func openExternal(_ url: URL, now: Date = .now) async throws -> ExternalPage {
+        let id = ExternalURL.articleID(for: url)
+        let data: Data
+        do {
+            data = try await Self.withTimeout(ExternalPage.timeout) { [externalClient] in
+                try await externalClient.data(from: url)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let cached = await store?.extracted(id: id), ExternalArticle.isReadable(cached) {
+                return ExternalPage(article: ExternalArticle.make(url: url, extracted: cached, now: now), content: cached)
+            }
+            throw error is ExternalPage.Failure ? error : ExternalPage.Failure.unreachable(error.localizedDescription)
+        }
+        try Task.checkCancellation()
+        let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        let extracted = ArticleExtractor.extract(html: html, url: url)
+        guard ExternalArticle.isReadable(extracted) else { throw ExternalPage.Failure.notReadable }
+        let article = ExternalArticle.make(url: url, extracted: extracted, now: now)
+        await store?.storeExtracted(extracted, for: article, now: now)
+        return ExternalPage(article: article, content: extracted)
+    }
+
+    /// Runs `work`, throwing `ExternalPage.Failure.timedOut` once `seconds` pass.
+    static func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw ExternalPage.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw CancellationError() }
+            return first
+        }
+    }
+}
+
+/// A page opened from an arbitrary link, ready for the Reader.
+public struct ExternalPage: Sendable {
+    public static let timeout: TimeInterval = 10
+
+    public let article: Article
+    public let content: ExtractedArticle
+
+    public enum Failure: Error, LocalizedError, Equatable {
+        case invalidURL
+        case timedOut
+        case unreachable(String)
+        case notReadable
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidURL: "Linkul nu este o adresă web validă (http:// sau https://)."
+            case .timedOut: "Pagina nu a răspuns în \(Int(ExternalPage.timeout)) secunde."
+            case .unreachable(let reason): "Pagina nu a putut fi încărcată. \(reason)"
+            case .notReadable: "Pagina nu pare să conțină un articol care poate fi citit în Reader."
+            }
+        }
     }
 }

@@ -70,6 +70,7 @@ struct SearchResultsView: View {
                                 BodySnippetLine(snippet: snippet)
                             }
                         }
+                        .id(article.id)
                     }
                     footer(search)
                 }
@@ -82,6 +83,7 @@ struct SearchResultsView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
         .pressReviewSelection(model.articleSelection, articles: search.results)
+        .quickLook(showsTimeline(search) ? [] : search.results)
         .onChange(of: layoutState.wrappedValue) { _, layout in
             if layout == .timeline { model.articleSelection.end() }
         }

@@ -15,7 +15,7 @@ public struct NewsSource: RawRepresentable, Hashable, Codable, Sendable, Identif
     /// Accepts the six built-in ids and well-formed custom ids; anything else is nil (as the
     /// former enum did), so a corrupt value never becomes a phantom source.
     public init?(rawValue: String) {
-        guard Self.builtInIDs.contains(rawValue) || CustomSource.isCustomID(rawValue) else { return nil }
+        guard Self.builtInIDs.contains(rawValue) || CustomSource.isCustomID(rawValue) || Self.isExternalID(rawValue) else { return nil }
         self.rawValue = rawValue
     }
 
@@ -40,7 +40,32 @@ public struct NewsSource: RawRepresentable, Hashable, Codable, Sendable, Identif
     public var description: String { rawValue }
 
     public var isCustom: Bool { CustomSource.isCustomID(rawValue) }
-    public var isBuiltIn: Bool { !isCustom }
+    public var isBuiltIn: Bool { Self.builtInIDs.contains(rawValue) }
+
+    // MARK: External pages („Deschide link în Reader")
+
+    /// Tag shown with articles opened from an arbitrary link (⇧⌘O) and saved offline.
+    public static let externalTag = "Extern / Web"
+    static let externalPrefix = "web:"
+
+    /// `web:<domain>`: an article opened from any link, outside the aggregated outlets. Never in
+    /// `allCases`, so no feed, Latest, archive or alert ever fetches it.
+    public static func external(domain: String) -> NewsSource {
+        let cleaned = ExternalURL.cleanDomain(domain)
+        return NewsSource(rawValue: externalPrefix + (cleaned.isEmpty ? "web.local" : cleaned)) ?? .digi24
+    }
+
+    public var isExternal: Bool { Self.isExternalID(rawValue) }
+
+    /// The site's domain for an external source (`nytimes.com`), nil otherwise.
+    public var externalDomain: String? { isExternal ? String(rawValue.dropFirst(Self.externalPrefix.count)) : nil }
+
+    static func isExternalID(_ raw: String) -> Bool {
+        guard raw.hasPrefix(externalPrefix), raw.count <= 120 else { return false }
+        let domain = raw.dropFirst(externalPrefix.count)
+        return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".")
+            && domain.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "." || $0 == "-") }
+    }
 
     /// The user's definition of a custom source (nil for built-in or removed sources).
     public var custom: CustomSource? { isCustom ? CustomSourceRegistry.shared.definition(for: rawValue) : nil }
@@ -85,7 +110,7 @@ public struct NewsSource: RawRepresentable, Hashable, Codable, Sendable, Identif
         case .agerpres: "Agerpres"
         case .kanald: "Kanal D"
         case .hotnews: "HotNews"
-        default: custom?.name ?? CustomSource.fallbackName(forID: rawValue)
+        default: externalDomain ?? custom?.name ?? CustomSource.fallbackName(forID: rawValue)
         }
     }
 
@@ -173,7 +198,7 @@ public struct NewsSource: RawRepresentable, Hashable, Codable, Sendable, Identif
         case .agerpres: Self.url("https://agerpres.ro")
         case .kanald: Self.url("https://www.kanald.ro")
         case .hotnews: Self.url("https://hotnews.ro")
-        default: custom?.siteURL ?? Self.url("https://localhost")
+        default: externalDomain.flatMap { URL(string: "https://\($0)") } ?? custom?.siteURL ?? Self.url("https://localhost")
         }
     }
 

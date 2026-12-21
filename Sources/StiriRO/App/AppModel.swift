@@ -14,6 +14,8 @@ final class AppModel {
         didSet {
             guard oldValue != selection else { return }
             path.removeAll()
+            // Open reader tabs stay (lightweight) and come back with the „Taburi" button.
+            isWorkspaceVisible = false
             articleSelection.end()
             latestSelectionChanged()
         }
@@ -30,6 +32,7 @@ final class AppModel {
         didSet {
             guard searchText != oldValue else { return }
             search.update(text: searchText)
+            if !searchText.isEmpty { isWorkspaceVisible = false }
             articleSelection.end()
         }
     }
@@ -42,6 +45,18 @@ final class AppModel {
     /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
     private(set) var findRequest = 0
     func requestFind() { findRequest += 1 }
+
+    // MARK: Reader tabs (see AppModel+Tabs)
+
+    /// In-window reader tabs (⌘Click, ⌘T, ⌘W, ⌃Tab, ⌘1…⌘8) and each tab's split pane.
+    var tabs = ReaderTabManager<Article>()
+    /// The tab workspace covers the feed (which stays alive underneath, scroll position kept).
+    var isWorkspaceVisible = false
+    /// Lightweight reader state (extracted text, scroll offset) of the articles open in tabs;
+    /// no views, web views or players. Pruned whenever a tab closes.
+    @ObservationIgnored var readerModels: [String: ReaderModel] = [:]
+    /// The app's main windows (⌘W and Quick Look act only there), held weakly.
+    @ObservationIgnored let mainWindows = NSHashTable<NSWindow>.weakObjects()
 
     // MARK: Feed state
 
@@ -846,9 +861,18 @@ final class AppModel {
     // MARK: Reading & library
 
     func open(_ article: Article) {
-        if path.last != article {
+        if isWorkspaceVisible {
+            // A link followed inside a tab replaces that tab's article (or focuses its tab).
+            tabs.navigateActive(to: article)
+            pruneReaderModels()
+        } else if path.last != article {
             path.append(article)
         }
+        noteOpened(article)
+    }
+
+    /// History, read marker and library refresh for an article put on screen.
+    func noteOpened(_ article: Article) {
         readIDs.insert(article.id)
         Task {
             await store?.recordRead(article)
@@ -876,6 +900,7 @@ final class AppModel {
     func filterByAuthor(_ name: String) {
         guard let name = AuthorNormalizer.normalize(name) else { return }
         path.removeAll()
+        isWorkspaceVisible = false
         search.setMode(.author)
         searchText = name
     }
@@ -893,7 +918,11 @@ final class AppModel {
         stories.first { story in story.allArticles.contains { $0.id == article.id } }
     }
 
-    var currentArticle: Article? { path.last }
+    /// The article in front: the active tab's (in the tab workspace) or the pushed reader's.
+    var currentArticle: Article? { isWorkspaceVisible ? tabs.active?.item : path.last }
+
+    /// A list (feed, Latest, search, library) is what the window shows: no reader in front.
+    var isFeedOnScreen: Bool { !isWorkspaceVisible && path.isEmpty }
 
     func isSaved(_ article: Article) -> Bool { savedIDs.contains(article.id) }
 
@@ -955,7 +984,7 @@ final class AppModel {
         }
     }
 
-    private func reloadLibrary() async {
+    func reloadLibrary() async {
         guard let store else { return }
         saved = await store.savedEntries()
         history = await store.historyEntries()
@@ -1128,8 +1157,12 @@ final class AppModel {
     private func openFromNotification(_ article: Article) {
         showMainWindowIfNeeded()
         if search.isActive { searchText = "" }
-        path = []
-        open(article)
+        if !tabs.isEmpty {
+            openInNewTab(article)
+        } else {
+            path = []
+            open(article)
+        }
     }
 
     private func openAlertSummary() {

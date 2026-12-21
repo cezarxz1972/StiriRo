@@ -70,6 +70,10 @@ extension CoverageBadge {
 struct CoverageList: View {
     let story: RankedStory
     let onSelect: (Article) -> Void
+    /// The article being read (no „Compară alături" next to it).
+    var currentID: String?
+    /// „Compară alături": opens a sibling outlet side by side in the split reader.
+    var onCompare: ((Article) -> Void)?
 
     @Environment(AppModel.self) private var model
 
@@ -79,30 +83,39 @@ struct CoverageList: View {
                 .font(.headline)
                 .foregroundStyle(Theme.accent)
             ForEach(story.allArticles) { article in
-                Button {
-                    onSelect(article)
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            SourceWordmark(source: article.source, size: 11)
-                            Spacer()
-                            if let age = RomanianDate.relative(model.publishedDate(for: article)) {
-                                Text(age)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 4) {
+                    Button {
+                        onSelect(article)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                SourceWordmark(source: article.source, size: 11)
+                                Spacer()
+                                if let age = RomanianDate.relative(model.publishedDate(for: article)) {
+                                    Text(age)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
+                            Text(article.title)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(article.title)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
                     }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
+                    .buttonStyle(CoverageRowStyle())
+                    if let onCompare, article.id != currentID {
+                        Button("Compară alături", systemImage: "rectangle.split.2x1") { onCompare(article) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .padding(.top, 8)
+                            .help("Compară alături: \(article.source.displayName) în paralel")
+                    }
                 }
-                .buttonStyle(CoverageRowStyle())
             }
         }
         .padding(14)
