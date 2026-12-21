@@ -109,8 +109,10 @@ public actor ArticleStore {
             try createSmartFoldersTable(db)
         }
         if version < 9 {
-            // v9: conditional-request values per URL (feed validators move here from `meta`).
+            // v9: conditional-request values per URL (feed validators move here from `meta`) and the
+            // entity index of „Dosare". Additive: article rows gain one nullable marker column.
             try createHTTPValidatorsTable(db)
+            try createEntityTables(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
