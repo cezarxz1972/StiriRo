@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 8
+    static let schemaVersion = 9
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -107,6 +107,10 @@ public actor ArticleStore {
         if version < 8 {
             // v8: „Dosare inteligente" definitions. A new table only; no existing row changes.
             try createSmartFoldersTable(db)
+        }
+        if version < 9 {
+            // v9: conditional-request values per URL (feed validators move here from `meta`).
+            try createHTTPValidatorsTable(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -348,6 +352,7 @@ public actor ArticleStore {
                         [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         try? db.execute("DELETE FROM sent_alerts WHERE sent < ?", [.double(now.addingTimeInterval(-Self.sentAlertRetention).timeIntervalSince1970)])
         trimReads()
+        pruneHTTPValidators(now: now)
         // Plain-text bodies of unsaved articles: rolling 7 days / 150 articles.
         pruneBodies(now: now)
         // Body-text revision snapshots follow the same bound; saved stories keep theirs.
@@ -501,21 +506,4 @@ public actor ArticleStore {
         (try? db.query("SELECT date FROM extracted WHERE id = ?", [.text(id)]) { Date(timeIntervalSince1970: $0.double(0)) })?.first
     }
 
-    // MARK: HTTP validators
-
-    public func validators() -> [NewsSource: HTTPValidators] {
-        guard let data = (try? db.query("SELECT value FROM meta WHERE key = 'validators'") { $0.blob(0) })?.first,
-              let decoded = try? decoder.decode([String: HTTPValidators].self, from: data) else { return [:] }
-        var result: [NewsSource: HTTPValidators] = [:]
-        for (key, value) in decoded {
-            if let source = NewsSource(rawValue: key) { result[source] = value }
-        }
-        return result
-    }
-
-    public func storeValidators(_ validators: [NewsSource: HTTPValidators]) {
-        let encodable = Dictionary(uniqueKeysWithValues: validators.map { ($0.key.rawValue, $0.value) })
-        guard let data = try? encoder.encode(encodable) else { return }
-        try? db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('validators', ?)", [.blob(data)])
-    }
 }

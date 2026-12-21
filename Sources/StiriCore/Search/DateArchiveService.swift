@@ -60,7 +60,7 @@ public struct DateArchiveUpdate: Sendable {
 public actor DateArchiveService {
     private let client: any HTTPFetching
     private let perSourceTimeout: Duration
-    private var sitemapCache: [(url: URL, loaded: Date, entries: [SitemapEntry])] = []
+    private var sitemapCache: [(url: URL, loaded: Date, entries: [SitemapEntry], validators: HTTPValidators)] = []
     private var observatorFiles: [(number: Int, url: URL)] = []
     private var observatorStarts: [URL: Date] = [:]
     /// Agerpres listing pages seen: section → [(page, median day)].
@@ -188,7 +188,8 @@ public actor DateArchiveService {
 
     @concurrent private nonisolated static func hotNewsDaySitemap(_ day: CalendarDay, client: any HTTPFetching) async -> [SitemapEntry]? {
         guard let url = DateArchiveProvider.hotNewsDaySitemapURL(for: day) else { return nil }
-        return await download(url, client: client)
+        guard case .entries(let entries, _) = await download(url, validators: nil, client: client) else { return nil }
+        return entries
     }
 
     // MARK: Sitemaps (Digi24, ProTV, Kanal D)
@@ -220,25 +221,41 @@ public actor DateArchiveService {
 
     private func sitemap(_ url: URL) async -> [SitemapEntry]? {
         let now = Date.now
-        sitemapCache.removeAll { now.timeIntervalSince($0.loaded) > 600 }
-        if let cached = sitemapCache.first(where: { $0.url == url }) { return cached.entries }
-        guard let entries = await Self.download(url, client: client) else { return nil }
-        // Kept 10 minutes: long enough for day-by-day stepping, short enough for today's files.
+        // Fresh for 10 minutes: long enough for day-by-day stepping, short enough for today's
+        // files. After that the copy is revalidated, and a 304 keeps it without parsing again.
+        let cached = sitemapCache.first { $0.url == url }
+        if let cached, now.timeIntervalSince(cached.loaded) <= 600 { return cached.entries }
+        let entries: [SitemapEntry], validators: HTTPValidators
+        switch await Self.download(url, validators: cached?.validators, client: client) {
+        case .unchanged:
+            guard let cached else { return nil }
+            (entries, validators) = (cached.entries, cached.validators)
+        case .entries(let fresh, let newValidators): (entries, validators) = (fresh, newValidators)
+        case .failed: return nil
+        }
         sitemapCache.removeAll { $0.url == url }
-        sitemapCache.append((url, now, entries))
+        sitemapCache.append((url, now, entries, validators))
         if sitemapCache.count > 4 { sitemapCache.removeFirst() }
         return entries
     }
 
+    private enum SitemapDownload: Sendable {
+        case entries([SitemapEntry], HTTPValidators)
+        case unchanged
+        case failed
+    }
+
     /// Download, gunzip and scan off the actor so outlets parse in parallel.
-    @concurrent private nonisolated static func download(_ url: URL, client: any HTTPFetching) async -> [SitemapEntry]? {
-        guard var data = try? await client.data(from: url), !data.isEmpty else { return nil }
+    @concurrent private nonisolated static func download(_ url: URL, validators: HTTPValidators?,
+                                                         client: any HTTPFetching) async -> SitemapDownload {
+        guard let response = try? await client.get(url, validators: validators, policy: .standard) else { return .failed }
+        guard case .data(var data, let newValidators) = response else { return .unchanged }
         if Gzip.isGzip(data) {
-            guard let inflated = Gzip.decompress(data) else { return nil }
+            guard let inflated = Gzip.decompress(data) else { return .failed }
             data = inflated
         }
         let entries = SitemapParser.entries(data)
-        return entries.isEmpty ? nil : entries
+        return entries.isEmpty ? .failed : .entries(entries, newValidators)
     }
 
     // MARK: Observator (news sitemap, then binary search over numbered sitemaps)

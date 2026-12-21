@@ -20,7 +20,8 @@ public enum FeedItemMapper {
             let rawSummary = item.description.isEmpty ? item.contentEncoded : item.description
             let summary = HTMLText.plainText(rawSummary)
             let raw = item.category.isEmpty ? nil : HTMLText.plainText(item.category)
-            let imageURL = item.imageURL.flatMap { URL(string: $0.replacing("&amp;", with: "&")) }
+            let imageURL = item.imageURL.flatMap { ThumbnailExtractor.resolve($0, base: source.homepageURL) }
+                ?? ThumbnailExtractor.firstImage(in: (item.contentEncoded.isEmpty ? item.description : item.contentEncoded)[...], base: url)
             // Clamp future dates (timezone mistakes) to now. No date at all is kept as "unknown":
             // the time it was fetched is only a sort key, never shown as a publication time.
             let parsed = dates.date(from: item.pubDate)

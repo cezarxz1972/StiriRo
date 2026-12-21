@@ -11,8 +11,10 @@ public struct LatestWireSnapshot: Sendable {
 }
 
 /// Dual-layer fast fetch for the Latest wire: every outlet's RSS feed **and** its chronological
-/// listing page are requested concurrently with a true force-refresh (no caches, no ETags) and a
-/// strict per-outlet budget (5 s), then merged by canonical URL and sorted to the second.
+/// listing page are requested concurrently, each layer within its own time budget (a slow listing
+/// page never discards a feed that already arrived), then merged by canonical URL and sorted to the
+/// second. The 60 s auto-refresh asks conditionally (304 = same items, nothing parsed); ⌘R bypasses
+/// every cache.
 ///
 /// Listing pages (December 2026): Digi24's homepage "Ultimele știri" block (dd.MM.yyyy HH:mm),
 /// `stirileprotv.ro/ultimele-stiri/`, the Observator / Agerpres / Kanal D homepages, and
@@ -21,48 +23,45 @@ public actor LatestWireService {
     private let client: any HTTPFetching
     private let health: SourceHealthTracker
     private let perSourceTimeout: Duration
+    private let memo = LatestLayerMemo()
     private var firstSeen: [String: Date] = [:]
     private var previousIDs: Set<String> = []
 
-    public init(client: any HTTPFetching = HTTPClient(timeout: 5), perSourceTimeout: Duration = .seconds(5),
+    public init(client: any HTTPFetching = ResilientFetcher(HTTPClient(timeout: 5)), perSourceTimeout: Duration = .seconds(9),
                 health: SourceHealthTracker = .shared) {
         self.client = client
         self.health = health
         self.perSourceTimeout = perSourceTimeout
     }
 
+    /// - Parameter policy: `.forceRefresh` (⌘R) ignores what is remembered from the last pass.
     /// - Parameter progress: called (on the actor's executor) as each outlet completes.
     public func refresh(
         sources: [NewsSource] = NewsSource.allCases,
+        policy: HTTPClient.FetchPolicy = .forceRefresh,
         progress: (@Sendable (NewsSource, Bool) async -> Void)? = nil
     ) async -> LatestWireSnapshot {
-        let client = client, timeout = perSourceTimeout, health = health
+        let request = LayerRequest(client: client, policy: policy, memo: memo, timeout: perSourceTimeout)
+        let health = health
         var candidates: [WireCandidate] = []
         var failed: Set<NewsSource> = []
         let customLimiter = AsyncLimiter(FeedService.customConcurrency)
         await withTaskGroup(of: (NewsSource, [WireCandidate]?).self) { group in
             for source in sources {
                 group.addTask {
-                    let result: [WireCandidate]??
-                    if source.isCustom {
-                        // Custom feeds: at most 4 at a time, 8 s each.
-                        result = await customLimiter.run {
-                            await withTimeout(FeedService.customTimeout) { await Self.fetch(source: source, client: client, health: health) }
-                        }
-                    } else {
-                        result = await withTimeout(timeout) { await Self.fetch(source: source, client: client, health: health) }
-                    }
-                    if result == nil {
-                        await health.record(SourceHealthSnapshot(source: source, channel: .latest, httpStatus: nil, itemCount: 0,
-                                                                 strategy: .primary, endpoint: "—", error: "Timp de așteptare depășit"))
-                    }
-                    return (source, result ?? nil)
+                    guard source.isCustom else { return (source, await Self.fetch(source: source, request: request, health: health)) }
+                    // Custom feeds: at most 4 at a time, 8 s each.
+                    var custom = request
+                    custom.timeout = FeedService.customTimeout
+                    return (source, await customLimiter.run { [custom] in
+                        await Self.fetch(source: source, request: custom, health: health)
+                    })
                 }
             }
             for await (source, result) in group {
                 if let result, !result.isEmpty {
                     candidates += result
-                } else {
+                } else if !Task.isCancelled {
                     failed.insert(source)
                 }
                 await progress?(source, result?.isEmpty == false)
@@ -98,14 +97,47 @@ public actor LatestWireService {
         var succeeded: Bool { candidates?.isEmpty == false }
     }
 
+    /// How one refresh pass asks for its layers.
+    struct LayerRequest: Sendable {
+        var client: any HTTPFetching
+        var policy: HTTPClient.FetchPolicy = .forceRefresh
+        var memo: LatestLayerMemo?
+        /// Budget of one layer, retry included.
+        var timeout: Duration = .seconds(9)
+
+        /// One URL as candidates: parsed when it changed, remembered ones on a 304.
+        func layer(_ url: URL, label: String, parse: @Sendable (Data) -> (candidates: [WireCandidate], reason: String?)) async -> Layer {
+            let known = policy == .forceRefresh ? nil : await memo?.entry(for: url)
+            let client = client, policy = policy
+            let outcome = await withTimeout(timeout) {
+                await FetchOutcome.attempt(client, url, validators: known?.validators, policy: policy)
+            } ?? .failed(status: nil, reason: Task.isCancelled ? FetchOutcome.cancelledReason : "Timeout")
+            switch outcome {
+            case .data(let data, let validators, let status):
+                let (candidates, reason) = parse(data)
+                if !candidates.isEmpty { await memo?.store(candidates, validators: validators, for: url) }
+                return Layer(candidates: candidates, status: status, reason: candidates.isEmpty ? reason : nil, label: label)
+            case .notModified:
+                return Layer(candidates: known?.candidates, status: 304, reason: known == nil ? "304 Neschimbat" : nil, label: label)
+            case .failed(let status, let reason):
+                return Layer(candidates: nil, status: status, reason: reason, label: label)
+            }
+        }
+    }
+
+    /// Compatibility wrapper: a forced fetch without memory.
+    static func fetch(source: NewsSource, client: any HTTPFetching, health: SourceHealthTracker? = nil) async -> [WireCandidate]? {
+        await fetch(source: source, request: LayerRequest(client: client), health: health)
+    }
+
     /// nil when every layer failed. Health: both layers → Primar; one layer → Fallback;
     /// only the generic homepage parser → Generic.
-    static func fetch(source: NewsSource, client: any HTTPFetching, health: SourceHealthTracker? = nil) async -> [WireCandidate]? {
+    static func fetch(source: NewsSource, request: LayerRequest, health: SourceHealthTracker?) async -> [WireCandidate]? {
         // Custom non-WordPress sources have no chronological listing page: their feed is the wire
         // (no extra homepage download on every Latest refresh).
         let hasListing = source.isBuiltIn || source.isWordPress
-        async let rss = fetchRSS(source: source, client: client)
-        async let listing = optionalListingLayer(source: source, client: client, enabled: hasListing)
+        async let rss = fetchRSS(source: source, request: request)
+        async let listing = optionalListingLayer(source: source, request: request, enabled: hasListing)
         let (feed, page) = await (rss, listing)
         let hasRSS: Bool
         if case .rss = source.feedKind { hasRSS = true } else { hasRSS = false }
@@ -119,14 +151,17 @@ public actor LatestWireService {
         var strategy: SourceStrategy = failures.isEmpty ? .primary : .fallback
         var endpoint = working.map(\.label).joined(separator: " + ")
         var status = (working.first ?? failures.first)?.status
+        // Stopped by its caller: says nothing about the outlet.
+        if Task.isCancelled { return candidates.isEmpty ? nil : candidates }
         if candidates.isEmpty {
             // Last resort: the generic `<article>` / JSON-LD / link parser on the homepage.
-            let generic = await fetchGeneric(source: source, client: client)
+            let generic = await fetchGeneric(source: source, request: request)
             candidates = generic.candidates ?? []
             strategy = .generic
             endpoint = generic.label
             status = generic.status ?? status
         }
+        if Task.isCancelled { return candidates.isEmpty ? nil : candidates }
         await health?.record(SourceHealthSnapshot(
             source: source, channel: .latest, httpStatus: status, itemCount: candidates.count, strategy: strategy,
             endpoint: endpoint.isEmpty ? "—" : endpoint, error: reason.isEmpty ? nil : reason
@@ -134,32 +169,24 @@ public actor LatestWireService {
         return candidates.isEmpty ? nil : candidates
     }
 
-    private static func optionalListingLayer(source: NewsSource, client: any HTTPFetching, enabled: Bool) async -> Layer {
+    private static func optionalListingLayer(source: NewsSource, request: LayerRequest, enabled: Bool) async -> Layer {
         guard enabled else { return Layer(label: "Listă cronologică") }
-        return await fetchListingLayer(source: source, client: client)
+        return await fetchListingLayer(source: source, request: request)
     }
 
-    static func fetchRSS(source: NewsSource, client: any HTTPFetching) async -> Layer {
+    static func fetchRSS(source: NewsSource, request: LayerRequest) async -> Layer {
         guard case .rss(let url) = source.feedKind else { return Layer(label: "RSS") }
-        let data: Data
-        let status: Int
-        switch await FetchOutcome.attempt(client, url, policy: .forceRefresh) {
-        case .data(let body, _, let code): (data, status) = (body, code)
-        case .notModified: return Layer(candidates: nil, status: 304, reason: "neschimbat", label: "RSS")
-        case .failed(let code, let reason): return Layer(candidates: nil, status: code, reason: reason, label: "RSS")
+        return await request.layer(url, label: "RSS") { data in
+            let parsed = source.isCustom ? (try? CustomFeedParser.parse(data))?.items : try? RSSParser.parse(data)
+            guard let items = parsed else { return ([], "flux ilizibil") }
+            let precisions = Dictionary(items.map { item in
+                (URLCanonicalizer.canonical(URL(string: item.link.isEmpty ? item.guid : item.link) ?? source.homepageURL),
+                 RSSDateParser.hasSeconds(item.pubDate) ? RomanianDateParser.Precision.second : .minute)
+            }, uniquingKeysWith: { a, _ in a })
+            return (FeedItemMapper.articles(from: items, source: source).map { article in
+                WireCandidate(article: article, precision: precisions[article.id] ?? .minute)
+            }, "flux gol")
         }
-        let parsed = source.isCustom ? (try? CustomFeedParser.parse(data))?.items : try? RSSParser.parse(data)
-        guard let items = parsed else {
-            return Layer(candidates: nil, status: status, reason: "flux ilizibil", label: "RSS")
-        }
-        let precisions = Dictionary(items.map { item in
-            (URLCanonicalizer.canonical(URL(string: item.link.isEmpty ? item.guid : item.link) ?? source.homepageURL),
-             RSSDateParser.hasSeconds(item.pubDate) ? RomanianDateParser.Precision.second : .minute)
-        }, uniquingKeysWith: { a, _ in a })
-        let candidates = FeedItemMapper.articles(from: items, source: source).map { article in
-            WireCandidate(article: article, precision: precisions[article.id] ?? .minute)
-        }
-        return Layer(candidates: candidates, status: status, reason: candidates.isEmpty ? "flux gol" : nil, label: "RSS")
     }
 
     public static func listingEndpoint(for source: NewsSource) -> (url: URL, format: ArchiveSearchProvider.Format) {
@@ -185,17 +212,17 @@ public actor LatestWireService {
 
     /// Compatibility wrapper: the listing layer's candidates, nil when it failed.
     static func fetchListing(source: NewsSource, client: any HTTPFetching) async -> [WireCandidate]? {
-        await fetchListingLayer(source: source, client: client).candidates
+        await fetchListingLayer(source: source, request: LayerRequest(client: client)).candidates
     }
 
     /// The chronological listing page; when a dedicated listing (ProTV "ultimele știri",
     /// HotNews REST) fails or parses empty, the homepage listing is tried instead.
-    static func fetchListingLayer(source: NewsSource, client: any HTTPFetching) async -> Layer {
+    static func fetchListingLayer(source: NewsSource, request: LayerRequest) async -> Layer {
         let endpoint = listingEndpoint(for: source)
-        var layer = await listingLayer(url: endpoint.url, format: endpoint.format, source: source, client: client,
+        var layer = await listingLayer(url: endpoint.url, format: endpoint.format, source: source, request: request,
                                        label: endpoint.url == source.homepageURL ? "Pagina principală" : "Listă cronologică")
         if !layer.succeeded, endpoint.url != source.homepageURL {
-            let home = await listingLayer(url: source.homepageURL, format: .html, source: source, client: client, label: "Pagina principală")
+            let home = await listingLayer(url: source.homepageURL, format: .html, source: source, request: request, label: "Pagina principală")
             if home.succeeded {
                 layer = Layer(candidates: home.candidates, status: home.status,
                               reason: nil, label: "Pagina principală (în locul listei)")
@@ -205,45 +232,56 @@ public actor LatestWireService {
     }
 
     private static func listingLayer(
-        url: URL, format: ArchiveSearchProvider.Format, source: NewsSource, client: any HTTPFetching, label: String
+        url: URL, format: ArchiveSearchProvider.Format, source: NewsSource, request: LayerRequest, label: String
     ) async -> Layer {
-        let data: Data
-        let status: Int
-        switch await FetchOutcome.attempt(client, url, policy: .forceRefresh) {
-        case .data(let body, _, let code): (data, status) = (body, code)
-        case .notModified: return Layer(candidates: nil, status: 304, reason: "neschimbat", label: label)
-        case .failed(let code, let reason): return Layer(candidates: nil, status: code, reason: reason, label: label)
-        }
-        let now = Date.now
-        let candidates: [WireCandidate]
-        switch format {
-        case .wordpressJSON:
-            candidates = WordPressPostsParser.articles(from: data, source: source, now: now)
-                .map { WireCandidate(article: $0, precision: .second) }
-        case .html:
-            let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            // Only items that print a date belong on a chronological wire.
-            candidates = ArticleListingParser.items(html: html, source: source).compactMap { item in
-                guard let published = item.published else { return nil }
-                guard let article = ArticleListingParser.articles(from: [item], source: source, now: now).first else { return nil }
-                return WireCandidate(article: article, precision: published.precision)
+        await request.layer(url, label: label) { data in
+            let now = Date.now
+            switch format {
+            case .wordpressJSON:
+                return (WordPressPostsParser.articles(from: data, source: source, now: now)
+                    .map { WireCandidate(article: $0, precision: .second) }, "nicio știre găsită")
+            case .html:
+                // Only items that print a date belong on a chronological wire.
+                return (ArticleListingParser.items(html: FeedService.decode(data), source: source).compactMap { item in
+                    guard let published = item.published else { return nil }
+                    guard let article = ArticleListingParser.articles(from: [item], source: source, now: now).first else { return nil }
+                    return WireCandidate(article: article, precision: published.precision)
+                }, "nicio știre găsită")
             }
         }
-        return Layer(candidates: candidates, status: status, reason: candidates.isEmpty ? "nicio știre găsită" : nil, label: label)
     }
 
     /// Generic parser over the homepage (dates from `<time>` / JSON-LD / URL, else "now").
-    static func fetchGeneric(source: NewsSource, client: any HTTPFetching) async -> Layer {
-        switch await FetchOutcome.attempt(client, source.homepageURL, policy: .forceRefresh) {
-        case .data(let data, _, let status):
-            let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            let candidates = GenericListingParser.articles(html: html, source: source)
-                .map { WireCandidate(article: $0, precision: .day) }
-            return Layer(candidates: candidates, status: status, reason: candidates.isEmpty ? "nicio știre găsită" : nil, label: "Parser generic")
-        case .notModified:
-            return Layer(candidates: nil, status: 304, reason: "neschimbat", label: "Parser generic")
-        case .failed(let status, let reason):
-            return Layer(candidates: nil, status: status, reason: reason, label: "Parser generic")
+    static func fetchGeneric(source: NewsSource, request: LayerRequest) async -> Layer {
+        // Always a full answer: a remembered 304 belongs to the listing parser, not to this one.
+        let full = LayerRequest(client: request.client, policy: .forceRefresh, memo: nil, timeout: min(request.timeout, .seconds(5)))
+        return await full.layer(source.homepageURL, label: "Parser generic") { data in
+            (GenericListingParser.articles(html: FeedService.decode(data), source: source)
+                .map { WireCandidate(article: $0, precision: .day) }, "nicio știre găsită")
         }
+    }
+}
+
+/// What each Latest layer last gave, with the validators it came with, so an unchanged page is
+/// answered by a 304 and parsed once. In memory only, a few dozen small rows per layer.
+actor LatestLayerMemo {
+    struct Entry: Sendable {
+        var validators: HTTPValidators
+        var candidates: [WireCandidate]
+    }
+
+    static let limit = 40
+    private var entries: [URL: Entry] = [:]
+
+    func entry(for url: URL) -> Entry? { entries[url] }
+
+    func store(_ candidates: [WireCandidate], validators: HTTPValidators, for url: URL) {
+        // Without validators the outlet can never answer 304: nothing worth keeping.
+        guard !validators.isEmpty else {
+            entries[url] = nil
+            return
+        }
+        if entries.count >= Self.limit, entries[url] == nil { entries.removeAll() }
+        entries[url] = Entry(validators: validators, candidates: candidates)
     }
 }

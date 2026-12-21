@@ -132,14 +132,15 @@ public actor AuthorEnrichmentService {
     /// call waits for the running one, then returns (the running one picks up the new items).
     /// `onBatch` receives id → byline for every batch. Never sleeps or polls.
     public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
-                      onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void = { _ in }) async {
+                      onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void = { _ in },
+                      onImages: @escaping @Sendable ([String: URL]) async -> Void = { _ in }) async {
         if let running = activeDrain {
             await running.value
             return
         }
         guard !isPausedFlag, !Task.isCancelled, !queue.isEmpty else { return }
         isDraining = true
-        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates) }
+        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates, onImages: onImages) }
         activeDrain = work
         await withTaskCancellationHandler {
             await work.value
@@ -149,7 +150,8 @@ public actor AuthorEnrichmentService {
     }
 
     private func runDrain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
-                          onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void) async {
+                          onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
+                          onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
         defer {
             // Cleared on the actor before the work task completes, so a waiting caller always
             // sees the drain finished.
@@ -157,13 +159,14 @@ public actor AuthorEnrichmentService {
             activeDrain = nil
         }
         repeat {
-            await drainOnce(onBatch: onBatch, onDates: onDates)
+            await drainOnce(onBatch: onBatch, onDates: onDates, onImages: onImages)
             // Items queued while the last batch was being written are picked up here.
         } while !queue.isEmpty && !Task.isCancelled && !isPausedFlag
     }
 
     private func drainOnce(onBatch: @escaping @Sendable ([String: String]) async -> Void,
-                           onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void) async {
+                           onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
+                          onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
         let client = client, timeout = perArticleTimeout
         var pending: [PageFacts] = []
         var lastFlush = ContinuousClock.now
@@ -184,7 +187,8 @@ public actor AuthorEnrichmentService {
                     let applied = ArticleHydrator.apply(metadata, to: article)
                     return (article, PageFacts(article: applied, author: AuthorNormalizer.normalize(metadata.author),
                                                dateChanged: applied.publishedAt != article.publishedAt
-                                                   || applied.effectiveDatePrecision != article.effectiveDatePrecision))
+                                                   || applied.effectiveDatePrecision != article.effectiveDatePrecision,
+                                               foundImage: article.imageURL == nil ? applied.imageURL : nil))
                 }
                 return true
             }
@@ -201,7 +205,7 @@ public actor AuthorEnrichmentService {
                 }
                 let due = lastFlush.duration(to: .now) >= flushInterval
                 if pending.count >= batchSize || (running == 0 && queue.isEmpty) || (due && !pending.isEmpty) {
-                    await flush(&pending, onBatch: onBatch, onDates: onDates)
+                    await flush(&pending, onBatch: onBatch, onDates: onDates, onImages: onImages)
                     lastFlush = .now
                 }
             }
@@ -210,7 +214,7 @@ public actor AuthorEnrichmentService {
                 if let result { pending.append(result) } else { requeue(article) }
             }
         }
-        await flush(&pending, onBatch: onBatch, onDates: onDates)
+        await flush(&pending, onBatch: onBatch, onDates: onDates, onImages: onImages)
     }
 
     /// A read interrupted by a pause goes back to the front of the queue (never lost).
@@ -226,12 +230,15 @@ public actor AuthorEnrichmentService {
         var article: Article
         var author: String?
         var dateChanged = false
+        /// The page's image, for a row that had none.
+        var foundImage: URL?
     }
 
     /// Persists a batch atomically (bylines, verified dates, search index, feed cache), then
     /// hands what was found to the UI in one update each.
     private func flush(_ pending: inout [PageFacts], onBatch: @Sendable ([String: String]) async -> Void,
-                       onDates: @Sendable ([String: VerifiedDate?]) async -> Void) async {
+                       onDates: @Sendable ([String: VerifiedDate?]) async -> Void,
+                       onImages: @Sendable ([String: URL]) async -> Void) async {
         guard !pending.isEmpty else { return }
         let batch = pending
         pending = []
@@ -250,6 +257,8 @@ public actor AuthorEnrichmentService {
         }, uniquingKeysWith: { a, _ in a })
         if !found.isEmpty { await onBatch(found) }
         if !dates.isEmpty { await onDates(dates) }
+        let images = Dictionary(batch.compactMap { facts in facts.foundImage.map { (facts.article.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        if !images.isEmpty { await onImages(images) }
     }
 
     /// Reader / extraction write-back: the page was read, so the URL never needs a fetch again.

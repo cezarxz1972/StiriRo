@@ -11,14 +11,21 @@ import Foundation
 public actor FeedService {
     private let client: any HTTPFetching
     private let health: SourceHealthTracker
+    private let validatorCache: HTTPValidatorCache
+    /// What the last download of each homepage gave (order and thumbnails, not the page): served
+    /// again when the outlet answers 304. A homepage is asked for conditionally only while this exists.
+    private var homepageMemo: [NewsSource: HomepageResult] = [:]
 
-    public init(client: any HTTPFetching = HTTPClient(), health: SourceHealthTracker = .shared) {
+    public init(client: any HTTPFetching = ResilientFetcher(HTTPClient()), health: SourceHealthTracker = .shared,
+                validatorCache: HTTPValidatorCache = HTTPValidatorCache()) {
         self.client = client
         self.health = health
+        self.validatorCache = validatorCache
     }
 
     /// - Parameter validators: conditional-request values per source; pass only for sources
     ///   whose articles are cached locally, so a 304 can be served from cache.
+    ///   Homepages keep their own (`HTTPValidatorCache`).
     ///   - policy: `.forceRefresh` bypasses all caches and ignores stored validators (⌘R).
     ///   - sources: outlets to fetch (all by default).
     public func refresh(
@@ -50,6 +57,8 @@ public actor FeedService {
         for (source, result, newValidators, sourceHealth) in resolved {
             snapshot.results[source] = result
             if let newValidators { snapshot.validators[source] = newValidators }
+            // A stopped request says nothing about the outlet: its last real state stays.
+            if case .cancelled = result { continue }
             snapshot.health[source] = sourceHealth
             await health.record(sourceHealth)
         }
@@ -72,6 +81,7 @@ public actor FeedService {
         // Custom sources never download their homepage up front: it is fetched only when the
         // feed fails (one request less per refresh for every custom source).
         let homepageInput: FallbackStep<Article>.Input = source.isCustom ? .url(source.homepageURL)
+            : page.isUnchanged ? .url(source.homepageURL)
             : page.data.map { .data($0, status: page.status ?? 200) }
             ?? .unavailable(status: page.status, reason: page.failure ?? "indisponibilă")
 
@@ -89,8 +99,12 @@ public actor FeedService {
             return (source, .fresh(filled), feed.validators, health)
         case (.rss, .notModified):
             let health = SourceHealthSnapshot(source: source, channel: .feed, httpStatus: 304, itemCount: 0,
-                                              strategy: .primary, endpoint: "RSS (neschimbat)")
+                                              strategy: .primary, endpoint: "RSS · 304 Neschimbat")
             return (source, .notModified, feed.validators, health)
+        case (.homepage, _) where page.isUnchanged:
+            let health = SourceHealthSnapshot(source: source, channel: .feed, httpStatus: 304, itemCount: 0,
+                                              strategy: .primary, endpoint: "Pagina principală · 304 Neschimbat")
+            return (source, .notModified, nil, health)
         default:
             break
         }
@@ -101,9 +115,14 @@ public actor FeedService {
         }
         steps += fallbackSteps(for: source, homepage: homepageInput)
         let outcome = await FallbackChain.run(source: source, channel: .feed, steps: steps, client: client, policy: policy)
-        let result: SourceFetchResult = outcome.items.isEmpty
-            ? .failed(outcome.health.error ?? "Sursa nu a putut fi încărcată.")
-            : .fresh(outcome.items)
+        let result: SourceFetchResult
+        if !outcome.items.isEmpty {
+            result = .fresh(outcome.items)
+        } else if Task.isCancelled || outcome.health.error?.hasSuffix(FetchOutcome.cancelledReason) == true {
+            result = .cancelled
+        } else {
+            result = .failed(outcome.health.error ?? "Sursa nu a putut fi încărcată.")
+        }
         return (source, result, nil, outcome.health)
     }
 
@@ -206,7 +225,7 @@ public actor FeedService {
         }
         switch outcome {
         case nil:
-            return FeedAttempt(source: source, result: .failed("Timp de așteptare depășit"))
+            return FeedAttempt(source: source, result: .failed("Timeout"))
         case .notModified?:
             return FeedAttempt(source: source, result: .notModified, validators: validators, status: 304)
         case .failed(let status, let reason)?:
@@ -228,23 +247,30 @@ public actor FeedService {
         var data: Data?
         var status: Int?
         var failure: String?
+        /// 304: `slugs` and `images` come from the previous download.
+        var isUnchanged = false
     }
 
     private func fetchHomepages(sources: [NewsSource], policy: HTTPClient.FetchPolicy) async -> [NewsSource: HomepageResult] {
-        let client = client
-        return await withTaskGroup(of: (NewsSource, HomepageResult).self) { group in
+        let client = client, cache = validatorCache
+        let pages = await withTaskGroup(of: (NewsSource, HomepageResult).self) { group in
             for source in sources where source.isBuiltIn {
+                let memo = homepageMemo[source]
                 group.addTask {
+                    let validators = memo == nil || policy == .forceRefresh ? nil : await cache.validators(for: source.homepageURL)
                     var result = HomepageResult()
-                    switch await FetchOutcome.attempt(client, source.homepageURL, policy: policy) {
-                    case .data(let data, _, let status):
+                    switch await FetchOutcome.attempt(client, source.homepageURL, validators: validators, policy: policy) {
+                    case .data(let data, let validators, let status):
+                        await cache.record(validators, for: source.homepageURL)
                         let html = Self.decode(data)
                         result.slugs = HomepageProminenceParser.orderedSlugs(html: html, source: source)
                         result.images = HomepageImageParser.images(html: html, source: source)
                         result.data = data
                         result.status = status
                     case .notModified:
-                        result.failure = "neschimbată"
+                        result = memo ?? result
+                        result.isUnchanged = memo != nil
+                        result.failure = "304 Neschimbat"
                         result.status = 304
                     case .failed(let status, let reason):
                         result.failure = reason
@@ -257,5 +283,11 @@ public actor FeedService {
             for await (source, result) in group { results[source] = result }
             return results
         }
+        for (source, page) in pages where page.data != nil {
+            var memo = page
+            memo.data = nil
+            homepageMemo[source] = memo
+        }
+        return pages
     }
 }

@@ -55,7 +55,7 @@ public struct HTTPClient: Sendable {
                     "Accept-Language": "ro-RO,ro;q=0.9,en;q=0.5",
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8",
                 ]
-                let session = URLSession(configuration: configuration)
+                let session = URLSession(configuration: configuration, delegate: RedirectPolicy(), delegateQueue: nil)
                 sessions[timeout] = session
                 return session
             }
@@ -70,6 +70,25 @@ public struct HTTPClient: Sendable {
     /// Whether this client uses the process-wide session for its timeout (tests).
     func usesSharedSession(timeout: TimeInterval) -> Bool {
         SessionPool.shared.isShared(session, timeout: timeout)
+    }
+
+    /// Follows redirects without ever stepping down from https: an outlet that answers with an
+    /// `http://` address is asked over https instead (App Transport Security refuses plain http).
+    final class RedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(Self.secured(request, from: response.url))
+        }
+
+        static func secured(_ request: URLRequest, from origin: URL?) -> URLRequest {
+            guard origin?.scheme?.lowercased() == "https", let target = request.url, target.scheme?.lowercased() == "http",
+                  var components = URLComponents(url: target, resolvingAgainstBaseURL: true) else { return request }
+            components.scheme = "https"
+            if components.port == 80 { components.port = nil }
+            var secured = request
+            secured.url = components.url ?? target
+            return secured
+        }
     }
 
     /// How a request treats caches.

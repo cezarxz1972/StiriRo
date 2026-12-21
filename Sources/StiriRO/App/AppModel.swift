@@ -230,7 +230,7 @@ final class AppModel {
     let contentService: ArticleContentService
     /// Disk usage, storage cap and automatic cache cleanup (Settings › Stocare).
     let storage: StorageModel
-    private let feedService = FeedService()
+    private let feedService: FeedService
     private let rankingService = RankingService()
     private let defaults = UserDefaults.standard
     private var cachedArticles: [Article] = []
@@ -271,6 +271,7 @@ final class AppModel {
         let store = try? ArticleStore(fileURL: ArticleStore.defaultURL())
         self.store = store
         contentService = ArticleContentService(store: store)
+        feedService = FeedService(validatorCache: HTTPValidatorCache(store: store))
         enrichment = AuthorEnrichmentService(store: store)
         dateEdition = DateEditionModel(store: store)
         search = SearchModel(store: store)
@@ -332,37 +333,67 @@ final class AppModel {
     /// Fetches all outlets concurrently; failures fall back to the local cache without alerts.
     /// - Parameter policy: `.forceRefresh` (⌘R / toolbar / "Actualizează acum") bypasses
     ///   URLCache and intermediaries and ignores stored ETags, so every outlet is fresh to the second.
+    ///
+    /// The work runs in a task of its own that nobody cancels: the timer, view or gesture that asked
+    /// for it only waits. Losing focus or minimizing mid-refresh used to cancel the requests and
+    /// leave every outlet marked offline; now a started refresh always completes (bounded by the
+    /// request timeouts). Callers arriving meanwhile share it; ⌘R during an automatic pass waits
+    /// for it, then runs a forced one.
     func refresh(policy: HTTPClient.FetchPolicy = .standard) async {
-        guard !isRefreshing else { return }
+        while let running = refreshTask {
+            let isEnough = policy != .forceRefresh || refreshTaskIsForced
+            await running.value
+            if isEnough { return }
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performRefresh(policy: policy)
+            self.refreshTask = nil
+        }
+        refreshTask = task
+        refreshTaskIsForced = policy == .forceRefresh
+        await task.value
+    }
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTaskIsForced = false
+
+    private func performRefresh(policy: HTTPClient.FetchPolicy) async {
         isRefreshing = true
         defer { isRefreshing = false }
+        if policy == .forceRefresh {
+            await ImagePipeline.shared.retryFailedImages()
+            await ArticleImageResolver.shared.retryFailed()
+        }
 
-        let cachedBySource = Dictionary(grouping: cachedArticles, by: \.source)
-        let storedValidators = await store?.validators() ?? [:]
+        let sourcesWithCache = Set(cachedArticles.map(\.source))
         // Only send conditional headers when a 304 can be served from local cache.
-        let validators = storedValidators.filter { cachedBySource[$0.key]?.isEmpty == false }
+        let validators = (await store?.validators() ?? [:]).filter { sourcesWithCache.contains($0.key) }
 
         let snapshot = await feedService.refresh(validators: validators, policy: policy)
         var merged: [Article] = []
         var fresh: [Article] = []
-        var newValidators = storedValidators
+        // Read after the network: bylines, dates and images found meanwhile are kept.
+        let cachedBySource = Dictionary(grouping: cachedArticles, by: \.source)
 
         for source in NewsSource.allCases {
             let cached = cachedBySource[source] ?? []
             switch snapshot.results[source] {
-            case .fresh(let articles):
+            case .fresh(var articles):
+                // A thumbnail recovered earlier from the page survives a feed that prints none.
+                let images = Dictionary(cached.compactMap { article in article.imageURL.map { (article.id, $0) } }, uniquingKeysWith: { a, _ in a })
+                for index in articles.indices where articles[index].imageURL == nil { articles[index].imageURL = images[articles[index].id] }
                 fresh += articles
                 let freshIDs = Set(articles.map(\.id))
                 merged += articles + cached.filter { !freshIDs.contains($0.id) }
                 sourceStatus[source] = .ok(articleCount: articles.count)
-                if let value = snapshot.validators[source] { newValidators[source] = value }
             case .notModified:
                 merged += cached
                 sourceStatus[source] = .ok(articleCount: cached.count)
             case .failed(let message):
                 merged += cached
                 sourceStatus[source] = .offline(message: message, cachedCount: cached.count)
-            case nil:
+            case .cancelled, nil:
+                // No answer either way: the outlet keeps the state it had.
                 merged += cached
             }
         }
@@ -381,7 +412,7 @@ final class AppModel {
 
         if let store {
             await store.upsert(fresh)
-            await store.storeValidators(newValidators)
+            await store.storeValidators(snapshot.validators)
         }
         await rerank()
         // New rows are in the index: folder badges are recounted once, in SQLite.
@@ -403,7 +434,7 @@ final class AppModel {
         isCheckingSources = true
         defer { isCheckingSources = false }
         async let feeds: Void = refresh(policy: .forceRefresh)
-        async let latest: Void = refreshLatest()
+        async let latest: Void = refreshLatest(policy: .forceRefresh)
         _ = await (feeds, latest)
         await reloadSourceHealth()
     }
@@ -412,7 +443,7 @@ final class AppModel {
     func forceRefresh() async {
         let before = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
         async let feeds: Void = refresh(policy: .forceRefresh)
-        async let latest: Void = refreshLatest()
+        async let latest: Void = refreshLatest(policy: .forceRefresh)
         _ = await (feeds, latest)
         let after = Set(cachedArticles.map(\.id)).union(wire.map(\.id))
         let added = before.isEmpty ? 0 : after.subtracting(before).count
@@ -433,12 +464,31 @@ final class AppModel {
     // MARK: Latest
 
     /// Dual-layer fetch (RSS + listing pages) of all outlets, newest first to the second.
-    func refreshLatest() async {
-        guard !isRefreshingWire else { return }
+    /// Like `refresh`, the work runs in its own task, so stopping the auto-refresh timer (focus
+    /// lost, another page opened) never cuts it short.
+    func refreshLatest(policy: HTTPClient.FetchPolicy = .standard) async {
+        while let running = wireTask {
+            let isEnough = policy != .forceRefresh || wireTaskIsForced
+            await running.value
+            if isEnough { return }
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performLatestRefresh(policy: policy)
+            self.wireTask = nil
+        }
+        wireTask = task
+        wireTaskIsForced = policy == .forceRefresh
+        await task.value
+    }
+    @ObservationIgnored private var wireTask: Task<Void, Never>?
+    @ObservationIgnored private var wireTaskIsForced = false
+
+    private func performLatestRefresh(policy: HTTPClient.FetchPolicy) async {
         isRefreshingWire = true
         wireCompleted = []
         defer { isRefreshingWire = false }
-        let snapshot = await wireService.refresh(sources: NewsSource.allCases) { [weak self] source, _ in
+        let snapshot = await wireService.refresh(sources: NewsSource.allCases, policy: policy) { [weak self] source, _ in
             await MainActor.run { _ = self?.wireCompleted.insert(source) }
         }
         await reloadSourceHealth()
@@ -734,7 +784,8 @@ final class AppModel {
             await enrichment.setPaused(false, epoch: generation)
             while !Task.isCancelled {
                 await enrichment.drain(onBatch: { [weak self] found in await self?.applyAuthors(found) },
-                                       onDates: { [weak self] found in await self?.applyDates(found) })
+                                       onDates: { [weak self] found in await self?.applyDates(found) },
+                                       onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
                 // or empty service returns at once, so this never spins.
                 guard !Task.isCancelled, await enrichment.hasPendingWork, !(await enrichment.isPaused) else { break }
@@ -789,6 +840,23 @@ final class AppModel {
         }
         dateEdition.applyDates(found)
         search.applyDates(found)
+    }
+
+    /// Thumbnails read from article pages (already persisted) for rows whose feed gave none: the
+    /// resolver knows them (cards on screen), and so do the cached copies used for the next ranking.
+    func applyImages(_ found: [String: URL]) {
+        guard cachedArticles.contains(where: { $0.imageURL == nil && found[$0.id] != nil }) else { return }
+        var pages: [URL: URL] = [:]
+        cachedArticles = cachedArticles.map { article in
+            guard article.imageURL == nil, let image = found[article.id] else { return article }
+            pages[article.url] = image
+            var copy = article
+            copy.imageURL = image
+            return copy
+        }
+        Task { [pages] in
+            for (page, image) in pages { await ArticleImageResolver.shared.record(image, forArticle: page) }
+        }
     }
 
     /// The reader extracted the page's own publication date (already persisted by
