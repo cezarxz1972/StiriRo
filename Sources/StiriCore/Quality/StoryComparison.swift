@@ -85,7 +85,7 @@ public struct StoryComparison: Sendable, Hashable {
         rows = sorted.enumerated().map { index, article in
             let isFirst = first != nil && index == 0
             return Row(article: article, isFirst: isFirst, lag: isFirst ? nil : first.flatMap { start in date(article).map { $0.timeIntervalSince(start) } },
-                       verdict: EditorialQualityAnalyzer.clickbait(title: article.title, summary: article.summary),
+                       verdict: EditorialQualityAnalyzer.clickbait(title: article.title),
                        density: densities[article.id])
         }
     }

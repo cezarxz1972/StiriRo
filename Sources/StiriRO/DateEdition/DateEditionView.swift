@@ -200,7 +200,7 @@ struct DatePromptCard: View {
                 .font(.system(size: 34, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 64, height: 64)
-                .background(Theme.accent.gradient, in: .rect(cornerRadius: 16, style: .continuous))
+                .background(Theme.accent.gradient, in: .rect(cornerRadius: Theme.panelRadius, style: .continuous))
             VStack(spacing: 4) {
                 Text("Ce zi vrei să citești?")
                     .displayFont(size: 24, weight: .bold)
@@ -220,10 +220,7 @@ struct DatePromptCard: View {
         }
         .padding(28)
         .frame(maxWidth: 480)
-        .background(Theme.card, in: .rect(cornerRadius: Theme.cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous).strokeBorder(Theme.cardBorder, lineWidth: 1)
-        }
+        .cardSurface()
     }
 }
 

@@ -61,7 +61,7 @@ private struct ReaderBlock: View {
                 VStack(alignment: .leading, spacing: 6) {
                     RemoteImage(url: url)
                         .aspectRatio(16 / 10, contentMode: .fit)
-                        .clipShape(.rect(cornerRadius: 10))
+                        .clipShape(.rect(cornerRadius: Theme.innerRadius))
                     if let caption {
                         styled(caption).font(.caption).foregroundStyle(.secondary)
                     }
@@ -85,7 +85,7 @@ struct ReaderGallery: View {
                 ForEach(urls.prefix(12), id: \.self) { url in
                     RemoteImage(url: url, source: source)
                         .aspectRatio(4 / 3, contentMode: .fit)
-                        .clipShape(.rect(cornerRadius: 10))
+                        .clipShape(.rect(cornerRadius: Theme.innerRadius))
                 }
             }
         }

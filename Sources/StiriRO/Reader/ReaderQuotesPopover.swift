@@ -1,41 +1,6 @@
 import StiriCore
 import SwiftUI
 
-/// Toolbar button (`quote.opening`) with a subtle count badge; opens the quotes popover.
-struct ReaderQuotesButton: View {
-    let article: Article
-    let reader: ReaderModel
-
-    private let isPresentedState = State(initialValue: false)
-
-    var body: some View {
-        let count = reader.quotes.count
-        Button {
-            isPresentedState.wrappedValue.toggle()
-        } label: {
-            Label(count == 0 ? "Citate" : "Citate (\(count))", systemImage: "quote.opening")
-                .overlay(alignment: .topTrailing) {
-                    if count > 0 {
-                        Text(count > 99 ? "99+" : "\(count)")
-                            .font(.system(size: 9, weight: .bold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 14, minHeight: 14)
-                            .background(Theme.accent, in: .capsule)
-                            .offset(x: 8, y: -6)
-                            .allowsHitTesting(false)
-                    }
-                }
-        }
-        .disabled(reader.content == nil)
-        .help(count == 0 ? "Citatele din articol" : (count == 1 ? "1 citat în articol" : "\(count) citate în articol"))
-        .popover(isPresented: isPresentedState.projectedValue, arrowEdge: .bottom) {
-            ReaderQuotesPopover(article: article, reader: reader)
-        }
-    }
-}
-
 /// Every editorial quote of the open article, extracted locally, with the speaker when the
 /// sentence names one, 1-click „Copiază citatul" and „Copiază toate citatele (MD)".
 struct ReaderQuotesPopover: View {

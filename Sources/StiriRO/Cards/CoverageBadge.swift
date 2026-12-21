@@ -215,6 +215,6 @@ private struct ComparisonRow: View {
 private struct CoverageRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(.quaternary.opacity(configuration.isPressed ? 1 : 0.5), in: .rect(cornerRadius: 8))
+            .background(.quaternary.opacity(configuration.isPressed ? 1 : 0.5), in: .rect(cornerRadius: Theme.controlRadius))
     }
 }

@@ -44,8 +44,7 @@ struct QuickToggleChip: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .foregroundStyle(isOn.wrappedValue ? Color.white : Color.primary)
-                .background(isOn.wrappedValue ? Theme.accent : Theme.card, in: .capsule)
-                .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: isOn.wrappedValue ? 0 : 1) }
+                .pillSurface(isOn: isOn.wrappedValue)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)

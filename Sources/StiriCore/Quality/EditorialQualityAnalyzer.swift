@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// How much a headline baits instead of informing, 0–100, with the reasons in Romanian.
 public struct ClickbaitVerdict: Sendable, Hashable {
@@ -81,7 +82,7 @@ public enum EditorialQualityAnalyzer {
     /// Things that really are devastating.
     private static let disasters = ["cutremur", "seism", "incendi", "inundat", "uragan", "taifun", "explozi", "tornad", "furtun", "viitur", "razboi", "atac"]
 
-    public static func clickbait(title: String, summary: String = "") -> ClickbaitVerdict {
+    public static func clickbait(title: String) -> ClickbaitVerdict {
         guard !title.isEmpty else { return ClickbaitVerdict(score: 0, reasons: []) }
         // What someone said is news, however colourful: quoted words do not count against the outlet.
         let own = withoutQuotes(title)
@@ -140,9 +141,19 @@ public enum EditorialQualityAnalyzer {
         return ClickbaitVerdict(score: score, reasons: reasons)
     }
 
+    /// Lists ask this for every row each time they are filtered, so answers are remembered (a
+    /// bounded set of headlines, dropped whole when full).
     public static func isLikelyClickbait(_ article: Article) -> Bool {
-        clickbait(title: article.title, summary: article.summary).isLikelyClickbait
+        if let known = answers.withLock({ $0[article.title] }) { return known }
+        let answer = clickbait(title: article.title).isLikelyClickbait
+        answers.withLock { known in
+            if known.count >= 2000 { known.removeAll(keepingCapacity: true) }
+            known[article.title] = answer
+        }
+        return answer
     }
+
+    private static let answers = Mutex<[String: Bool]>([:])
 
     /// The headline without the text inside „…", «…», "…".
     private static func withoutQuotes(_ title: String) -> String {

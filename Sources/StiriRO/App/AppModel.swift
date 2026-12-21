@@ -935,14 +935,17 @@ final class AppModel {
     }
 
     private func applyFilters() {
-        visibleStories = stories.filter { story in
+        // Assigned only when they really changed: every assignment re-renders the pages reading them.
+        let visible = stories.filter { story in
             (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
         }
+        if visible != visibleStories { visibleStories = visible }
         // The quick filter bar lives on Astăzi and Latest only; other pages stay unfiltered.
         let filters = quickFilters
-        today = TodayLayout(stories: filters.isActive ? visibleStories.filter { story in
+        let layout = TodayLayout(stories: filters.isActive ? visible.filter { story in
             filters.allows(story.lead, isRead: readIDs.contains(story.lead.id))
-        } : visibleStories)
+        } : visible)
+        if layout != today { today = layout }
     }
 
     /// The date edition through the same filters and layout as Astăzi.

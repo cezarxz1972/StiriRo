@@ -40,9 +40,9 @@ struct QRCodePopover: View {
                 }
             }
             .padding(Self.quietZone)
-            .background(.white, in: .rect(cornerRadius: 14, style: .continuous))
+            .background(.white, in: .rect(cornerRadius: Theme.cornerRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.black.opacity(0.08), lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous).strokeBorder(.black.opacity(0.08), lineWidth: 1)
             }
 
             VStack(spacing: 3) {

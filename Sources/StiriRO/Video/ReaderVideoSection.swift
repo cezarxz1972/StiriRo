@@ -261,7 +261,7 @@ struct ReaderVideoSection: View {
             .font(.callout)
             .foregroundStyle(.white)
             .padding(10)
-            .background(.black.opacity(0.75), in: .rect(cornerRadius: 10))
+            .background(.black.opacity(0.75), in: .rect(cornerRadius: Theme.innerRadius))
             .padding(10)
         }
     }

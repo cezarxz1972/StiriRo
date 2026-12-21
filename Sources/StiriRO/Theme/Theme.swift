@@ -20,9 +20,39 @@ enum Theme {
             : NSColor.black.withAlphaComponent(0.06)
     })
 
+    // One radius per role, so nested shapes stay concentric everywhere.
+    /// Cards and grouped blocks.
     static let cornerRadius: Double = 14
+    /// Media, notices and bars inside a page or card.
+    static let innerRadius: Double = 10
+    /// Rows, buttons and tabs.
+    static let controlRadius: Double = 8
+    /// Panels floating over the window.
+    static let panelRadius: Double = 16
+
+    /// Gaps between related controls, between items, and between sections of a page.
+    enum Spacing {
+        static let small: CGFloat = 8
+        static let medium: CGFloat = 12
+        static let large: CGFloat = 22
+    }
 
     static func brand(_ source: NewsSource) -> Color {
         Color(hex: source.brandHex)
+    }
+}
+
+extension View {
+    /// The one card surface: flat fill and hairline border, no shadow (a shadow would cost an
+    /// offscreen pass per card while scrolling).
+    func cardSurface(radius: Double = Theme.cornerRadius) -> some View {
+        background(Theme.card, in: .rect(cornerRadius: radius))
+            .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.cardBorder, lineWidth: 1) }
+    }
+
+    /// Pill with the same surface; filled with the accent while it is switched on.
+    func pillSurface(isOn: Bool = false) -> some View {
+        background(isOn ? Theme.accent : Theme.card, in: .capsule)
+            .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: isOn ? 0 : 1) }
     }
 }

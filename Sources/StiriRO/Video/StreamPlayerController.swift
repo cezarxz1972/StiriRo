@@ -293,22 +293,19 @@ final class StreamPlayerController {
     enum PlayerEvent: Sendable {
         case failedToPlayToEnd
         case stalled
-        case errorLogged
     }
 
     private func handle(_ event: PlayerEvent, generation: Int) {
         guard generation == self.generation else { return }
         switch event {
         case .failedToPlayToEnd:
+            if let error = player?.currentItem?.error as NSError? {
+                Self.log.info("Stream error \(error.domain, privacy: .public) \(error.code, privacy: .public)")
+            }
             recover(stalled: false, generation: generation)
         case .stalled:
             // AVPlayer rebuffers by itself; the detector decides if it lasts too long.
             Self.log.debug("Playback stalled (rebuffering)")
-        case .errorLogged:
-            if let last = player?.currentItem?.errorLog()?.events.last {
-                let code = last.errorStatusCode, comment = last.errorComment ?? ""
-                Self.log.info("Stream error \(code, privacy: .public): \(comment, privacy: .public)")
-            }
         }
     }
 
@@ -343,9 +340,6 @@ final class StreamPlayerController {
             },
             center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: item, queue: nil) { _ in
                 report(.stalled)
-            },
-            center.addObserver(forName: AVPlayerItem.newErrorLogEntryNotification, object: item, queue: nil) { _ in
-                report(.errorLogged)
             },
         ]
     }

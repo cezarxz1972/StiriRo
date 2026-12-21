@@ -22,7 +22,7 @@ struct EntityDossierView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: Theme.Spacing.large) {
                 header
                 if let dossier {
                     if !dossier.quotes.isEmpty { quotes(dossier) }
@@ -112,7 +112,7 @@ struct EntityDossierView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .dossierCard()
+                    .cardSurface()
                 }
                 .buttonStyle(.plain)
                 .help("Deschide articolul: \(item.article.title)")
@@ -142,10 +142,9 @@ struct EntityDossierView: View {
                             .lineLimit(1)
                             .frame(width: 130, alignment: .leading)
                         // Length alone carries the value; the number is printed next to it.
-                        Capsule()
+                        CoverageBar(fraction: Double(outlet.count) / Double(maximum))
                             .fill(Theme.brand(outlet.source).opacity(0.85))
                             .frame(height: 8)
-                            .scaleEffect(x: max(0.02, Double(outlet.count) / Double(maximum)), anchor: .leading)
                         Text("\(outlet.count)")
                             .font(.callout.weight(.semibold))
                             .monospacedDigit()
@@ -156,7 +155,7 @@ struct EntityDossierView: View {
                 }
             }
             .padding(12)
-            .dossierCard()
+            .cardSurface()
         }
     }
 
@@ -208,11 +207,13 @@ struct EntityDossierView: View {
     }
 }
 
-extension View {
-    /// Card surface of the dossier's blocks.
-    fileprivate func dossierCard() -> some View {
-        background(Theme.card, in: .rect(cornerRadius: Theme.cornerRadius))
-            .overlay { RoundedRectangle(cornerRadius: Theme.cornerRadius).strokeBorder(Theme.cardBorder, lineWidth: 1) }
+/// A horizontal bar filling `fraction` of its width.
+private struct CoverageBar: Shape {
+    let fraction: Double
+
+    nonisolated func path(in rect: CGRect) -> Path {
+        let width = max(rect.height, rect.width * min(1, max(0, fraction)))
+        return Capsule().path(in: CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height))
     }
 }
 
@@ -244,8 +245,7 @@ struct EntityStrip: View {
                                     .font(.callout)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(Theme.card, in: .capsule)
-                                    .overlay { Capsule().strokeBorder(Theme.cardBorder, lineWidth: 1) }
+                                    .pillSurface()
                                     .contentShape(.capsule)
                             }
                             .buttonStyle(.plain)
