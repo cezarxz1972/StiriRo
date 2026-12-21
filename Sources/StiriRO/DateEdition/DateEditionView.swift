@@ -47,6 +47,8 @@ struct DateEditionView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
+        .pressReviewSelection(model.articleSelection, articles: model.dateEditionLayout.shownLeads)
+        .onChange(of: edition.day) { model.articleSelection.end() }
     }
 
     @ViewBuilder
@@ -117,6 +119,9 @@ struct DateEditionBar: View {
             .help("Ziua următoare")
 
             Spacer(minLength: 0)
+
+            SelectToggleButton()
+                .disabled(model.dateEditionLayout.isEmpty)
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)

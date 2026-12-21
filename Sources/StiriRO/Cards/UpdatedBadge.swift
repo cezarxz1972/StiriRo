@@ -3,13 +3,15 @@ import SwiftUI
 
 /// Texts describing a recorded headline / summary edit.
 enum RevisionText {
-    /// Tooltip: „Titlu anterior: „…” (actualizat la 14:05)” or „Rezumat actualizat la 14:05”.
+    /// Tooltip: „Titlu anterior: „…” (actualizat la 14:05)”, „Text actualizat la 14:05” or
+    /// „Rezumat actualizat la 14:05”.
     static func tooltip(_ article: Article) -> String? {
         guard let date = article.contentUpdatedAt else { return nil }
         let time = RomanianDate.hourMinute(date)
         if let previous = article.previousTitle {
-            return "Titlu anterior: „\(previous)” (actualizat la \(time))"
+            return "Titlu anterior: „\(previous)” (actualizat la \(time))" + (article.hasBodyRevision ? " · textul a fost modificat" : "")
         }
+        if article.hasBodyRevision { return "Text actualizat la \(time) · clic pentru modificări" }
         return "Rezumat actualizat la \(time)"
     }
 }
@@ -59,45 +61,44 @@ struct UpdatedBadge: View {
     }
 }
 
-/// Compact editorial note under the Reader byline; click to show the full previous version.
+/// Compact editorial note under the Reader byline; click to open the full diff sheet
+/// (headline, lead and body text, word by word).
 struct ReaderRevisionNote: View {
     let article: Article
+    /// What the store knows (also catches a body edit found while this reader was open).
+    var revision: RevisionSnapshot?
 
-    private let expandedState = State(initialValue: false)
-    private var expanded: Bool {
-        get { expandedState.wrappedValue }
-        nonmutating set { expandedState.wrappedValue = newValue }
-    }
+    @Environment(AppModel.self) private var model
+
+    private var updatedAt: Date? { [article.contentUpdatedAt, revision?.updatedAt].compactMap { $0 }.max() }
+    private var previousTitle: String? { revision?.hasHeadlineChange == true ? revision?.previousTitle : article.previousTitle }
+    private var bodyChanged: Bool { revision?.hasBodyChange == true || article.hasBodyRevision }
 
     var body: some View {
-        if let date = article.contentUpdatedAt {
+        if let date = updatedAt {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                model.showRevision(article)
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("ACTUALIZAT la \(RomanianDate.hourMinute(date))")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(UpdateTint.foreground)
-                        if let previous = article.previousTitle {
-                            Text("· Titlu anterior: „\(previous)”")
-                                .lineLimit(expanded ? nil : 1)
-                                .truncationMode(.tail)
-                        } else {
-                            Text("· Rezumat actualizat")
-                        }
-                        Spacer(minLength: 0)
-                        if article.previousSummary != nil {
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("ACTUALIZAT la \(RomanianDate.hourMinute(date))")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(UpdateTint.foreground)
+                    if let previousTitle {
+                        Text("· Titlu anterior: „\(previousTitle)”")
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else if bodyChanged {
+                        Text("· Textul articolului a fost modificat")
+                    } else {
+                        Text("· Rezumat actualizat")
                     }
-                    if expanded, let summary = article.previousSummary {
-                        Text("Rezumat anterior: \(summary)")
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
+                    Spacer(minLength: 0)
+                    Text("Vezi modificările")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(UpdateTint.foreground)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -108,8 +109,9 @@ struct ReaderRevisionNote: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .help(expanded ? "Restrânge" : "Arată versiunea anterioară")
+            .help("Arată ce a modificat redacția: titlu, rezumat și text, cuvânt cu cuvânt")
             .accessibilityLabel(RevisionText.tooltip(article) ?? "Actualizat")
+            .accessibilityHint("Deschide comparația versiunilor")
         }
     }
 }

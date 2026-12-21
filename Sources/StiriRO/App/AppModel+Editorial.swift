@@ -1,0 +1,81 @@
+import AppKit
+import StiriCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Sheets presented over the main window.
+enum EditorialSheet: Identifiable {
+    /// "ACTUALIZAT": headline and full body diff of one article.
+    case revision(Article)
+    /// "Evoluția subiectului": the multi-day timeline of an article's topic.
+    case timeline(Article)
+    /// „Statistici redacții".
+    case pressroomStats
+
+    var id: String {
+        switch self {
+        case .revision(let article): "revision:\(article.id)"
+        case .timeline(let article): "timeline:\(article.id)"
+        case .pressroomStats: "stats"
+        }
+    }
+}
+
+extension AppModel {
+    // MARK: Sheets
+
+    func showRevision(_ article: Article) { editorialSheet = .revision(article) }
+    func showTimeline(for article: Article) { editorialSheet = .timeline(article) }
+    func showPressroomStats() { editorialSheet = .pressroomStats }
+
+    /// One article's edits, read on demand from SQLite.
+    func revisionSnapshot(for article: Article) async -> RevisionSnapshot? {
+        await store?.revisionSnapshot(id: article.id)
+    }
+
+    // MARK: Quotes
+
+    func copyQuote(_ quote: ExtractedQuote, from article: Article, content: ExtractedArticle?) {
+        let author = AuthorNormalizer.best([content?.author, author(for: article)])
+        let date = content?.publishedAt ?? publishedDate(for: article)?.date
+        writeToPasteboard(QuoteExtractor.citation(quote, article: article, author: author, date: date))
+        showPill("Citatul a fost copiat")
+    }
+
+    func copyAllQuotes(_ quotes: [ExtractedQuote], from article: Article, content: ExtractedArticle?) {
+        let author = AuthorNormalizer.best([content?.author, author(for: article)])
+        let date = content?.publishedAt ?? publishedDate(for: article)?.date
+        writeToPasteboard(QuoteExtractor.markdown(quotes, article: article, author: author, title: content?.title, date: date))
+        showPill(quotes.count == 1 ? "Citatul a fost copiat (Markdown)" : "\(quotes.count) citate copiate (Markdown)")
+    }
+
+    // MARK: Revista presei
+
+    /// Native save panel for the selected articles: `NewsRO-Revista-Presei-YYYY-MM-DD.<ext>`.
+    func exportPressReview(_ format: PressReviewExporter.Format, articles: [Article]) {
+        guard !articles.isEmpty else { return }
+        // Bylines and dates found since the cards were built travel into the export.
+        let entries = articles.map { article -> ExportEntry in
+            let dated = publishedDate(for: article).map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
+            return ExportEntry(article: dated, author: author(for: article))
+        }
+        let panel = NSSavePanel()
+        let type: UTType = switch format {
+        case .csv: .commaSeparatedText
+        case .html: .html
+        case .markdown: UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
+        }
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = PressReviewExporter.fileName(format)
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = "Exportă Revista presei"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try PressReviewExporter.data(format, entries: entries).write(to: url, options: .atomic)
+            showPill(entries.count == 1 ? "1 articol exportat" : "\(entries.count) articole exportate")
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+}

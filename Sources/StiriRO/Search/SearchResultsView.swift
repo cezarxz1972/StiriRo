@@ -5,7 +5,27 @@ import SwiftUI
 /// full publication dates and "Încarcă mai multe rezultate" paging. A query naming one day shows
 /// the "Arhiva" pill with previous/next-day buttons and per-outlet archive notes.
 struct SearchResultsView: View {
+    /// „Listă" | „Cronologie".
+    enum Layout: String, CaseIterable, Identifiable {
+        case list, timeline
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .list: "Listă"
+            case .timeline: "Cronologie"
+            }
+        }
+    }
+
     @Environment(AppModel.self) private var model
+    // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
+    // is declared with the `State` property-wrapper type directly (see README).
+    private let layoutState = State<Layout>(initialValue: .list)
+
+    /// The timeline applies to keyword searches; a day archive is already one day.
+    private func showsTimeline(_ search: SearchModel) -> Bool {
+        layoutState.wrappedValue == .timeline && search.dateQuery == nil && !search.query.isEmpty
+    }
 
     var body: some View {
         let search = model.search
@@ -14,7 +34,9 @@ struct SearchResultsView: View {
                 header(search)
                 controls(search)
 
-                if search.results.isEmpty {
+                if showsTimeline(search) {
+                    StoryTimelineView(source: .search(search.query.trimmed), embedded: true)
+                } else if search.results.isEmpty {
                     if search.isSearchingRemote {
                         HStack(spacing: 8) {
                             Spinner(.small)
@@ -59,7 +81,13 @@ struct SearchResultsView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
-        .onExitCommand { model.searchText = "" }
+        .pressReviewSelection(model.articleSelection, articles: search.results)
+        .onChange(of: layoutState.wrappedValue) { _, layout in
+            if layout == .timeline { model.articleSelection.end() }
+        }
+        .onExitCommand {
+            if model.articleSelection.isActive { model.articleSelection.end() } else { model.searchText = "" }
+        }
     }
 
     @ViewBuilder
@@ -181,7 +209,19 @@ struct SearchResultsView: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+                if search.dateQuery == nil && !search.query.isEmpty {
+                    Picker("Afișare", selection: layoutState.projectedValue) {
+                        ForEach(Layout.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("Listă: rezultatele ca rânduri · Cronologie: subiectul zi cu zi, din arhiva locală")
+                }
                 Spacer()
+                if !showsTimeline(search) {
+                    SelectToggleButton()
+                        .disabled(search.results.isEmpty)
+                }
             }
             .labelsHidden()
             if search.dateQuery != nil {

@@ -48,6 +48,15 @@ struct StoryMenuItems: View {
         Button("Deschide în Safari", systemImage: "safari") {
             model.openInSafari(article)
         }
+        Divider()
+        if article.isUpdated {
+            Button("Vezi modificările (ACTUALIZAT)", systemImage: "pencil.and.list.clipboard") {
+                model.showRevision(article)
+            }
+        }
+        Button("Evoluția subiectului", systemImage: "calendar.day.timeline.left") {
+            model.showTimeline(for: article)
+        }
         if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
             Divider()
             Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") {

@@ -14,6 +14,7 @@ final class AppModel {
         didSet {
             guard oldValue != selection else { return }
             path.removeAll()
+            articleSelection.end()
             latestSelectionChanged()
         }
     }
@@ -26,8 +27,16 @@ final class AppModel {
         }
     }
     var searchText = "" {
-        didSet { if searchText != oldValue { search.update(text: searchText) } }
+        didSet {
+            guard searchText != oldValue else { return }
+            search.update(text: searchText)
+            articleSelection.end()
+        }
     }
+    /// Multi-select for the „Revista presei" export (Search, Ediție pe dată, Salvate).
+    let articleSelection = ArticleSelection()
+    /// Sheet shown over the main window: ACTUALIZAT diff, story timeline, pressroom stats.
+    var editorialSheet: EditorialSheet?
     /// All-time archive search (local instantly, then all six outlets' archives).
     let search: SearchModel
     /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
@@ -367,7 +376,7 @@ final class AppModel {
         showPill(added > 0 ? "+\(added) \(added == 1 ? "știre nouă" : "știri noi")" : "Ești la zi · \(time)")
     }
 
-    private func showPill(_ text: String) {
+    func showPill(_ text: String) {
         refreshPill = text
         pillTask?.cancel()
         pillTask = Task { [weak self] in
