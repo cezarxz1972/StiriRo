@@ -133,3 +133,29 @@ struct ThumbnailTests {
         #expect(await client.reads == 2)
     }
 }
+
+@Suite("Homepage cards that print the picture before the link")
+struct ImageFirstCardTests {
+    private func card(_ id: Int, _ title: String, image: String, alt: String = "") -> String {
+        """
+        <article><img alt="\(alt)" src="data:image/gif;base64,R0lGOD" data-srcset="\(image) 350w">
+        <h3><a href="https://www.kanald.ro/\(title)-\(id)">\(title)</a></h3></article>
+        """
+    }
+
+    @Test("Each card keeps its own picture; one that cannot be tied to its article is left out")
+    func ownPictures() {
+        let base = "https://cdn.knd.ro/media/521/2862/1792"
+        let html = [
+            card(20_552_801, "prima-stire-despre-buget", image: "\(base)/20552801/1/a.jpg"),
+            card(20_552_802, "a-doua-stire-despre-vreme", image: "\(base)/20552802/1/b.jpg"),
+            card(20_552_803, "a-treia-stire-despre-trafic", image: "https://cdn.knd.ro/media/altceva/c.jpg"),
+            card(20_552_804, "a-patra-stire-despre-sport", image: "\(base)/20552804/1/d.jpg"),
+        ].joined()
+        let images = HomepageImageParser.images(html: html, source: .kanald)
+        #expect(images["prima-stire-despre-buget-20552801"]?.lastPathComponent == "a.jpg")
+        #expect(images["a-doua-stire-despre-vreme-20552802"]?.lastPathComponent == "b.jpg")
+        #expect(images["a-treia-stire-despre-trafic-20552803"] == nil)
+        #expect(images["a-patra-stire-despre-sport-20552804"]?.lastPathComponent == "d.jpg")
+    }
+}
