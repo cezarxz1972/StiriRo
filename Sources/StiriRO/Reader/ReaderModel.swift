@@ -17,6 +17,9 @@ final class ReaderModel {
     private(set) var quotes: [ExtractedQuote] = []
     /// Headline / body edits known for this URL ("ACTUALIZAT"); refreshed after a re-check.
     private(set) var revision: RevisionSnapshot?
+    /// Last vertical scroll offset, so a reader tab comes back exactly where it was left.
+    /// Not observed: written on every scroll frame without re-rendering anything.
+    @ObservationIgnored var scrollOffset: Double = 0
 
     init(article: Article) {
         self.article = article

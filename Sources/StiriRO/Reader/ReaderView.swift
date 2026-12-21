@@ -4,6 +4,8 @@ import SwiftUI
 /// Native, ad-free reader with font controls, bookmarking and an optional blocked web mode.
 struct ReaderView: View {
     let article: Article
+    /// Where this reader sits: pushed / single tab, or one side of „Compară alături".
+    var pane: ReaderPane = .single
 
     @Environment(AppModel.self) private var model
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
@@ -36,10 +38,16 @@ struct ReaderView: View {
         )
     }
 
-    init(article: Article) {
+    /// - Parameter reader: the tab's kept reader state (text, scroll position), so switching
+    ///   tabs never reloads; a pushed reader makes its own.
+    init(article: Article, reader: ReaderModel? = nil, pane: ReaderPane = .single) {
         self.article = article
-        readerState = State(initialValue: ReaderModel(article: article))
+        self.pane = pane
+        readerState = State(initialValue: reader ?? ReaderModel(article: article))
     }
+
+    /// The left / only reader owns the window toolbar; the right split pane has its own header.
+    private var ownsToolbar: Bool { pane != .secondary }
 
     var body: some View {
         Group {
@@ -48,7 +56,7 @@ struct ReaderView: View {
                 WebModeContainer(url: webTarget.url, blocking: webTarget.blocking)
                     .id(webTarget)
             } else {
-                ReaderContent(article: article, reader: reader, story: model.story(containing: article), find: find) {
+                ReaderContent(article: article, reader: reader, story: model.story(containing: article), find: find, pane: pane) {
                     isWebMode = true
                 }
                 .overlay(alignment: .top) {
@@ -62,8 +70,13 @@ struct ReaderView: View {
         }
         .onChange(of: model.findRequest) {
             // ⌘F from the menu: only the reader on top of the stack answers.
-            guard model.currentArticle?.id == article.id, !isWebMode else { return }
+            guard ownsToolbar, model.currentArticle?.id == article.id, !isWebMode else { return }
             withAnimation(.snappy(duration: 0.18)) { find.show() }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if pane == .secondary {
+                SplitPaneHeader(article: article)
+            }
         }
         .background(Theme.canvas)
         .navigationTitle(article.source.displayName)
@@ -90,77 +103,100 @@ struct ReaderView: View {
                 find.dismiss()
             } else if isWebMode {
                 isWebMode = false
-            } else if !model.path.isEmpty {
-                model.path.removeLast()
+            } else {
+                model.readerEscape(pane: pane)
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ControlGroup {
-                    Button("Micșorează textul", systemImage: "textformat.size.smaller", action: model.decreaseFont)
-                        .disabled(model.readerFontScale <= 0.8 || isWebMode)
-                    Button("Mărește textul", systemImage: "textformat.size.larger", action: model.increaseFont)
-                        .disabled(model.readerFontScale >= 1.6 || isWebMode)
-                }
-                .help("Dimensiunea textului (⌘− / ⌘+)")
-
-                Button("Caută în articol", systemImage: "magnifyingglass") {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        if find.isVisible { find.dismiss() } else { find.show() }
-                    }
-                }
-                .disabled(isWebMode)
-                .help("Caută în articol (⌘F)")
-
-                ReaderQuotesButton(article: article, reader: reader)
-                    .disabled(isWebMode)
-
-                Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
-                       systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
-                    model.toggleSaved(article)
-                }
-                .help(model.isSaved(article) ? "Șterge din salvate (⌘S)" : "Salvează pentru mai târziu (⌘S)")
-
-                Button(model.isRead(article) ? "Marchează ca necitit" : "Marchează ca citit",
-                       systemImage: model.isRead(article) ? "envelope.open" : "envelope.badge") {
-                    model.toggleRead(article)
-                }
-                .help(model.isRead(article) ? "Marchează ca necitit (⇧⌘U)" : "Marchează ca citit (⇧⌘U)")
-
-                Menu {
-                    Button("Copiază referință text") { model.copy(.reference, article, content: reader.content) }
-                    Button("Copiază link Markdown") { model.copy(.markdownLink, article, content: reader.content) }
-                    Button("Copiază textul curat al articolului") { model.copy(.cleanText, article, content: reader.content) }
-                } label: {
-                    Label("Copiază referința", systemImage: "text.quote")
-                } primaryAction: {
-                    model.copy(.reference, article, content: reader.content)
-                }
-                .help("Copiază referința: Titlu — Autor, Sursă (dată) | link (⇧⌘C)")
-
-                Toggle(isOn: isWebModeBinding) {
-                    Label("Mod Web (fără reclame)", systemImage: "globe")
-                }
-                .help("Mod Web (fără reclame): pagina originală, cu reclamele și trackerele blocate")
-
-                Button("Deschide în Safari", systemImage: "safari") {
-                    model.openInSafari(article)
-                }
-                .help("Deschide în Safari (⌘O)")
-
-                Menu("Mai multe", systemImage: "ellipsis.circle") {
-                    Button("Evoluția subiectului", systemImage: "calendar.day.timeline.left") { model.showTimeline(for: article) }
-                    if article.isUpdated || reader.revision != nil {
-                        Button("Vezi modificările (ACTUALIZAT)", systemImage: "pencil.and.list.clipboard") { model.showRevision(article) }
-                    }
-                    Divider()
-                    Button("Copiază link", systemImage: "link") { model.copyLink(article) }
-                    if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
-                        Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
-                    }
-                    ShareLink(item: article.url) { Label("Partajează…", systemImage: "square.and.arrow.up") }
+            ToolbarItem(placement: .navigation) {
+                // Reader tabs cover the list: the way back to it (the tabs stay).
+                if ownsToolbar, model.isWorkspaceVisible {
+                    Button("Înapoi la listă", systemImage: "chevron.backward") { model.showFeed() }
+                        .help("Înapoi la listă; taburile rămân deschise (⌘[)")
                 }
             }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if ownsToolbar {
+                    toolbarItems
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var toolbarItems: some View {
+        ControlGroup {
+            Button("Micșorează textul", systemImage: "textformat.size.smaller", action: model.decreaseFont)
+                .disabled(model.readerFontScale <= 0.8 || isWebMode)
+            Button("Mărește textul", systemImage: "textformat.size.larger", action: model.increaseFont)
+                .disabled(model.readerFontScale >= 1.6 || isWebMode)
+        }
+        .help("Dimensiunea textului (⌘− / ⌘+)")
+
+        Button("Caută în articol", systemImage: "magnifyingglass") {
+            withAnimation(.snappy(duration: 0.18)) {
+                if find.isVisible { find.dismiss() } else { find.show() }
+            }
+        }
+        .disabled(isWebMode)
+        .help("Caută în articol (⌘F)")
+
+        ReaderQuotesButton(article: article, reader: reader)
+            .disabled(isWebMode)
+
+        Button(model.isSaved(article) ? "Șterge din salvate" : "Salvează pentru mai târziu",
+               systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
+            model.toggleSaved(article)
+        }
+        .help(model.isSaved(article) ? "Șterge din salvate (⌘S)" : "Salvează pentru mai târziu (⌘S)")
+
+        Button(model.isRead(article) ? "Marchează ca necitit" : "Marchează ca citit",
+               systemImage: model.isRead(article) ? "envelope.open" : "envelope.badge") {
+            model.toggleRead(article)
+        }
+        .help(model.isRead(article) ? "Marchează ca necitit (⇧⌘U)" : "Marchează ca citit (⇧⌘U)")
+
+        Menu {
+            Button("Copiază referință text") { model.copy(.reference, article, content: reader.content) }
+            Button("Copiază link Markdown") { model.copy(.markdownLink, article, content: reader.content) }
+            Button("Copiază textul curat al articolului") { model.copy(.cleanText, article, content: reader.content) }
+        } label: {
+            Label("Copiază referința", systemImage: "text.quote")
+        } primaryAction: {
+            model.copy(.reference, article, content: reader.content)
+        }
+        .help("Copiază referința: Titlu — Autor, Sursă (dată) | link (⇧⌘C)")
+
+        Toggle(isOn: isWebModeBinding) {
+            Label("Mod Web (fără reclame)", systemImage: "globe")
+        }
+        .help("Mod Web (fără reclame): pagina originală, cu reclamele și trackerele blocate")
+
+        Button("Deschide în Safari", systemImage: "safari") {
+            model.openInSafari(article)
+        }
+        .help("Deschide în Safari (⌘O)")
+
+        Button("Compară alături", systemImage: "rectangle.split.2x1") {
+            model.toggleSplit(for: article)
+        }
+        .help(model.isWorkspaceVisible && model.tabs.active?.isSplit == true
+              ? "Închide comparația alăturată" : "Compară alături: altă sursă despre același subiect, în paralel")
+
+        ReaderShareButton(article: article, title: reader.content?.title ?? article.title)
+
+        Menu("Mai multe", systemImage: "ellipsis.circle") {
+            Button("Evoluția subiectului", systemImage: "calendar.day.timeline.left") { model.showTimeline(for: article) }
+            if article.isUpdated || reader.revision != nil {
+                Button("Vezi modificările (ACTUALIZAT)", systemImage: "pencil.and.list.clipboard") { model.showRevision(article) }
+            }
+            Divider()
+            Button("Copiază link", systemImage: "link") { model.copyLink(article) }
+            if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
+                Button("Toate articolele de \(author)", systemImage: "person.text.rectangle") { model.filterByAuthor(author) }
+            }
+            Divider()
+            Button("Deschide link în Reader…", systemImage: "link.badge.plus") { model.showOpenLink() }
         }
     }
 }
@@ -171,9 +207,14 @@ struct ReaderContent: View {
     let reader: ReaderModel
     let story: RankedStory?
     var find: ReaderFindModel?
+    var pane: ReaderPane = .single
     var onCleanWebMode: () -> Void = {}
 
     @Environment(AppModel.self) private var model
+    // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
+    // is declared with the `State` property-wrapper type directly (see README).
+    /// Restores a tab's scroll offset when it comes back to the front.
+    private let positionState = State<ScrollPosition>(initialValue: ScrollPosition(edge: .top))
 
     /// What the find bar searches: exactly the text on screen in this phase.
     private var findSegments: [ArticleTextFinder.Segment] {
@@ -252,9 +293,15 @@ struct ReaderContent: View {
 
                 if let story, story.sourceCount > 1 {
                     Divider().padding(.vertical, 8)
-                    CoverageList(story: story) { other in
-                        if other.id != article.id { model.open(other) }
-                    }
+                    CoverageList(
+                        story: story,
+                        onSelect: { other in
+                            guard other.id != article.id else { return }
+                            if pane == .secondary { model.setSplitArticle(other) } else { model.open(other) }
+                        },
+                        currentID: article.id,
+                        onCompare: pane == .secondary ? nil : { other in model.compareSideBySide(article, with: other) }
+                    )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
@@ -267,9 +314,23 @@ struct ReaderContent: View {
                 .help("Toate articolele despre acest subiect, zi cu zi, din arhiva locală")
             }
             .frame(maxWidth: 720, alignment: .leading)
-            .padding(.horizontal, 40)
+            // Narrower editorial margins in each half of the split reader.
+            .padding(.horizontal, pane == .single ? 40 : 28)
             .padding(.bottom, 60)
             .frame(maxWidth: .infinity)
+        }
+        .scrollPosition(positionState.projectedValue)
+        .onScrollGeometryChange(for: Double.self) { geometry in
+            geometry.contentOffset.y
+        } action: { _, offset in
+            reader.scrollOffset = offset
+        }
+        .task(id: article.id) {
+            // Back to where this tab was left (the text is already loaded: no reload).
+            let offset = reader.scrollOffset
+            guard offset > 1 else { return }
+            await Task.yield()
+            positionState.wrappedValue.scrollTo(y: offset)
         }
         .onChange(of: find?.scrollRequest) {
             guard let match = find?.currentMatch else { return }

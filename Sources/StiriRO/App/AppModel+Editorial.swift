@@ -11,12 +11,15 @@ enum EditorialSheet: Identifiable {
     case timeline(Article)
     /// „Statistici redacții".
     case pressroomStats
+    /// „Deschide link în Reader…" (⇧⌘O), or ⌘T with `newTab`.
+    case openLink(newTab: Bool)
 
     var id: String {
         switch self {
         case .revision(let article): "revision:\(article.id)"
         case .timeline(let article): "timeline:\(article.id)"
         case .pressroomStats: "stats"
+        case .openLink: "openLink"
         }
     }
 }

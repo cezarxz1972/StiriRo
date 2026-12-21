@@ -9,7 +9,7 @@ struct LatestView: View {
         @Bindable var model = model
         let items = model.visibleWire
         // Ages tick only while this list is on screen (no reader pushed over it) and the app is active.
-        let clocksRunning = model.clocksRunning && model.path.isEmpty
+        let clocksRunning = model.clocksRunning && model.isFeedOnScreen
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) {
                 header(autoRefresh: $model.latestAutoRefresh)
@@ -40,6 +40,7 @@ struct LatestView: View {
                         ArticleRow(article: item.article, isNew: item.isNew) {
                             LiveAgeLabel(timestamp: item.timestamp, isRunning: clocksRunning)
                         }
+                        .id(item.article.id)
                     }
                 }
             }
@@ -50,6 +51,8 @@ struct LatestView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
+        // ↑ / ↓ or J / K select a row, Space previews it (never while typing).
+        .quickLook(items.map(\.article))
     }
 
     private func header(autoRefresh: Binding<Bool>) -> some View {

@@ -58,6 +58,7 @@ struct LibraryView: View {
                         HStack(alignment: .top, spacing: FeedMetrics.spacing) {
                             ForEach(row) { entry in
                                 card(entry)
+                                    .id(entry.article.id)
                             }
                             ForEach(0..<max(0, metrics.gridColumns - row.count), id: \.self) { _ in
                                 Color.clear.frame(maxWidth: .infinity)
@@ -80,6 +81,7 @@ struct LibraryView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Theme.canvas)
         .modifier(LibrarySelection(enabled: kind == .saved, articles: filtered.map(\.article)))
+        .quickLook(filtered.map(\.article))
         .confirmationDialog("Golești istoricul?", isPresented: confirmClearState.projectedValue) {
             Button("Golește istoricul", role: .destructive) { model.clearHistory() }
             Button("Anulează", role: .cancel) {}

@@ -1,3 +1,4 @@
+import AppKit
 import StiriCore
 import SwiftUI
 
@@ -16,6 +17,16 @@ struct ContentView: View {
                     .navigationDestination(for: Article.self) { article in
                         ReaderView(article: article)
                     }
+            }
+            // The list stays alive under the reader tabs (scroll position kept), hidden from
+            // view, clicks and VoiceOver while the workspace is in front.
+            .opacity(model.isWorkspaceVisible ? 0 : 1)
+            .allowsHitTesting(!model.isWorkspaceVisible)
+            .accessibilityHidden(model.isWorkspaceVisible)
+            .overlay {
+                if model.isWorkspaceVisible {
+                    ReaderWorkspace()
+                }
             }
             .overlay(alignment: .top) {
                 // Latest shows the pill in its own header.
@@ -40,6 +51,8 @@ struct ContentView: View {
                 TimelineSheet(article: article)
             case .pressroomStats:
                 PressroomStatsView()
+            case .openLink(let newTab):
+                OpenURLReaderSheet(opensInNewTab: newTab)
             }
         }
         .frame(minWidth: 820, minHeight: 560)
@@ -50,6 +63,29 @@ struct ContentView: View {
             model.openMainWindow = { openWindow(id: "main") }
         }
         .background(SystemEventsObserver())
+        .background(MainWindowAnchor { window in model.registerMainWindow(window) })
+    }
+}
+
+/// Reports the window it is placed in, so ⌘W and Quick Look act only in NewsRo's main windows.
+struct MainWindowAnchor: NSViewRepresentable {
+    let onWindow: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {}
+
+    final class AnchorView: NSView {
+        var onWindow: (@MainActor (NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { onWindow?(window) }
+        }
     }
 }
 
@@ -60,6 +96,20 @@ struct MainToolbar: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             if model.currentArticle == nil {
+                if !model.tabs.isEmpty {
+                    Button {
+                        model.showTabs()
+                    } label: {
+                        Label("Taburi (\(model.tabs.count))", systemImage: "square.on.square")
+                    }
+                    .help("Înapoi la taburile deschise (\(model.tabs.count))")
+                }
+
+                Button("Deschide link în Reader", systemImage: "link.badge.plus") {
+                    model.showOpenLink()
+                }
+                .help("Deschide orice link în Reader, fără reclame (⇧⌘O)")
+
                 Button {
                     Task { await model.forceRefresh() }
                 } label: {
