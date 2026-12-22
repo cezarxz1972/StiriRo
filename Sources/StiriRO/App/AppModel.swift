@@ -18,6 +18,7 @@ final class AppModel {
             isWorkspaceVisible = false
             articleSelection.end()
             latestSelectionChanged()
+            updateBriefingActivity()
         }
     }
     var path: [Article] = [] {
@@ -34,6 +35,7 @@ final class AppModel {
             search.update(text: searchText)
             if !searchText.isEmpty { isWorkspaceVisible = false }
             articleSelection.end()
+            updateBriefingActivity()
         }
     }
     /// Multi-select for the „Revista presei" export (Search, Ediție pe dată, Salvate).
@@ -72,7 +74,7 @@ final class AppModel {
 
     // MARK: Latest wire
 
-    private(set) var wire: [WireItem] = []
+    var wire: [WireItem] = []
     private(set) var wireRefreshedAt: Date?
     private(set) var isRefreshingWire = false
     /// Outlets that finished during the current Latest refresh (per-source progress).
@@ -163,18 +165,14 @@ final class AppModel {
             guard quickFilters != oldValue else { return }
             if quickFilters.hideClickbait != oldValue.hideClickbait { persist(.bool(quickFilters.hideClickbait), forKey: Keys.hideClickbait) }
             applyFilters()
+            if quickFilters.hideClickbait != oldValue.hideClickbait { briefing.filtersChanged() }
         }
     }
 
-    // MARK: Briefing
+    // MARK: Briefing (see AppModel+Briefing)
 
-    var briefingPeriod: BriefingPeriod = .current()
-    private let briefingBuilder = DailyBriefingBuilder()
-
-    /// Built locally from the ranked stories (no network); cheap enough to compute on demand.
-    var briefing: DailyBriefing {
-        briefingBuilder.build(stories: stories, day: CalendarDay(containing: .now), period: briefingPeriod, sources: enabledSources)
-    }
+    /// Any day, time window and outlets; keeps the last few past days in memory.
+    let briefing: BriefingModel
 
     // MARK: Alerts
 
@@ -214,6 +212,7 @@ final class AppModel {
             let disabled = Set(NewsSource.allCases).subtracting(enabledSources)
             persist(.strings(disabled.map(\.rawValue).sorted()), forKey: Keys.disabledSources)
             applyFilters()
+            briefing.filtersChanged()
         }
     }
     var readerFontScale: Double {
@@ -248,8 +247,8 @@ final class AppModel {
     private let feedService: FeedService
     private let rankingService = RankingService()
     let defaults = UserDefaults.standard
-    private var cachedArticles: [Article] = []
-    private var homepageSlugs: [NewsSource: [String]] = [:]
+    var cachedArticles: [Article] = []
+    var homepageSlugs: [NewsSource: [String]] = [:]
     @ObservationIgnored private var autoRefreshTask: Task<Void, Never>?
     private var started = false
 
@@ -289,7 +288,10 @@ final class AppModel {
         contentService = ArticleContentService(store: store)
         feedService = FeedService(validatorCache: HTTPValidatorCache(store: store))
         enrichment = AuthorEnrichmentService(store: store)
-        dateEdition = DateEditionModel(store: store)
+        // One archive reader for both pages, so they share the sitemaps already downloaded.
+        let archive = DateArchiveService()
+        dateEdition = DateEditionModel(store: store, archive: archive)
+        briefing = BriefingModel(store: store, archive: archive)
         search = SearchModel(store: store)
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
@@ -308,6 +310,9 @@ final class AppModel {
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
         dateEdition.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         dateEdition.onDatesFound = { [weak self] found in self?.applyDates(found) }
+        briefing.feed = { [weak self] in self?.briefingFeed ?? BriefingModel.Feed() }
+        briefing.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
+        briefing.onDatesFound = { [weak self] found in self?.applyDates(found) }
         search.onDatesFound = { [weak self] found in self?.applyDates(found) }
         search.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         // Installed before launch finishes, so a click that launched NewsRo is not lost.
@@ -668,6 +673,7 @@ final class AppModel {
         refreshPill = nil
         search.suspendForIdle()
         dateEdition.suspendForIdle()
+        briefing.enterDeepIdle()
         MediaIdleController.shared.suspend()
         Task.detached(priority: .utility) {
             await ImagePipeline.shared.cancelInFlightLoads()
@@ -733,6 +739,7 @@ final class AppModel {
             cancelAutoRefresh()
         }
         scheduleLatestAutoRefresh()
+        updateBriefingActivity()
         scheduleAlertChecks()
         let running = isBackgroundWorkAllowed && NSApp.keyWindow != nil
         if running != clocksRunning { clocksRunning = running }
@@ -880,6 +887,7 @@ final class AppModel {
             }
         }
         dateEdition.applyDates(found)
+        briefing.applyDates(found)
         search.applyDates(found)
     }
 
@@ -927,6 +935,7 @@ final class AppModel {
         if candidates.count < 30 { candidates = cachedArticles }
         stories = await rankingService.rank(articles: candidates, homepageSlugs: homepageSlugs)
         applyFilters()
+        briefing.feedChanged()
         // „Breaking acum" and „Subiectele zilei" from the same local data, once per pass.
         let sources = enabledSources
         let trends = await rankingService.trends(stories: visibleStories,
@@ -1230,15 +1239,6 @@ final class AppModel {
         let entries = saved.map { ExportEntry(article: $0.article, author: author(for: $0.article), date: $0.date) }
         exportMarkdown(MarkdownExporter.collection(title: "Articole salvate", entries: entries),
                        fileName: "NewsRo – Articole salvate \(CalendarDay(containing: .now).iso)")
-    }
-
-    func briefingMarkdown() -> String {
-        briefing.markdown { [weak self] article in self?.author(for: article) }
-    }
-
-    func exportBriefing() {
-        let briefing = briefing
-        exportMarkdown(briefingMarkdown(), fileName: "Briefing NewsRo \(briefing.day.iso) \(briefing.period.label)")
     }
 
     // MARK: Alerts

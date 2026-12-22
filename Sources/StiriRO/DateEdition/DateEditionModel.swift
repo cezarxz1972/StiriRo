@@ -41,14 +41,15 @@ final class DateEditionModel {
     @ObservationIgnored private var hydrated: Set<String> = []
 
     private let store: ArticleStore?
-    private let archive = DateArchiveService()
+    private let archive: DateArchiveService
     private let ranking = RankingService()
     private let hydrator = ArticleHydrator()
     /// Leads hydrated per pass (the top of the page: hero, split, coverage, latest, sections).
     private static let hydrationDepth = 40
 
-    init(store: ArticleStore?) {
+    init(store: ArticleStore?, archive: DateArchiveService) {
         self.store = store
+        self.archive = archive
     }
 
     var today: CalendarDay { CalendarDay(containing: .now) }
