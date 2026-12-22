@@ -1,0 +1,121 @@
+#!/bin/zsh
+# Starts the app bundle (built by scripts/package.sh) on a clean Mac and checks it from the outside:
+# it opens and stays up, a smart folder made in its window survives a restart, and its memory use.
+# Meant for the GitHub-hosted Mac: it uses the real data folder and takes over mouse and keyboard.
+#
+#   scripts/mac-check/run.sh <report folder>
+set -uo pipefail
+cd "${0:A:h}/../.."
+[[ -n "${CI:-}" ]] || { echo "Runs only in CI: it would use your own NewsRo data."; exit 2; }
+REPORT=${1:?report folder}
+# The app's name may change, so it is read from the bundle that package.sh left here.
+APPS=("$PWD"/*.app(N))
+(( $#APPS == 1 )) || { echo "Expected one .app in $PWD, found $#APPS"; exit 1 }
+APP=$APPS[1]
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist" }
+PROCESS=$(plist CFBundleExecutable)
+BUNDLE_ID=$(plist CFBundleIdentifier)
+mkdir -p "$REPORT"
+DB="$HOME/Library/Application Support/StiriRO/stiri.sqlite"
+FOLDER="Verificare cloud"
+SUMMARY="$REPORT/summary.md"
+FAILED=0
+
+say() { echo "$1" | tee -a "$SUMMARY" }
+pass() { say "- ✅ $1" }
+flunk() { say "- ❌ $1"; FAILED=1 }
+check() { local text=$1; shift; if "$@"; then pass "$text"; else flunk "$text"; fi }
+shot() { screencapture -x "$REPORT/$1.png" || true }
+ui() { "$UI" "$PID" "$@" }
+running() { kill -0 "$PID" 2>/dev/null }
+sql() { sqlite3 "$DB" "$1" 2>/dev/null }
+eventually() { # eventually <seconds> <command…>
+  local end=$((SECONDS + $1)); shift
+  while (( SECONDS < end )); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
+launch() {
+  open "$APP"
+  eventually 30 pgrep -x "$PROCESS" || return 1
+  PID=$(pgrep -x "$PROCESS" | head -1)
+}
+# Physical footprint, the "Memory" column of Activity Monitor.
+memory() {
+  if ! running; then flunk "memorie $1: aplicația nu mai rulează"; return; fi
+  footprint -p "$PID" > "$REPORT/footprint-$2.txt" 2>&1
+  local now=$(grep -m1 -Eo 'phys_footprint: .*' "$REPORT/footprint-$2.txt" | cut -d' ' -f2-)
+  say "- memorie, $1: ${now:-necunoscut}"
+}
+
+UI="$REPORT/../ui"
+swiftc -O scripts/mac-check/ui.swift -o "$UI" || exit 1
+
+say "## $PROCESS pe $(sw_vers -productVersion), $(git rev-parse --short HEAD)"
+rm -rf "$HOME/Library/Application Support/StiriRO"
+PID=0
+if ! launch; then flunk "aplicația pornește"; exit 1; fi
+sleep 25
+check "aplicația pornește și rămâne deschisă" running
+shot 1-pornire
+check "fereastra principală se deschide" ui exists "Astăzi"
+sleep 35
+shot 2-dupa-un-minut
+say "- articole salvate local: $(sql 'SELECT count(*) FROM articles')"
+sql "SELECT json_extract(json,'\$.source'), count(*) FROM articles GROUP BY 1" > "$REPORT/articles-by-source.txt"
+memory "după un minut" start
+ui dump > "$REPORT/ui-start.txt" 2>&1
+
+echo "Smart folder…"
+ui press "Dosar inteligent nou" && eventually 10 ui exists "Salvează dosarul"
+sleep 1
+ui type "Nume" "$FOLDER"
+ui type "Interogare" "guvern"
+sleep 1
+shot 3-dosar
+ui dump > "$REPORT/ui-folder.txt" 2>&1
+ui press "Salvează dosarul"
+in_db() { [[ $(sql "SELECT count(*) FROM smart_folders WHERE name = '$FOLDER' AND query = 'guvern'") == 1 ]] }
+check "dosarul inteligent se salvează" eventually 10 in_db
+sleep 3
+shot 4-dosar-salvat
+
+echo "Reading…"
+ui press "Astăzi"; sleep 3
+for step in 1 2 3; do ui scroll 60; sleep 2; done
+shot 5-derulare
+memory "după derularea paginii" scroll
+ui scroll -400; sleep 1
+ui click 60 45; sleep 10
+shot 6-articol
+memory "cu un articol deschis" article
+
+echo "Restart…"
+kill -0 "$PID" && osascript -e "tell application id \"$BUNDLE_ID\" to quit"
+stopped() { ! running }
+check "aplicația se închide normal" eventually 20 stopped
+running && kill -9 "$PID"
+if launch; then
+  sleep 40
+  check "aplicația repornește" running
+  check "dosarul apare și după repornire" ui exists "$FOLDER"
+  shot 7-repornire
+  memory "după repornire" restart
+  vmmap -summary "$PID" > "$REPORT/vmmap-restart.txt" 2>&1
+else
+  flunk "aplicația repornește"
+fi
+
+cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"*(N) "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
+log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" --style compact 2>/dev/null | tail -300 > "$REPORT/errors.log"
+[[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+
+# The same evidence in the run's log, readable where artifacts cannot be downloaded.
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,footprint-start.txt,errors.log}(N); do
+  echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
+done
+for image in "$REPORT"/*.png(N); do
+  sips -s format jpeg -s formatOptions 45 -Z 1100 "$image" --out "${image:r}.jpg" >/dev/null 2>&1
+  echo "::group::${image:t:r}.jpg"; base64 -b 1000 -i "${image:r}.jpg"; echo "::endgroup::"
+  rm -f "${image:r}.jpg"
+done
+exit $FAILED
