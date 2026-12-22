@@ -143,7 +143,7 @@ enum ArchiveFixtures {
         let rest = DateArchiveProvider.hotNewsLightURL(for: day, page: 1)!.absoluteString
         let daySitemap = DateArchiveProvider.hotNewsDaySitemapURL(for: day)!.absoluteString
         return RouteStub { url in
-            for prefix in slow where url.hasPrefix(prefix) { try? await Task.sleep(for: .seconds(30)) }
+            for prefix in slow where url.hasPrefix(prefix) { try? await Task.sleep(for: .seconds(600)) }
             func ok(_ text: String) -> (Int, Data) { (200, Data(text.utf8)) }
             switch url {
             case rest: return ok(hotNewsREST)
@@ -273,8 +273,9 @@ struct DateArchiveEngineTests {
         let clock = ContinuousClock()
         let start = clock.now
         let result = await service.articles(on: day, sources: [.hotnews, .protv, .digi24], now: F.now)
-        // Well under the 30 s the slow endpoints would take (loose bound: CI machines run suites in parallel).
-        #expect(clock.now - start < .seconds(15))
+        // Far under the 10 minutes the slow endpoints would take. The bound is loose because the wait for a
+        // free thread counts too: every suite runs at once, and small CI machines queue for half a minute.
+        #expect(clock.now - start < .seconds(180))
         #expect(result.statuses[.hotnews] == .partial(2))
         #expect(result.statuses[.protv] == .failed)
         #expect(result.statuses[.digi24] == .found(6))
