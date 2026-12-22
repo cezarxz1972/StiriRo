@@ -16,7 +16,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  tests:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      # Same SDK generation the sources are written for (see README on `@State`).
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+      - name: Unit tests
+        run: swift test
+
+  app:
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -28,9 +39,6 @@ jobs:
         run: sw_vers; swift --version; xcrun --show-sdk-version
       - name: Build the app
         run: scripts/package.sh
-      - name: Unit tests
-        if: ${{ !cancelled() }}
-        run: swift test
       - name: Pack the app
         run: ditto -c -k --keepParent NewsRo.app NewsRo.zip
       - uses: actions/upload-artifact@v6
