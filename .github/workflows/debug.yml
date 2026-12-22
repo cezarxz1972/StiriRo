@@ -1,0 +1,23 @@
+name: Debug (temporary)
+on:
+  push:
+    branches: [claude/project-thread-6vimw3]
+permissions: { contents: read, actions: read }
+jobs:
+  app:
+    strategy: { fail-fast: false, matrix: { runner: [macos-15-intel, macos-15, macos-26] } }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with: { name: mac-app, path: dist, run-id: 51050117709, github-token: "${{ github.token }}" }
+      - run: ./scripts/check-app.sh dist/mac.dmg screen.png
+      - if: always()
+        run: sips -Z 1000 -s format jpeg -s formatOptions 45 screen.png --out s.jpg >/dev/null; echo "IMG $(base64 -i s.jpg | tr -d '\n')"
+  update:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with: { name: mac-app, path: feed, run-id: 51050117709, github-token: "${{ github.token }}" }
+      - run: ./scripts/check-update.sh feed 0.0.2
