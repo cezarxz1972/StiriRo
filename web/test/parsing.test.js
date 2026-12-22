@@ -101,3 +101,12 @@ test('search endpoints match the verified archive URLs', () => {
   assert.equal(searchEndpoints('observator', 'Nicușor Dan', 1)[0].url, 'https://observatornews.ro/articole-despre/nicusor+dan/');
   assert.match(searchEndpoints('hotnews', 'x', 1)[0].url, /wp-json\/wp\/v2\/posts\?search=x/);
 });
+
+test('an article written in one <p> with double <br> is split into paragraphs (Agerpres)', () => {
+  const part = 'Procurorii au dispus trimiterea în judecată a doi directori ai uzinei pentru luare de mită. '.repeat(3).trim();
+  const html = `<h1>Titlu</h1><div class="article"><div class="mx-auto pt-3"><p>${part}<br>\n<br>\nPotrivit DNA,<br>${part}<br><br>${part}</p></div></div>`;
+  const a = extractArticle(html, 'https://agerpres.ro/justitie/2026/12/22/a--1624730');
+  assert.equal(a.method, 'sourceRules');
+  assert.equal(a.blocks.length, 3);
+  assert.ok(a.blocks[1].text.startsWith('Potrivit DNA, Procurorii'));
+});

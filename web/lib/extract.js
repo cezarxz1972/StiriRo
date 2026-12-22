@@ -227,6 +227,12 @@ const isBoilerplate = (text) => {
   return n.length < 140 && BOILERPLATE.some((p) => n.startsWith(p) || n === p.trim());
 };
 
+/** Text of a <p>, split where the outlet separates paragraphs with a double <br> (Agerpres puts the whole article in one <p>). */
+function paragraphTexts($, el) {
+  $(el).find('br').replaceWith('\u0001');
+  return $(el).text().split(/\u0001\s*\u0001/).map((t) => collapseWhitespace(t.replace(/\u0001/g, ' '))).filter(Boolean);
+}
+
 function walk($, el, base, out) {
   $(el).children().each((_, child) => {
     const tag = child.tagName?.toLowerCase();
@@ -235,7 +241,7 @@ function walk($, el, base, out) {
     switch (tag) {
       case 'p':
         $(child).find('img').each((_, img) => { const b = imageBlock($, img, null, base); if (b) out.push(b); });
-        push('paragraph', text());
+        for (const t of paragraphTexts($, child)) push('paragraph', t);
         break;
       case 'h2': case 'h3': case 'h4':
         push('heading', text());
