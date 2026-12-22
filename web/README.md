@@ -31,6 +31,12 @@ the site asks search engines not to index it (`X-Robots-Tag: noindex`), but anyo
 
 Open the site in Safari, tap **Share**, then **Add to Home Screen**, then **Add**. NewsRo opens full screen with the crimson icon.
 
+### With your own icon
+
+Open `/iconita.html` in Safari, choose a picture, then add to the Home Screen from that page. The picture is resized on
+the phone and set as a `data:` touch icon: it is never uploaded and is not part of this repository. The app itself
+still opens at `/`.
+
 ## Develop and test
 
 ```sh
