@@ -105,7 +105,17 @@ else
   flunk "aplicația repornește"
 fi
 
-cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"* "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
+cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"*(N) "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
 log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" --style compact 2>/dev/null | tail -300 > "$REPORT/errors.log"
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+
+# The same evidence in the run's log, readable where artifacts cannot be downloaded.
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,footprint-start.txt,errors.log}(N); do
+  echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
+done
+for image in "$REPORT"/*.png(N); do
+  sips -s format jpeg -s formatOptions 45 -Z 1100 "$image" --out "${image:r}.jpg" >/dev/null 2>&1
+  echo "::group::${image:t:r}.jpg"; base64 -b 1000 -i "${image:r}.jpg"; echo "::endgroup::"
+  rm -f "${image:r}.jpg"
+done
 exit $FAILED

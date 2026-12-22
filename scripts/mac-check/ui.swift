@@ -99,6 +99,7 @@ case "exists":
 case "press":
     let buttons: Set<String> = ["AXButton", "AXMenuButton", "AXCheckBox", "AXRadioButton"]
     guard let (element, path) = find(arguments[3], roles: buttons) ?? find(arguments[3]) else { fail("not found: \(arguments[3])") }
+    print("press:", role(element), texts(element), frame(element) ?? .zero)
     if buttons.contains(role(element)), AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { break }
     if let row = path.last(where: { role($0) == "AXRow" }),
        AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { break }
