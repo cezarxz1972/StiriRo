@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Starts NewsRo.app (built by scripts/package.sh) on a clean Mac and checks it from the outside:
+# Starts the app bundle (built by scripts/package.sh) on a clean Mac and checks it from the outside:
 # it opens and stays up, a smart folder made in its window survives a restart, and its memory use.
 # Meant for the GitHub-hosted Mac: it uses the real data folder and takes over mouse and keyboard.
 #
@@ -8,6 +8,13 @@ set -uo pipefail
 cd "${0:A:h}/../.."
 [[ -n "${CI:-}" ]] || { echo "Runs only in CI: it would use your own NewsRo data."; exit 2; }
 REPORT=${1:?report folder}
+# The app's name may change, so it is read from the bundle that package.sh left here.
+APPS=("$PWD"/*.app(N))
+(( $#APPS == 1 )) || { echo "Expected one .app in $PWD, found $#APPS"; exit 1 }
+APP=$APPS[1]
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist" }
+PROCESS=$(plist CFBundleExecutable)
+BUNDLE_ID=$(plist CFBundleIdentifier)
 mkdir -p "$REPORT"
 DB="$HOME/Library/Application Support/StiriRO/stiri.sqlite"
 FOLDER="Verificare cloud"
@@ -28,9 +35,9 @@ eventually() { # eventually <seconds> <command…>
   return 1
 }
 launch() {
-  open "$PWD/NewsRo.app"
-  eventually 30 pgrep -x NewsRo || return 1
-  PID=$(pgrep -x NewsRo | head -1)
+  open "$APP"
+  eventually 30 pgrep -x "$PROCESS" || return 1
+  PID=$(pgrep -x "$PROCESS" | head -1)
 }
 # Physical footprint, the "Memory" column of Activity Monitor.
 memory() {
@@ -43,7 +50,7 @@ memory() {
 UI="$REPORT/../ui"
 swiftc -O scripts/mac-check/ui.swift -o "$UI" || exit 1
 
-say "## NewsRo pe $(sw_vers -productVersion), $(git rev-parse --short HEAD)"
+say "## $PROCESS pe $(sw_vers -productVersion), $(git rev-parse --short HEAD)"
 rm -rf "$HOME/Library/Application Support/StiriRO"
 PID=0
 if ! launch; then flunk "aplicația pornește"; exit 1; fi
@@ -83,7 +90,7 @@ shot 6-articol
 memory "cu un articol deschis" article
 
 echo "Restart…"
-kill -0 "$PID" && osascript -e 'tell application id "ro.stiri.app" to quit'
+kill -0 "$PID" && osascript -e "tell application id \"$BUNDLE_ID\" to quit"
 stopped() { ! running }
 check "aplicația se închide normal" eventually 20 stopped
 running && kill -9 "$PID"
@@ -98,7 +105,7 @@ else
   flunk "aplicația repornește"
 fi
 
-cp "$HOME"/Library/Logs/DiagnosticReports/NewsRo* "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
-log show --last 10m --predicate 'process == "NewsRo" AND messageType >= 16' --style compact 2>/dev/null | tail -300 > "$REPORT/errors.log"
+cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"* "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
+log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" --style compact 2>/dev/null | tail -300 > "$REPORT/errors.log"
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 exit $FAILED

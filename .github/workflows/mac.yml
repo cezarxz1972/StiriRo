@@ -40,11 +40,11 @@ jobs:
       - name: Build the app
         run: scripts/package.sh
       - name: Pack the app
-        run: ditto -c -k --keepParent NewsRo.app NewsRo.zip
+        run: ditto -c -k --keepParent *.app app.zip
       - uses: actions/upload-artifact@v6
         with:
-          name: NewsRo-mac
-          path: NewsRo.zip
+          name: mac-app
+          path: app.zip
       - name: Start the app and check it
         run: scripts/mac-check/run.sh "$RUNNER_TEMP/report"
       - uses: actions/upload-artifact@v6
