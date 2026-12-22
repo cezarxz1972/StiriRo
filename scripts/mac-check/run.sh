@@ -91,6 +91,7 @@ ui press "Citește" || ui click 45 75   # the „Breaking acum" story, else the 
 sleep 10
 shot 6-articol
 memory "cu un articol deschis" article
+heap -s -H -guessNonObjects "$PID" 2>&1 | head -80 > "$REPORT/heap-article.txt"
 ui dump > "$REPORT/ui-article.txt" 2>&1
 
 echo "Restart…"
@@ -118,7 +119,7 @@ log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" 
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
 # The same evidence in the run's log, readable where artifacts cannot be downloaded.
-for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,footprint-start.txt,errors.log}(N); do
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,footprint-*.txt,errors.log}(N); do
   echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
 done
 for image in "$REPORT"/*.png(N); do
