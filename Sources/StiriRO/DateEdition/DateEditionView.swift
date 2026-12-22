@@ -100,7 +100,7 @@ struct DateEditionBar: View {
             }
             .help("Alege o zi din calendar")
             .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
-                EditionCalendar { day in
+                EditionCalendar(day: edition.day ?? edition.today) { day in
                     calendarShown = false
                     edition.select(day)
                 }
@@ -165,11 +165,10 @@ struct DateField: View {
 
 /// Native graphical date picker in Bucharest time, limited to today.
 struct EditionCalendar: View {
-    @Environment(AppModel.self) private var model
+    let day: CalendarDay
     let onPick: (CalendarDay) -> Void
 
     var body: some View {
-        let day = model.dateEdition.day ?? model.dateEdition.today
         DatePicker(
             "Data ediției",
             selection: Binding(
@@ -216,7 +215,7 @@ struct DatePromptCard: View {
                 ShortcutChip(title: "Acum o săptămână") { edition.select(today.adding(days: -7)) }
                 ShortcutChip(title: "Acum un an") { edition.select(today.adding(days: -365)) }
             }
-            EditionCalendar { edition.select($0) }
+            EditionCalendar(day: today) { edition.select($0) }
         }
         .padding(28)
         .frame(maxWidth: 480)

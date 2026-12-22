@@ -151,12 +151,12 @@ struct BriefingTests {
     @Test("Domains from categories and headline keywords")
     func domains() {
         let now = bucharest(9)
-        #expect(BriefingDomain.classify(make("X", at: now, category: .politica)) == .politic)
-        #expect(BriefingDomain.classify(make("Guvernul a adoptat o ordonanță", at: now)) == .politic)
+        #expect(BriefingDomain.classify(make("X", at: now, category: .politica)) == .politica)
+        #expect(BriefingDomain.classify(make("Guvernul a adoptat o ordonanță", at: now)) == .politica)
         #expect(BriefingDomain.classify(make("Zelenski cere sprijin NATO", at: now)) == .extern)
         #expect(BriefingDomain.classify(make("Prețurile la carburanți cresc", at: now)) == .economie)
-        #expect(BriefingDomain.classify(make("Accident grav pe autostradă", at: now)) == .socialSiguranta)
-        #expect(BriefingDomain.classify(make("Echipa a câștigat finala", at: now, category: .sport)) == .altele)
+        #expect(BriefingDomain.classify(make("Accident grav pe autostradă", at: now)) == .actualitate)
+        #expect(BriefingDomain.classify(make("Echipa a câștigat finala", at: now, category: .sport)) == .sport)
     }
 
     @Test("Builds sections from the right window, without noise, cross-source first")
@@ -179,8 +179,8 @@ struct BriefingTests {
             RankedStory(article: horoscope),
             RankedStory(article: accident),
         ]
-        let briefing = DailyBriefingBuilder().build(stories: stories, day: day, period: .morning, now: bucharest(12))
-        #expect(briefing.sections.map(\.domain) == [.politic, .socialSiguranta])
+        let briefing = DailyBriefingBuilder().build(stories: stories, targetDate: day.start, period: .morning, now: bucharest(12))
+        #expect(briefing.sections.map(\.domain) == [.politica, .actualitate])
         let politic = try #require(briefing.sections.first)
         #expect(politic.items.map(\.id) == [multi.id, single.id])
         let first = try #require(politic.items.first)
@@ -189,9 +189,9 @@ struct BriefingTests {
         #expect(first.sourceCount == 2)
         #expect(first.publishedAt == bucharest(9))
 
-        let eveningBriefing = DailyBriefingBuilder().build(stories: stories, day: day, period: .evening, now: bucharest(20))
+        let eveningBriefing = DailyBriefingBuilder().build(stories: stories, targetDate: day.start, period: .evening, now: bucharest(20))
         #expect(eveningBriefing.sections.flatMap(\.items).map(\.id) == [evening.id])
-        let allDay = DailyBriefingBuilder().build(stories: stories, day: day, period: .allDay, now: bucharest(20))
+        let allDay = DailyBriefingBuilder().build(stories: stories, targetDate: day.start, period: .allDay, now: bucharest(20))
         #expect(allDay.storyCount == 4)
         #expect(!allDay.sections.flatMap(\.items).contains { $0.id == advertorial.id || $0.id == horoscope.id })
     }
@@ -207,7 +207,7 @@ struct BriefingTests {
         for (index, city) in cities.enumerated() {
             stories.append(RankedStory(article: make("Incendiu la un depozit din \(city)", source: .agerpres, at: bucharest(4, index))))
         }
-        let briefing = DailyBriefingBuilder(maxPerDomain: 5).build(stories: stories, day: day, period: .morning, now: bucharest(12))
+        let briefing = DailyBriefingBuilder(maxPerDomain: 5).build(stories: stories, targetDate: day.start, period: .morning, now: bucharest(12))
         let items = briefing.sections.flatMap(\.items)
         #expect(items.count == 5)
         #expect(items.filter { $0.headline.hasPrefix("Cutremur") }.count == 1)
@@ -226,10 +226,10 @@ struct BriefingTests {
 
         let article = make("Guvernul a aprobat bugetul", summary: "Executivul a adoptat bugetul pe 2027 după o ședință lungă.",
                            at: bucharest(9), category: .politica, author: "Ion Popescu")
-        let briefing = DailyBriefingBuilder().build(stories: [RankedStory(article: article)], day: day, period: .morning, now: bucharest(12, 5))
+        let briefing = DailyBriefingBuilder().build(stories: [RankedStory(article: article)], targetDate: day.start, period: .morning, now: bucharest(12, 5))
         let markdown = briefing.markdown()
-        #expect(markdown.hasPrefix("# Briefing NewsRo — Duminică, 13 decembrie 2026 · Dimineața\n"))
-        #expect(markdown.contains("## Politic"))
+        #expect(markdown.hasPrefix("# Briefing NewsRO — 13 Decembrie 2026 (Dimineața · Toate sursele)\n"))
+        #expect(markdown.contains("## Politică\n"))
         #expect(markdown.contains("- **Guvernul a aprobat bugetul** — Executivul a adoptat bugetul pe 2027 după o ședință lungă."))
         #expect(markdown.contains("Digi24 · Ion Popescu · 09:00 · [link](\(article.url.absoluteString))"))
     }
@@ -403,13 +403,13 @@ struct BriefingFixtureTests {
         let articles = try NewsSource.builtIn.flatMap(Fixture.articles)
         let ranked = RankingEngine().rank(articles: articles, homepageSlugs: try Fixture.homepageSlugs(), now: Fixture.captureDate)
         let day = try #require(CalendarDay(year: 2026, month: 12, day: 12))
-        let briefing = DailyBriefingBuilder().build(stories: ranked, day: day, period: .allDay, now: Fixture.captureDate)
+        let briefing = DailyBriefingBuilder().build(stories: ranked, targetDate: day.start, period: .allDay, now: Fixture.captureDate)
         let items = briefing.sections.flatMap(\.items)
         #expect(briefing.sections.count >= 3)
         #expect(items.count >= 12)
         #expect(Set(items.map(\.id)).count == items.count)
         for section in briefing.sections {
-            #expect(section.items.count <= (section.domain == .altele ? 4 : 6))
+            #expect(section.items.count <= ([.sport, .altele].contains(section.domain) ? 4 : 6))
         }
         for item in items {
             #expect(!SoftNewsClassifier.isSoft(item.article), "\(item.headline)")
@@ -419,7 +419,7 @@ struct BriefingFixtureTests {
         // Cross-source stories lead their sections.
         let multi = items.filter { $0.sourceCount > 1 }
         #expect(!multi.isEmpty)
-        #expect(!items.contains { $0.article.url.path().contains("/sport") && BriefingDomain.classify($0.article) != .altele })
+        #expect(!items.contains { $0.article.url.path().contains("/sport") && BriefingDomain.classify($0.article) != .sport })
         try? briefing.markdown().write(toFile: NSTemporaryDirectory() + "briefing-fixture.md", atomically: true, encoding: .utf8)
     }
 }

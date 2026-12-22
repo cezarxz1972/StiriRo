@@ -1,0 +1,435 @@
+import Foundation
+import Observation
+import StiriCore
+
+/// "Briefing" for any day, time window and set of outlets.
+///
+/// - Today comes from what the app already has (ranked feed, Latest, local database): no request.
+/// - A past day shows the local database at once, then asks the archives (`DateArchiveService`,
+///   the reader behind "Ediție pe dată") of the selected outlets only. Each outlet is its own
+///   task, so widening the selection fetches just the missing ones and „Reîncearcă" just the
+///   failed ones.
+/// - The last few days stay in `BriefingDayCache`; changing window or outlets there is local.
+///
+/// Requests run only while the page is on screen and the app in front (`setActivity`); leaving
+/// cancels them, coming back asks the outlets that had not answered. There is no timer.
+@Observable
+@MainActor
+final class BriefingModel {
+    /// What the page needs from the rest of the app, read when a briefing is built.
+    struct Feed {
+        var stories: [RankedStory] = []
+        var articles: [Article] = []
+        var homepageSlugs: [NewsSource: [String]] = [:]
+        /// Enabled outlets, in display order.
+        var sources: [NewsSource] = []
+        var hideClickbait = false
+    }
+
+    /// nil = today, which moves on by itself at midnight.
+    private(set) var pastDay: CalendarDay?
+    var period: BriefingPeriod = .current() {
+        didSet { if period != oldValue { build() } }
+    }
+    private(set) var selection = BriefingSourceSelection.all
+    /// What the date field shows / the user typed.
+    var inputText = CalendarDay(containing: .now).title
+    private(set) var inputError: String?
+
+    private(set) var briefing = DailyBriefing(day: CalendarDay(containing: .now), period: .current(),
+                                              scope: BriefingScope(selection: .all, available: []))
+    /// Archive progress per outlet (past days only).
+    private(set) var statuses: [NewsSource: SourceArchiveStatus] = [:]
+    /// Something is still being read, ranked or built for this day.
+    private(set) var isWorking = false
+
+    @ObservationIgnored var feed: () -> Feed = { Feed() }
+    /// Called with bylines and dates found while reading pages (already persisted).
+    @ObservationIgnored var onAuthorsFound: (([String: String]) -> Void)?
+    @ObservationIgnored var onDatesFound: (([String: VerifiedDate?]) -> Void)?
+
+    private let store: ArticleStore?
+    private let archive: DateArchiveService
+    private let ranking = RankingService()
+    private let hydrator = ArticleHydrator()
+
+    @ObservationIgnored private var cache = BriefingDayCache()
+    /// Today ranked from feed, Latest and database together (nil until ready: the feed's own ranking).
+    @ObservationIgnored private var todayStories: [RankedStory]?
+    @ObservationIgnored private var isShown = false
+    @ObservationIgnored private var allowsNetwork = false
+    /// Changes with the day, so late answers for another day are dropped.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var fetches: [NewsSource: (id: Int, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var lastFetchID = 0
+    @ObservationIgnored private var localTask: Task<Void, Never>?
+    @ObservationIgnored private var rankTask: Task<Void, Never>?
+    @ObservationIgnored private var buildTask: Task<Void, Never>?
+    @ObservationIgnored private var hydrationTask: Task<Void, Never>?
+    @ObservationIgnored private var hydrationID = 0
+    /// Pages read, or being read, for the day on screen.
+    @ObservationIgnored private var hydrated: Set<String> = []
+    @ObservationIgnored private var hydrating: Set<String> = []
+
+    /// Pages read per pass for real headlines, exact times and summaries.
+    private static let hydrationBatch = 40
+
+    init(store: ArticleStore?, archive: DateArchiveService) {
+        self.store = store
+        self.archive = archive
+    }
+
+    var today: CalendarDay { CalendarDay(containing: .now) }
+    var day: CalendarDay { pastDay ?? today }
+    var isToday: Bool { day == today }
+
+    /// Selected outlets whose archive timed out or did not answer.
+    var failedSources: [NewsSource] {
+        briefing.scope.sources.filter { statuses[$0]?.isFailure == true }
+    }
+    var isLoadingArchives: Bool { statuses.values.contains(.loading) }
+
+    // MARK: Day
+
+    /// Enter in the date field.
+    func submit() {
+        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let parsed = DateEdition.parseDay(text) else {
+            inputError = DateQueryParser.parse(text) != nil
+                ? "Data este în viitor."
+                : "Nu am recunoscut data. Încearcă „15 feb 2023”, „15.02.2023” sau „ieri”."
+            return
+        }
+        select(parsed)
+    }
+
+    func select(_ newDay: CalendarDay) {
+        let clamped = min(newDay, today)
+        inputError = nil
+        inputText = clamped.title
+        guard clamped != briefing.day || clamped != day else { return }
+        cancelAll()
+        generation += 1
+        hydrated = []
+        pastDay = clamped == today ? nil : clamped
+        briefing = DailyBriefing(day: clamped, period: period, scope: briefing.scope)
+        load()
+    }
+
+    func step(by days: Int) { select(day.adding(days: days)) }
+
+    // MARK: Outlets
+
+    func click(_ source: NewsSource) { changeSelection { $0.click(source) } }
+    func toggle(_ source: NewsSource) {
+        let available = feed().sources
+        changeSelection { $0.toggle(source, available: available) }
+    }
+    func selectOnly(_ source: NewsSource) { changeSelection { $0.selectOnly(source) } }
+    func selectAllSources() { changeSelection { $0.reset() } }
+
+    private func changeSelection(_ change: (inout BriefingSourceSelection) -> Void) {
+        var updated = selection
+        change(&updated)
+        guard updated != selection else { return }
+        selection = updated
+        fetchMissing()
+        build()
+    }
+
+    /// „Reîncearcă": asks again every selected outlet that failed.
+    func retryFailed() {
+        let failed = failedSources
+        guard !isToday, !failed.isEmpty else { return }
+        cache.update(day) { entry in
+            for source in failed { entry.statuses[source] = nil }
+        }
+        fetchMissing()
+    }
+
+    // MARK: What changed elsewhere
+
+    /// A new ranking of the feed.
+    func feedChanged() {
+        guard isShown, isToday else { return }
+        loadToday()
+        build()
+    }
+
+    /// Outlets enabled, disabled or removed, or „Fără clickbait" switched.
+    func filtersChanged() {
+        selection = selection.normalized(for: feed().sources)
+        guard isShown else { return }
+        fetchMissing()
+        build()
+    }
+
+    /// Dates read elsewhere (Reader) for lines of the past day on screen.
+    func applyDates(_ found: [String: VerifiedDate]) {
+        guard !isToday, let entry = cache.day(day) else { return }
+        var updated: [String: Article] = [:]
+        for article in entry.articles {
+            guard let date = found[article.id] else { continue }
+            let dated = article.withVerifiedDate(date.date, precision: date.precision)
+            if dated != article { updated[article.id] = dated }
+        }
+        guard !updated.isEmpty else { return }
+        cache.update(day) { $0.patch(updated) }
+        build()
+    }
+
+    // MARK: Activity
+
+    /// - Parameters:
+    ///   - isShown: Briefing is the page in the window.
+    ///   - allowsNetwork: and the app is in front. Losing either cancels every request at once.
+    func setActivity(isShown: Bool, allowsNetwork: Bool) {
+        let appeared = isShown && !self.isShown, resumed = allowsNetwork && !self.allowsNetwork
+        let stopped = !allowsNetwork && self.allowsNetwork
+        self.isShown = isShown
+        self.allowsNetwork = allowsNetwork
+        if stopped { cancelNetwork() }
+        if appeared {
+            if inputError == nil { inputText = day.title }
+            load()
+        } else if resumed {
+            fetchMissing()
+            build()
+        }
+        updateWorking()
+    }
+
+    /// Minimized, hidden or asleep: only the day on the page stays in memory.
+    func enterDeepIdle() {
+        cancelNetwork()
+        cache.removeAll(except: pastDay)
+        updateWorking()
+    }
+
+    // MARK: Loading
+
+    private func cancelAll() {
+        localTask?.cancel()
+        rankTask?.cancel()
+        buildTask?.cancel()
+        localTask = nil
+        rankTask = nil
+        buildTask = nil
+        cancelNetwork()
+    }
+
+    /// Cancelled outlets have no answer recorded, so `fetchMissing` asks them again later.
+    private func cancelNetwork() {
+        for fetch in fetches.values { fetch.task.cancel() }
+        fetches = [:]
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        hydrated.subtract(hydrating)
+        hydrating = []
+        refreshStatuses()
+    }
+
+    private func load() {
+        if isToday {
+            refreshStatuses()
+            loadToday()
+        } else {
+            loadLocalDay()
+            fetchMissing()
+        }
+        build()
+    }
+
+    private func loadToday() {
+        localTask?.cancel()
+        let generation = generation, day = day, feed = feed()
+        localTask = Task { [weak self, store, ranking] in
+            let local = await store?.articles(on: day, limit: DateEdition.articleLimit) ?? []
+            let articles = await Self.articles(of: day, in: feed.articles, and: local)
+            guard !Task.isCancelled else { return }
+            let stories = await ranking.rank(articles: articles, homepageSlugs: feed.homepageSlugs)
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            self.todayStories = stories
+            self.localTask = nil
+            self.build()
+        }
+    }
+
+    private func loadLocalDay() {
+        let entry = cache.day(day)
+        if entry?.needsRanking == true { rank(after: .zero) }
+        guard entry?.hasLocalArticles != true, localTask == nil else { return }
+        let generation = generation, day = day
+        localTask = Task { [weak self, store] in
+            let local = await store?.articles(on: day, limit: DateEdition.articleLimit) ?? []
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            self.localTask = nil
+            self.cache.update(day) { entry in
+                entry.hasLocalArticles = true
+                entry.add(local)
+            }
+            self.rank(after: .zero)
+        }
+    }
+
+    /// Brings the running requests in line with the selection: outlets no longer selected are
+    /// cancelled, selected ones that never answered for this day are asked.
+    private func fetchMissing() {
+        guard !isToday, allowsNetwork else {
+            updateWorking()
+            return
+        }
+        let wanted = selection.sources(in: feed().sources)
+        for (source, fetch) in fetches where !wanted.contains(source) {
+            fetch.task.cancel()
+            fetches[source] = nil
+        }
+        for source in cache.missingSources(on: day, from: wanted) where fetches[source] == nil { fetch(source) }
+        refreshStatuses()
+        updateWorking()
+    }
+
+    private func fetch(_ source: NewsSource) {
+        lastFetchID += 1
+        let id = lastFetchID, generation = generation, day = day
+        let task = Task { [weak self, archive, store] in
+            // Stepping quickly through days or outlets sends nothing until it settles.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let result = await archive.articles(on: day, sources: [source]) { [weak self] update in
+                await self?.ingest(update.articles, generation: generation)
+            }
+            guard !Task.isCancelled else { return }
+            self?.finishFetch(source, id: id, result: result, generation: generation)
+            await store?.storeDayArchive(result.articles)
+        }
+        fetches[source] = (id, task)
+    }
+
+    private func ingest(_ articles: [Article], generation: Int) {
+        guard generation == self.generation, !articles.isEmpty else { return }
+        cache.update(day) { $0.add(articles) }
+        rank(after: .milliseconds(200))
+    }
+
+    private func finishFetch(_ source: NewsSource, id: Int, result: DateArchiveResult, generation: Int) {
+        guard generation == self.generation, fetches[source]?.id == id else { return }
+        fetches[source] = nil
+        cache.update(day) { entry in
+            entry.add(result.articles)
+            entry.statuses[source] = result.statuses[source] ?? .failed
+        }
+        refreshStatuses()
+        rank(after: .milliseconds(200))
+    }
+
+    private func refreshStatuses() {
+        var current: [NewsSource: SourceArchiveStatus] = isToday ? [:] : cache.day(day)?.statuses ?? [:]
+        for source in fetches.keys { current[source] = .loading }
+        if current != statuses { statuses = current }
+    }
+
+    private func updateWorking() {
+        // Archives waiting for the app to come back to the front count too: "no news" would be wrong.
+        let isWaiting = !isToday && !allowsNetwork && !cache.missingSources(on: day, from: selection.sources(in: feed().sources)).isEmpty
+        let working = localTask != nil || rankTask != nil || buildTask != nil || !fetches.isEmpty || isWaiting
+        if working != isWorking { isWorking = working }
+    }
+
+    // MARK: Ranking and building (off the main actor)
+
+    /// Batches arriving close together are ranked once.
+    private func rank(after delay: Duration) {
+        rankTask?.cancel()
+        let generation = generation, day = day
+        rankTask = Task { [weak self, ranking, store] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let articles = self?.cache.day(day)?.articles else { return }
+            let input = await store?.applyingAuthors(articles) ?? articles
+            let stories = await ranking.rank(day: day, articles: input)
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            self.cache.update(day) { entry in
+                entry.stories = stories
+                entry.needsRanking = false
+            }
+            self.rankTask = nil
+            self.build()
+        }
+        updateWorking()
+    }
+
+    /// Rebuilds the page from the stories in memory. The one on screen stays until it is ready.
+    private func build() {
+        guard isShown else { return }
+        buildTask?.cancel()
+        let feed = feed(), day = day, period = period, selection = selection
+        let stories = isToday ? todayStories ?? feed.stories : cache.day(day)?.stories ?? []
+        buildTask = Task { [weak self] in
+            let built = await Self.makeBriefing(stories: stories, day: day, period: period, selection: selection,
+                                                sources: feed.sources, hideClickbait: feed.hideClickbait)
+            guard let self, !Task.isCancelled else { return }
+            self.briefing = built
+            self.buildTask = nil
+            self.updateWorking()
+            self.hydrateLines()
+        }
+        updateWorking()
+    }
+
+    @concurrent private nonisolated static func articles(of day: CalendarDay, in feed: [Article], and local: [Article]) async -> [Article] {
+        DateEdition.articles(SearchMatcher.merge(local: feed, remote: local), on: day)
+    }
+
+    @concurrent private nonisolated static func makeBriefing(
+        stories: [RankedStory], day: CalendarDay, period: BriefingPeriod, selection: BriefingSourceSelection,
+        sources: [NewsSource], hideClickbait: Bool
+    ) async -> DailyBriefing {
+        DailyBriefingBuilder().build(stories: stories, targetDate: day.start, period: period, selectedSourceIDs: selection.sourceIDs,
+                                     availableSources: sources, hideClickbait: hideClickbait)
+    }
+
+    // MARK: Reading the pages behind the lines
+
+    /// Archives often give only a URL and a day. The pages of the lines on screen fill in the
+    /// headline, exact time, summary and byline (4 at once), each page once. Today's lines come
+    /// from the feeds, which the app already completes in the background.
+    private func hydrateLines() {
+        guard allowsNetwork, !isToday, briefing.day == day, hydrationTask == nil else { return }
+        let lines = briefing.sections.flatMap(\.items).map(\.article).filter { article in
+            !hydrated.contains(article.id)
+                && (ArticleHydrator.needsHydration(article, authors: true) || article.effectiveDatePrecision <= .day)
+        }.prefix(Self.hydrationBatch)
+        guard !lines.isEmpty else { return }
+        let ids = Set(lines.map(\.id)), articles = Array(lines), generation = generation
+        hydrated.formUnion(ids)
+        hydrating = ids
+        hydrationID += 1
+        let id = hydrationID
+        hydrationTask = Task { [weak self, hydrator, store] in
+            // `hydrated` decides what is read; the hydrator would skip pages of a cancelled pass.
+            await hydrator.reset()
+            await hydrator.hydrate(articles, authors: true, relevance: nil) { [weak self] result in
+                let article = result.article
+                let authors = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
+                await self?.applyHydrated(article, authors: authors, generation: generation)
+            }
+            guard let self, !Task.isCancelled, id == self.hydrationID else { return }
+            self.hydrating = []
+            self.hydrationTask = nil
+            // Exact times may move lines to another window; new ones are read next.
+            self.build()
+        }
+    }
+
+    private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {
+        guard generation == self.generation else { return }
+        hydrating.remove(article.id)
+        cache.update(day) { $0.patch([article.id: article]) }
+        // The end of the pass builds again, so nothing is lost when one is already running.
+        if buildTask == nil { build() }
+        if !authors.isEmpty { onAuthorsFound?(authors) }
+        onDatesFound?([article.id: article.hasVerifiedDate
+            ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil])
+    }
+}

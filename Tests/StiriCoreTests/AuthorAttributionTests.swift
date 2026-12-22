@@ -315,15 +315,15 @@ struct HealthEducationCategoryTests {
         #expect(decoded == [.actualitate, .sanatate, .divers])
     }
 
-    @Test("Briefing groups health and education stories; a minister's resignation stays politics")
+    @Test("Briefing separates health and education stories; a minister's resignation stays politics")
     func briefing() {
         func make(_ title: String, _ category: NewsCategory) -> Article {
             Article(id: title, source: .digi24, title: title, summary: "", url: URL(string: "https://www.digi24.ro/stiri/x-1")!,
                     imageURL: nil, publishedAt: .now, category: category, rawCategory: nil, isNoise: false)
         }
-        #expect(BriefingDomain.classify(make("Campanie de vaccinare în școli", .sanatate)) == .sanatateEducatie)
-        #expect(BriefingDomain.classify(make("Calendarul Bacalaureat 2025", .educatie)) == .sanatateEducatie)
-        #expect(BriefingDomain.classify(make("Ministrul Sănătății și-a dat demisia", .sanatate)) == .politic)
-        #expect(BriefingDomain.sanatateEducatie.title == "Sănătate & Educație")
+        #expect(BriefingDomain.classify(make("Campanie de vaccinare în școli", .sanatate)) == .sanatate)
+        #expect(BriefingDomain.classify(make("Calendarul Bacalaureat 2025", .educatie)) == .educatie)
+        #expect(BriefingDomain.classify(make("Ministrul Sănătății și-a dat demisia", .sanatate)) == .politica)
+        #expect(BriefingDomain.sanatate.title == "Sănătate")
     }
 }
