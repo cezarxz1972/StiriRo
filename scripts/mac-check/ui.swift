@@ -3,6 +3,7 @@
 //   ui <pid> dump                        print the accessibility tree
 //   ui <pid> exists <text>               succeed when an element carries this text
 //   ui <pid> press <text>                press the first button / row with this text
+//   ui <pid> press-end <text>            click the right end of that element (the „+" of a section header)
 //   ui <pid> type <field> <text>         focus the text field labelled <field> and type
 //   ui <pid> key <code> [cmd]            press a virtual key
 //   ui <pid> scroll <lines>              scroll in the middle of the main window
@@ -105,6 +106,10 @@ case "press":
        AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { break }
     guard let rect = frame(element) else { fail("no position: \(arguments[3])") }
     click(CGPoint(x: rect.midX, y: rect.midY))
+case "press-end":
+    guard let (element, _) = find(arguments[3]), let rect = frame(element) else { fail("not found: \(arguments[3])") }
+    print("press-end:", role(element), texts(element), rect)
+    click(CGPoint(x: rect.maxX - 6, y: rect.midY))
 case "type":
     guard let (element, _) = find(arguments[3], roles: ["AXTextField", "AXTextArea"]), let rect = frame(element) else { fail("no field: \(arguments[3])") }
     click(CGPoint(x: rect.maxX - 12, y: rect.midY))
