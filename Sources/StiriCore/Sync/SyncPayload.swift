@@ -275,7 +275,7 @@ public enum SyncError: Error, Equatable, LocalizedError {
         switch self {
         case .folderMissing: "Folderul de sincronizare nu mai este disponibil. Alege-l din nou."
         case .corruptFile: "Fișierul NewsRO-Sync.json nu poate fi citit și a fost lăsat neatins. Mută-l din folder ca să fie creat unul nou."
-        case .newerFormat: "Fișierul a fost scris de o versiune mai nouă de NewsRo. Actualizează aplicația pe acest Mac."
+        case .newerFormat: "Fișierul a fost scris de o versiune mai nouă de \(Brand.name). Actualizează aplicația pe acest Mac."
         case .fileTooLarge: "Fișierul NewsRO-Sync.json este neobișnuit de mare și a fost lăsat neatins."
         case .unavailable: "Fișierul nu a putut fi descărcat acum (iCloud offline?). Se reîncearcă la următoarea sincronizare."
         case .writeFailed(let reason): "Fișierul nu a putut fi scris: \(reason)"

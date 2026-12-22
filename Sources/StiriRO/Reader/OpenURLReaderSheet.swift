@@ -38,7 +38,7 @@ struct OpenURLReaderSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label(opensInNewTab ? "Tab nou" : "Deschide link în Reader", systemImage: "link.badge.plus")
                     .font(.title3.weight(.semibold))
-                Text("Orice articol de pe web, fără reclame, în cititorul NewsRo.")
+                Text("Orice articol de pe web, fără reclame, în cititorul \(Brand.name).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

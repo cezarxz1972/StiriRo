@@ -147,7 +147,7 @@ struct PressReviewExporterTests {
     @Test("Markdown: title, count, links, byline and summaries")
     func markdown() {
         let markdown = PressReviewExporter.markdown(entries, now: Make.day(21, 12))
-        #expect(markdown.hasPrefix("# Revista presei\n\n_Luni, 21 decembrie 2026 · 3 articole · exportat din NewsRo_\n"))
+        #expect(markdown.hasPrefix("# Revista presei\n\n_Luni, 21 decembrie 2026 · 3 articole · exportat din \(Brand.name)_\n"))
         #expect(markdown.contains("## [Șeful ANAF: „Controale la toți marii evazioniști”, spune el]("))
         #expect(markdown.contains("**Digi24** · Ștefan Țăranu · 21.12.2026 09:05 · Economie"))
         #expect(markdown.contains("**Știrile ProTV** · Ion Pop · 19.12.2026 · Actualitate"))
@@ -159,9 +159,9 @@ struct PressReviewExporterTests {
 
     @Test("File names and formats")
     func fileNames() {
-        #expect(PressReviewExporter.fileName(.csv, now: Make.day(21, 12)) == "NewsRO-Revista-Presei-2026-12-21.csv")
-        #expect(PressReviewExporter.fileName(.html, now: Make.day(21, 12)) == "NewsRO-Revista-Presei-2026-12-21.html")
-        #expect(PressReviewExporter.fileName(.markdown, now: Make.day(21, 12)) == "NewsRO-Revista-Presei-2026-12-21.md")
+        #expect(PressReviewExporter.fileName(.csv, now: Make.day(21, 12)) == "\(Brand.name)-Revista-Presei-2026-12-21.csv")
+        #expect(PressReviewExporter.fileName(.html, now: Make.day(21, 12)) == "\(Brand.name)-Revista-Presei-2026-12-21.html")
+        #expect(PressReviewExporter.fileName(.markdown, now: Make.day(21, 12)) == "\(Brand.name)-Revista-Presei-2026-12-21.md")
         #expect(PressReviewExporter.Format.csv.label == "CSV (Excel)")
         #expect(PressReviewExporter.data(.csv, entries: entries).prefix(3) == Data([0xEF, 0xBB, 0xBF]))
     }

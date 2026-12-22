@@ -67,7 +67,7 @@ struct RevisionDiffSheet: View {
                         content(snapshot)
                     } else if loadedState.wrappedValue {
                         ContentUnavailableView("Nicio modificare înregistrată", systemImage: "doc.text.magnifyingglass",
-                                               description: Text("NewsRo nu a păstrat o versiune anterioară a acestui articol."))
+                                               description: Text("\(Brand.name) nu a păstrat o versiune anterioară a acestui articol."))
                             .frame(maxWidth: .infinity, minHeight: 220)
                     } else {
                         HStack(spacing: 8) {

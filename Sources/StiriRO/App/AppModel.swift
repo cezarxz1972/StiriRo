@@ -1238,7 +1238,7 @@ final class AppModel {
     func exportSaved() {
         let entries = saved.map { ExportEntry(article: $0.article, author: author(for: $0.article), date: $0.date) }
         exportMarkdown(MarkdownExporter.collection(title: "Articole salvate", entries: entries),
-                       fileName: "NewsRo – Articole salvate \(CalendarDay(containing: .now).iso)")
+                       fileName: "\(Brand.name) – Articole salvate \(CalendarDay(containing: .now).iso)")
     }
 
     // MARK: Alerts
@@ -1283,9 +1283,9 @@ final class AppModel {
             automaticTerminationDisabled = keepRunning
             // The bundle opts into automatic termination; a windowless alert check must not be killed.
             if keepRunning {
-                ProcessInfo.processInfo.disableAutomaticTermination("Alerte NewsRo")
+                ProcessInfo.processInfo.disableAutomaticTermination("Alerte \(Brand.name)")
             } else {
-                ProcessInfo.processInfo.enableAutomaticTermination("Alerte NewsRo")
+                ProcessInfo.processInfo.enableAutomaticTermination("Alerte \(Brand.name)")
             }
         }
         scheduleAlertChecks()

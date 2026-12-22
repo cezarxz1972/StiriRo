@@ -97,7 +97,7 @@ public struct EntityDossier: Sendable, Hashable {
         }
         var lines = ["# Dosar: \(escape(entity.display))", "",
                      "\(entity.type.label) · \(RomanianCount.format(totalCount, one: "articol", many: "articole")) · \(dateSpan)", "",
-                     "_Exportat din NewsRo la \(Self.day(now))._", ""]
+                     "_Exportat din \(Brand.name) la \(Self.day(now))._", ""]
         if !quotes.isEmpty {
             lines += ["## Declarații & Citate atribuite", ""]
             for item in quotes {

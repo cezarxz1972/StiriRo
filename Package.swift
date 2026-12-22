@@ -8,13 +8,14 @@ let strictSettings: [SwiftSetting] = [
 let package = Package(
     name: "StiriRO",
     defaultLocalization: "ro",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "StiriRO", targets: ["StiriRO"]),
         .library(name: "StiriCore", targets: ["StiriCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/scinfu/SwiftSoup.git", from: "2.9.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.0"),
     ],
     targets: [
         .target(
@@ -25,7 +26,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "StiriRO",
-            dependencies: ["StiriCore"],
+            dependencies: [
+                "StiriCore",
+                .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
+            ],
             resources: [.copy("Resources/Logos")],
             swiftSettings: strictSettings,
             // Linked explicitly: SwiftPM builds without Xcode do not auto-link these, which left
@@ -34,6 +38,8 @@ let package = Package(
                 .linkedFramework("AVKit"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("WebKit"),
+                // Sparkle.framework travels in Contents/Frameworks (scripts/package.sh).
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
         ),
         .testTarget(

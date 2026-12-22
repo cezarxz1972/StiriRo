@@ -36,7 +36,7 @@ public enum PressReviewExporter {
 
     /// "NewsRO-Revista-Presei-2026-12-21.csv".
     public static func fileName(_ format: Format, now: Date = .now) -> String {
-        "NewsRO-Revista-Presei-\(CalendarDay(containing: now).iso).\(format.fileExtension)"
+        "\(Brand.name)-Revista-Presei-\(CalendarDay(containing: now).iso).\(format.fileExtension)"
     }
 
     public static func data(_ format: Format, entries: [ExportEntry], layout: Layout = .chronological, now: Date = .now) -> Data {
@@ -149,11 +149,11 @@ public enum PressReviewExporter {
         <body>
         <main>
         <header>
-        <p class="kicker">NewsRo</p>
+        <p class="kicker">\(Brand.name)</p>
         <h1>\(escapeHTML(title))</h1>
         <p class="meta">\(escapeHTML(day)) · \(escapeHTML(count))</p>
         </header>
-        \(body)<footer>Generat local de NewsRo la \(escapeHTML(EditorialDate.numeric(now))).</footer>
+        \(body)<footer>Generat local de \(Brand.name) la \(escapeHTML(EditorialDate.numeric(now))).</footer>
         </main>
         </body>
         </html>
@@ -199,7 +199,7 @@ public enum PressReviewExporter {
         let sorted = ordered(entries)
         var lines = ["# \(Citation.escapeMarkdown(title))", ""]
         lines.append("_\(EditorialDate.longDay(CalendarDay(containing: now))) · "
-                     + "\(RomanianCount.format(sorted.count, one: "articol", many: "articole")) · exportat din NewsRo_")
+                     + "\(RomanianCount.format(sorted.count, one: "articol", many: "articole")) · exportat din \(Brand.name)_")
         func append(_ entry: ExportEntry, level: String) {
             let article = entry.article
             lines += ["", "\(level) \(Citation.markdownLink(article))", ""]

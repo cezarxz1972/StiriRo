@@ -1,6 +1,6 @@
 .build/
-StiriRO.app/
+/dist/
+/*.app/
 .DS_Store
-NewsRo.app/
 # Local app icon (kept off GitHub; picked up by scripts/package.sh)
-AppIcon.icns
+/AppIcon.icns

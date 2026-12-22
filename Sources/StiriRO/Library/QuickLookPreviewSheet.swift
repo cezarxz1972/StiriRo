@@ -331,7 +331,7 @@ struct QuickLookHoverButton: View {
             Image(systemName: "eye")
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 26, height: 26)
-                .glassEffect(.regular, in: .circle)
+                .glassSurface(in: .circle)
         }
         .buttonStyle(.plain)
         .help("Quick Look (Space)")

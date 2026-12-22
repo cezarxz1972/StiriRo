@@ -1,0 +1,195 @@
+name: Release Mac
+
+# Pull requests: builds the app, starts it on every supported kind of Mac and runs one real
+# in-app update, with a throwaway key. Nothing is published.
+#
+# Run by hand (Actions › Release Mac › Run workflow): the same, then a DRAFT release that only
+# the repository's owner can see. Pressing "Publish release" there is what makes it public and
+# offers it to everyone who has the app. See docs/LANSARE.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versiunea, de exemplu 1.0"
+        required: true
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Package.*"
+      - "assets/icon/**"
+      - "scripts/package.sh"
+      - "scripts/check-app.sh"
+      - ".github/workflows/release-mac.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: ${{ inputs.version || '0.0.2' }}
+  FEED: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
+
+jobs:
+  build:
+    name: App for Apple silicon and Intel
+    runs-on: xcode-27
+    timeout-minutes: 45
+    outputs:
+      signed: ${{ steps.identity.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the version
+        run: '[[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "::error::Versiunea trebuie să arate ca 1.0 sau 1.0.1"; exit 1; }'
+
+      - name: Update key
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.MAC_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$UPDATE_PRIVATE_KEY" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::Lipsește secretul MAC_UPDATE_PRIVATE_KEY (vezi docs/LANSARE.md)"; exit 1
+            fi
+            UPDATE_PRIVATE_KEY=$(openssl rand -base64 32)
+            echo "::add-mask::$UPDATE_PRIVATE_KEY"
+          fi
+          printf '%s' "$UPDATE_PRIVATE_KEY" > "$RUNNER_TEMP/update.key"
+          # The public half, derived from the 32-byte seed, so the two can never disagree.
+          PUBLIC=$(swift -e 'import CryptoKit; import Foundation
+          let text = try String(contentsOfFile: CommandLine.arguments.last!, encoding: .utf8)
+          guard let seed = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)), seed.count == 32 else { fatalError("not a 32-byte base64 key") }
+          print(try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation.base64EncodedString())' "$RUNNER_TEMP/update.key")
+          echo "UPDATE_PUBLIC_KEY=$PUBLIC" >> "$GITHUB_ENV"
+
+      - name: Developer ID certificate
+        id: identity
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$CERTIFICATE" ]]; then
+            echo "::notice::Fără certificat Apple: aplicația va afișa avertismentul de dezvoltator necunoscut."
+            echo "signed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 7200 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$PASSWORD" -T /usr/bin/codesign -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -nE 's/.*"(Developer ID Application: .*)"/\1/p' | head -1)
+          [[ -n "$IDENTITY" ]] || { echo "::error::Certificatul nu este de tip Developer ID Application"; exit 1; }
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: ARCHS="arm64 x86_64" DMG=1 UPDATE_FEED_URL="$FEED" ./scripts/package.sh
+
+      - name: Notarize
+        if: steps.identity.outputs.signed == 'true'
+        env:
+          API_KEY: ${{ secrets.MAC_NOTARY_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+          API_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER_ID }}
+        run: |
+          printf '%s' "$API_KEY" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool submit dist/mac.dmg --key "$RUNNER_TEMP/notary.p8" --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --wait
+          xcrun stapler staple dist/mac.dmg
+
+      - name: Update feed
+        run: |
+          .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file "$RUNNER_TEMP/update.key" \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/" dist
+          grep -q "sparkle:edSignature" dist/appcast.xml
+          cat dist/appcast.xml
+
+      - name: In-app update from an older version
+        if: github.event_name == 'pull_request'
+        run: |
+          APP=$(ls -d "$PWD"/*.app)
+          OLD="$RUNNER_TEMP/old/$(basename "$APP")"
+          mkdir -p "$RUNNER_TEMP/old" "$RUNNER_TEMP/feed"
+          ditto "$APP" "$OLD"
+          plutil -replace CFBundleVersion -string 1 "$OLD/Contents/Info.plist"
+          plutil -replace CFBundleShortVersionString -string 0.0.1 "$OLD/Contents/Info.plist"
+          codesign --force --sign - "$OLD"
+          cp dist/mac.dmg "$RUNNER_TEMP/feed/"
+          .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file "$RUNNER_TEMP/update.key" \
+            --download-url-prefix http://127.0.0.1:8099/ "$RUNNER_TEMP/feed"
+          python3 -m http.server 8099 --bind 127.0.0.1 --directory "$RUNNER_TEMP/feed" &
+          SERVER=$!
+          sleep 1
+          CLI=$(find .build/artifacts/sparkle -path '*sparkle.app/Contents/MacOS/sparkle' | head -1)
+          "$CLI" --check-immediately --verbose --feed-url http://127.0.0.1:8099/appcast.xml "$OLD"
+          kill $SERVER
+          NOW=$(plutil -extract CFBundleShortVersionString raw "$OLD/Contents/Info.plist")
+          echo "0.0.1 → $NOW"
+          [[ "$NOW" == "$VERSION" ]]
+
+      - name: Remove keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/update.key "$RUNNER_TEMP"/certificate.p12 "$RUNNER_TEMP"/notary.p8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: |
+            dist/mac.dmg
+            dist/appcast.xml
+          retention-days: 1
+          if-no-files-found: error
+
+  check:
+    name: Starts on ${{ matrix.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15-intel, name: "macOS 15 Intel" }
+          - { runner: macos-15, name: "macOS 15 Apple silicon" }
+          - { runner: macos-26-intel, name: "macOS 26 Intel" }
+          - { runner: macos-26, name: "macOS 26 Apple silicon" }
+          - { runner: xcode-27, name: "macOS 27 Apple silicon" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      - run: ./scripts/check-app.sh dist/mac.dmg screen.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-${{ matrix.runner }}
+          path: screen.png
+          retention-days: 1
+
+  draft:
+    name: Draft release (not public)
+    if: github.event_name == 'workflow_dispatch'
+    needs: [build, check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          NOTES="Ce e nou în această versiune: (de completat)"
+          [[ "$SIGNED" == true ]] || NOTES="ATENȚIE: versiune nesemnată. $NOTES"
+          gh release create "v$VERSION" dist/mac.dmg dist/appcast.xml --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --title "Mac $VERSION" --notes "$NOTES"

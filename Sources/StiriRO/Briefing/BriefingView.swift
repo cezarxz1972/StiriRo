@@ -30,7 +30,7 @@ struct BriefingView: View {
             .frame(maxWidth: 860)
             .frame(maxWidth: .infinity)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
     }
 }

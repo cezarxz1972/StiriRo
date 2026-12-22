@@ -33,7 +33,7 @@ struct AlertSettingsView: View {
                         }
                     }
                 }
-                Text("Primești o notificare macOS doar pentru știrile pe subiectele sau sursele alese, chiar dacă NewsRo nu e în prim-plan. O știre nu e notificată de două ori.")
+                Text("Primești o notificare macOS doar pentru știrile pe subiectele sau sursele alese, chiar dacă \(Brand.name) nu e în prim-plan. O știre nu e notificată de două ori.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -110,7 +110,7 @@ struct AlertSettingsView: View {
                 Picker("Verifică știri noi", selection: $bindable.alertSettings.backgroundCheck) {
                     ForEach(AlertSettings.BackgroundCheck.allCases) { Text($0.label).tag($0) }
                 }
-                Text("Verifică sursele și când fereastra e ascunsă, minimizată sau închisă; NewsRo rămâne pornită fără fereastră. Se oprește automat în modul Economie energie. Altfel, alertele vin la fiecare reîmprospătare.")
+                Text("Verifică sursele și când fereastra e ascunsă, minimizată sau închisă; \(Brand.name) rămâne pornită fără fereastră. Se oprește automat în modul Economie energie. Altfel, alertele vin la fiecare reîmprospătare.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

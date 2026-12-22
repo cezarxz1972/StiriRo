@@ -30,22 +30,26 @@ struct Masthead: View {
     }
 }
 
-/// The app's mark: white folded-paper glyph on a crimson rounded square.
+/// The app's mark (assets/icon/mark.svg): the day's front page on a blue rounded square.
 struct AppGlyph: View {
     var size: Double = 28
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-            .fill(
-                LinearGradient(colors: [Color(hex: 0xFF4D5E), Theme.accent, Color(hex: 0xD3112B)],
-                               startPoint: .top, endPoint: .bottom)
-            )
-            .overlay {
-                Image(systemName: "newspaper.fill")
-                    .font(.system(size: size * 0.52, weight: .bold))
-                    .foregroundStyle(.white)
+        Canvas { context, canvas in
+            // Same coordinates as the 1024-unit artwork.
+            context.scaleBy(x: canvas.width / 1024, y: canvas.height / 1024)
+            func tile(_ x: Double, _ y: Double, _ width: Double, _ height: Double, _ radius: Double, _ color: Color) {
+                context.fill(Path(roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerRadius: radius),
+                             with: .color(color))
             }
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+            tile(212, 232, 600, 268, 60, Color(hex: 0xFFC93C))
+            tile(212, 556, 272, 236, 60, Color(hex: 0xFF5A4F))
+            tile(540, 556, 272, 90, 45, .white)
+            tile(540, 702, 176, 90, 45, .white)
+        }
+        .background(LinearGradient(colors: [Color(hex: 0x2A5BD7), Color(hex: 0x0E2A78)], startPoint: .top, endPoint: .bottom))
+        .clipShape(.rect(cornerRadius: size * 0.24, style: .continuous))
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }

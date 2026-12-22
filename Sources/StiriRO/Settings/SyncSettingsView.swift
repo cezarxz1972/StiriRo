@@ -26,7 +26,7 @@ struct SyncSettingsView: View {
                 } else {
                     Button("Alege folderul de sincronizare…", action: sync.chooseFolder)
                 }
-                Text("Alege același folder (iCloud Drive, Dropbox, disc partajat) pe fiecare Mac. NewsRo păstrează acolo un singur fișier, \(FolderSyncService.fileName), care este și copia ta de siguranță.")
+                Text("Alege același folder (iCloud Drive, Dropbox, disc partajat) pe fiecare Mac. \(Brand.name) păstrează acolo un singur fișier, \(FolderSyncService.fileName), care este și copia ta de siguranță.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

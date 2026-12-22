@@ -6,6 +6,12 @@ struct AppCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if AppUpdater.shared.isAvailable {
+                Button("Caută actualizări…") { AppUpdater.shared.checkForUpdates() }
+            }
+        }
+
         // Fișier: new reader tab and any link in the Reader.
         CommandGroup(after: .newItem) {
             Button("Tab nou") { model.newTab() }

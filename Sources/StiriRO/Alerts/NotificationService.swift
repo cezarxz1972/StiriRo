@@ -17,7 +17,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
         var label: String {
             switch self {
-            case .unavailable: "Indisponibile în afara NewsRo.app"
+            case .unavailable: "Indisponibile în afara \(Brand.name).app"
             case .notDetermined: "Nesolicitată încă"
             case .denied: "Refuzată în Setări sistem"
             case .authorized: "Permise"
@@ -103,7 +103,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         guard let center else { return }
         if permission != .authorized, !(await requestPermission()) { return }
         let content = UNMutableNotificationContent()
-        content.title = "NewsRo · notificare de test"
+        content.title = "\(Brand.name) · notificare de test"
         content.subtitle = "Alertele funcționează"
         content.body = sample.map { HeadlineCleaner.clean($0.title) } ?? "Vei primi aici știrile pe subiectele tale."
         content.sound = .default

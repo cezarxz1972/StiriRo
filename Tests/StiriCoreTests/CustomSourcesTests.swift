@@ -522,7 +522,7 @@ struct CustomSourcesTests {
         let data = OPMLCodec.export(outlines, now: Self.now)
         let text = String(decoding: data, as: UTF8.self)
         #expect(text.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
-        #expect(text.contains("<title>NewsRO — Surse RSS</title>"))
+        #expect(text.contains("<title>\(Brand.name) — Surse RSS</title>"))
         #expect(text.contains("<dateCreated>"))
         #expect(text.contains("&amp;") && text.contains("&quot;") && text.contains("&lt;RO&gt;"))
         let back = try OPMLCodec.parse(data)

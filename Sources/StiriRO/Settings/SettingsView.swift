@@ -55,6 +55,17 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if AppUpdater.shared.isAvailable {
+                Section("Versiunea aplicației") {
+                    Toggle("Caută automat versiuni noi", isOn: Binding(
+                        get: { AppUpdater.shared.checksAutomatically },
+                        set: { AppUpdater.shared.checksAutomatically = $0 }))
+                    LabeledContent("Versiunea \(AppUpdater.shared.version)") {
+                        Button("Caută acum…") { AppUpdater.shared.checkForUpdates() }
+                    }
+                }
+            }
+
             Section("Conținut") {
                 Toggle("Ascunde advertoriale, horoscop și articole promoționale", isOn: $model.hideNoise)
                 LabeledContent("Text cititor") {

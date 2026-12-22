@@ -241,9 +241,9 @@ struct BriefingExportTests {
         let result = briefing(articles, .morning, only: ["observator"])
         #expect(result.dateTitle(now: now) == "15 Februarie 2023")
         #expect(result.subtitle == "Observator · Dimineața · 1 știre")
-        #expect(result.exportName == "NewsRO-Briefing-2023-02-15-Observator")
+        #expect(result.exportName == "\(Brand.name)-Briefing-2023-02-15-Observator")
         let markdown = result.markdown()
-        #expect(markdown.hasPrefix("# Briefing NewsRO — 15 Februarie 2023 (Dimineața · Observator)\n"))
+        #expect(markdown.hasPrefix("# Briefing \(Brand.name) — 15 Februarie 2023 (Dimineața · Observator)\n"))
         #expect(markdown.contains("_Generat local la 22.12.2026 09:30 · 1 știre_"))
         #expect(markdown.contains("## Politică\n"))
         #expect(markdown.contains("- **Ședință de Guvern despre energie** — Miniștrii au discutat noul plan energetic timp de trei ore.\n"
@@ -255,8 +255,8 @@ struct BriefingExportTests {
         let today = DailyBriefing(day: CalendarDay(containing: now), period: .allDay,
                                   scope: BriefingScope(selection: BriefingSourceSelection(sourceIDs: ["hotnews", "digi24"]), available: NewsSource.builtIn))
         #expect(today.dateTitle(now: now) == "Astăzi, 22 Decembrie")
-        #expect(today.markdown().hasPrefix("# Briefing NewsRO — 22 Decembrie 2026 (Toată ziua · Digi24, HotNews)\n"))
-        #expect(today.exportName == "NewsRO-Briefing-2026-12-22-Digi24-HotNews")
+        #expect(today.markdown().hasPrefix("# Briefing \(Brand.name) — 22 Decembrie 2026 (Toată ziua · Digi24, HotNews)\n"))
+        #expect(today.exportName == "\(Brand.name)-Briefing-2026-12-22-Digi24-HotNews")
         #expect(today.subtitle == "Digi24, HotNews · Toată ziua · 0 subiecte")
     }
 
@@ -265,8 +265,8 @@ struct BriefingExportTests {
         let result = briefing(articles, .evening)
         #expect(result.isEmpty)
         #expect(result.subtitle == "Toate sursele (6) · Seara · 0 subiecte")
-        #expect(result.exportName == "NewsRO-Briefing-2023-02-15-Toate")
-        #expect(result.markdown().hasPrefix("# Briefing NewsRO — 15 Februarie 2023 (Seara · Toate sursele)\n"))
+        #expect(result.exportName == "\(Brand.name)-Briefing-2023-02-15-Toate")
+        #expect(result.markdown().hasPrefix("# Briefing \(Brand.name) — 15 Februarie 2023 (Seara · Toate sursele)\n"))
     }
 
     @Test("File names are plain ASCII and stay short")

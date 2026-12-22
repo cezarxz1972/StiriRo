@@ -102,7 +102,7 @@ public enum MarkdownExporter {
     public static func collection(title: String, entries: [ExportEntry], dateLabel: String = "Salvat", now: Date = .now) -> String {
         var lines = ["# \(escape(title))", ""]
         let count = entries.count == 1 ? "1 articol" : "\(entries.count) articole"
-        lines.append("_Exportat din NewsRo la \(EditorialDate.numeric(now)) · \(count)_")
+        lines.append("_Exportat din \(Brand.name) la \(EditorialDate.numeric(now)) · \(count)_")
         for entry in entries {
             let article = entry.article
             lines += ["", "## \(escape(HeadlineCleaner.collapse(article.title)))", ""]

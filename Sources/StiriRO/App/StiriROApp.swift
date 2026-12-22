@@ -22,7 +22,7 @@ struct StiriROApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("NewsRo", id: "main") {
+        WindowGroup(Brand.name, id: "main") {
             ContentView()
                 .environment(model)
                 .environment(\.isAppIdle, model.isAppIdle)
@@ -58,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
+        AppUpdater.shared.start()
     }
 
     /// Runs a due cleanup on quit, then terminates (never blocks longer than its time limit).

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- App icon, original artwork: the day's front page. One lead story, one second story, two short ones. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A5BD7"/>
+      <stop offset="1" stop-color="#0E2A78"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect x="212" y="232" width="600" height="268" rx="60" fill="#FFC93C"/>
+  <rect x="212" y="556" width="272" height="236" rx="60" fill="#FF5A4F"/>
+  <rect x="540" y="556" width="272" height="90" rx="45" fill="#FFFFFF"/>
+  <rect x="540" y="702" width="176" height="90" rx="45" fill="#FFFFFF"/>
+</svg>

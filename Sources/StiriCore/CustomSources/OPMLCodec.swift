@@ -41,7 +41,7 @@ public enum OPMLCodec {
     }
 
     /// Valid UTF-8 OPML 2.0.
-    public static func export(_ feeds: [OPMLFeed], title: String = "NewsRO — Surse RSS", now: Date = .now) -> Data {
+    public static func export(_ feeds: [OPMLFeed], title: String = "\(Brand.name) — Surse RSS", now: Date = .now) -> Data {
         var xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <opml version="2.0">

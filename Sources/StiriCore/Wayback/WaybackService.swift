@@ -60,7 +60,7 @@ public struct WaybackService: Sendable {
 
     public static let timeout: TimeInterval = 6
     /// An honest, identifiable agent: the archive asks automated clients to say who they are.
-    public static let userAgent = "NewsRo/1.0 (macOS; Wayback lookup on demand)"
+    public static let userAgent = "NewsRO/1.0 (macOS; Wayback lookup on demand)"
     static let availabilityEndpoint = "https://archive.org/wayback/available"
 
     private let fetch: Fetch

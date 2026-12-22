@@ -180,7 +180,7 @@ public struct DailyBriefing: Hashable, Sendable {
 
     /// Clean Markdown for notes, mail or Slack.
     public func markdown(author: (Article) -> String? = { $0.author }) -> String {
-        var lines = ["# Briefing NewsRO — \(day.title) (\(period.label) · \(Citation.escapeMarkdown(scope.listing)))", ""]
+        var lines = ["# Briefing \(Brand.name) — \(day.title) (\(period.label) · \(Citation.escapeMarkdown(scope.listing)))", ""]
         lines.append("_Generat local la \(EditorialDate.numeric(generatedAt)) · \(countText)_")
         for section in sections {
             lines += ["", "## \(section.domain.title)", ""]
@@ -202,7 +202,7 @@ public struct DailyBriefing: Hashable, Sendable {
     }
 
     /// Suggested file name without extension: "NewsRO-Briefing-2023-02-15-Observator".
-    public var exportName: String { "NewsRO-Briefing-\(day.iso)-\(scope.fileComponent)" }
+    public var exportName: String { "\(Brand.name)-Briefing-\(day.iso)-\(scope.fileComponent)" }
 }
 
 /// Builds the briefing deterministically and locally from ranked stories: no network, no API.

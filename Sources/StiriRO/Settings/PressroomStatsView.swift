@@ -59,7 +59,7 @@ struct PressroomStatsView: View {
                 Text("Statistici redacții")
                     .font(.system(size: 22, weight: .heavy))
                     .accessibilityAddTraits(.isHeader)
-                Text("Din arhiva locală NewsRo · nimic nu rulează în fundal")
+                Text("Din arhiva locală \(Brand.name) · nimic nu rulează în fundal")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -228,7 +228,7 @@ struct BriefingTests {
                            at: bucharest(9), category: .politica, author: "Ion Popescu")
         let briefing = DailyBriefingBuilder().build(stories: [RankedStory(article: article)], targetDate: day.start, period: .morning, now: bucharest(12, 5))
         let markdown = briefing.markdown()
-        #expect(markdown.hasPrefix("# Briefing NewsRO — 13 Decembrie 2026 (Dimineața · Toate sursele)\n"))
+        #expect(markdown.hasPrefix("# Briefing \(Brand.name) — 13 Decembrie 2026 (Dimineața · Toate sursele)\n"))
         #expect(markdown.contains("## Politică\n"))
         #expect(markdown.contains("- **Guvernul a aprobat bugetul** — Executivul a adoptat bugetul pe 2027 după o ședință lungă."))
         #expect(markdown.contains("Digi24 · Ion Popescu · 09:00 · [link](\(article.url.absoluteString))"))
@@ -389,7 +389,7 @@ struct ReadStateAndCitationTests {
                                                    entries: [ExportEntry(article: article, author: "Ana Ionescu", date: bucharest(11)),
                                                              ExportEntry(article: other, author: nil)],
                                                    now: bucharest(12))
-        #expect(markdown.hasPrefix("# Articole salvate\n\n_Exportat din NewsRo la 13.12.2026 12:00 · 2 articole_\n"))
+        #expect(markdown.hasPrefix("# Articole salvate\n\n_Exportat din \(Brand.name) la 13.12.2026 12:00 · 2 articole_\n"))
         #expect(markdown.contains("## Bugetul pe 2027\n\n- **Sursă:** HotNews\n- **Autor:** Ana Ionescu\n- **Data:** 13.12.2026 09:00\n- **Salvat:** 13.12.2026 11:00\n- **Link:** <\(article.url.absoluteString)>\n\n> Ce conține bugetul."))
         #expect(!markdown.contains("**Autor:** \n"))
         #expect(MarkdownExporter.fileName("Briefing 13/12: Seara") == "Briefing 13-12- Seara.md")

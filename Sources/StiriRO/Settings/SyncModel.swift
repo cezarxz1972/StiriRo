@@ -69,7 +69,7 @@ final class SyncModel {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Sincronizează aici"
-        panel.message = "Alege un folder din iCloud Drive, Dropbox sau de pe un disc partajat. NewsRo păstrează acolo un singur fișier, \(FolderSyncService.fileName)."
+        panel.message = "Alege un folder din iCloud Drive, Dropbox sau de pe un disc partajat. \(Brand.name) păstrează acolo un singur fișier, \(FolderSyncService.fileName)."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let isAccessing = url.startAccessingSecurityScopedResource()
         defer { if isAccessing { url.stopAccessingSecurityScopedResource() } }

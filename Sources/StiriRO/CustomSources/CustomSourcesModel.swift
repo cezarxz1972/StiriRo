@@ -278,7 +278,7 @@ final class CustomSourcesModel {
     func exportOPML(includeBuiltIn: Bool, enabled: Set<NewsSource>) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "opml") ?? .xml]
-        panel.nameFieldStringValue = "NewsRO-Surse.opml"
+        panel.nameFieldStringValue = "\(Brand.name)-Surse.opml"
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
