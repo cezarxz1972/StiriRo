@@ -1,7 +1,9 @@
-# ȘtiriRO
+# NewsRO
 
-A lightweight, native macOS news reader (Swift 6 + SwiftUI, macOS 27) that ranks Romanian news
+A lightweight, native macOS news reader (Swift 6 + SwiftUI, macOS 15 or later, Apple silicon and Intel) that ranks Romanian news
 from Digi24, Știrile ProTV, Observator, Agerpres, Kanal D and HotNews by editorial importance, with no ads.
+
+Releasing it to other people: [docs/LANSARE.md](docs/LANSARE.md). The visible name lives in `Sources/StiriCore/Brand.swift`, the icon in `assets/icon/mark.svg` (`scripts/make-icons.py` renders it).
 
 ## Sources (verified with curl, December 2026)
 
@@ -75,7 +77,7 @@ Cards only show a "▶ Video" badge (from the headline/URL, or once a page is kn
 - **Dosare inteligente** (sidebar, under Bibliotecă; `+` on the section header, or „Salvează ca dosar inteligent” in Search results, pre-filled with the keywords or author filter and the outlet chip): a saved query (diacritic-insensitive prefix words, `"exact phrases"`, `OR` / `SAU`), journalist and/or outlet + category filter with its own SF Symbol. Stored in SQLite `smart_folders` (schema v8, additive), never touched by cleanup or the storage cap. Evaluated only in SQLite (FTS5 `MATCH` on headline, summary and byline + filters, `LIMIT`/`OFFSET`, `COUNT`), over the whole local index; the unread badge counts matches of the last 7 days with no read marker. Badges are recounted once after a feed refresh or a read change, never on a timer and never over the network. Context menu: Editează, Marchează toate ca citite, Șterge; drag to reorder.
 - **Breaking acum** (top of Astăzi): `TrendAndSpikeDetector` flags a story cluster when ≥ 4 distinct outlets published it within 45 minutes and it was updated in the last 3 hours (verified publication times only), ranked by outlets then recency, at most two. A static card (logos, outlet count, first/last time, Citește, Compară, ✕ for the session): no pulsing or repeating animation.
 - **Subiectele zilei**: 5–6 pills under the masthead from the last 24 hours of headlines and summaries, weighted by distinct outlets (an outlet repeating a word ten times counts once), with a broad Romanian stopword / filler list, capitalised multi-word names kept as phrases when ≥ 2 outlets use them (`Ministerul Sănătății`, `Banca Națională`), diacritics and case endings folded for grouping but shown as written. A click filters Astăzi to the topic; „Toate știrile” or a second click clears it. Computed once per ranking pass, locally.
-- **Wayback Machine, on demand** (`WaybackService`): when the Reader cannot read a page (HTTP 404/410, unreachable, empty body) it shows „Caută în Wayback Machine”; „Verifică arhiva Wayback” in the Reader's „Mai multe” menu works for any article. One `archive.org/wayback/available` lookup (6 s limit, an honest `NewsRo/1.0` User-Agent), never automatic. A capture shows „Copie arhivată: DD MMM YYYY” with „Citește copia în Reader” (the raw `…/web/<timestamp>id_/<url>` capture, so the Wayback toolbar never reaches `ArticleExtractor`, shown under an amber banner) and „Deschide pe web.archive.org”.
+- **Wayback Machine, on demand** (`WaybackService`): when the Reader cannot read a page (HTTP 404/410, unreachable, empty body) it shows „Caută în Wayback Machine”; „Verifică arhiva Wayback” in the Reader's „Mai multe” menu works for any article. One `archive.org/wayback/available` lookup (6 s limit, an honest `NewsRO/1.0` User-Agent), never automatic. A capture shows „Copie arhivată: DD MMM YYYY” with „Citește copia în Reader” (the raw `…/web/<timestamp>id_/<url>` capture, so the Wayback toolbar never reaches `ArticleExtractor`, shown under an amber banner) and „Deschide pe web.archive.org”.
 
 ## Editorial tools
 

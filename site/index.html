@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<title>NewsRO pentru Mac și Windows</title>
+<meta name="claude:search" content="Pagina de descărcare a aplicației NewsRO, un cititor de știri din România pentru Mac și Windows. Are două butoane de descărcare, un desen al aplicației, cerințele și pașii pentru prima deschidere. Fundal albastru cu galben și roșu.">
+<meta name="description" content="Știrile zilei din șase publicații românești, ordonate după importanță. Pentru Mac și Windows.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Crect width='1024' height='1024' rx='200' fill='%231D45B4'/%3E%3Crect x='212' y='232' width='600' height='268' rx='60' fill='%23FFC93C'/%3E%3Crect x='212' y='556' width='272' height='236' rx='60' fill='%23FF5A4F'/%3E%3Crect x='540' y='556' width='272' height='90' rx='45' fill='%23fff'/%3E%3Crect x='540' y='702' width='176' height='90' rx='45' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--blue:#1d45b4;--deep:#0e2a78;--yellow:#ffc93c;--red:#ff5a4f;--bg:light-dark(#fff,#0b1535);--ink:light-dark(#101a3a,#eef2ff);--soft:light-dark(#4a5578,#b4c0ea);--line:light-dark(#d5dcf2,#2a3a70)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(32px,5vw,72px) max(5vw,20px)}
+.in{max-width:1160px;margin:auto}
+.hero{background:linear-gradient(var(--blue),var(--deep));color:#fff;overflow:hidden;padding-bottom:0}
+header{display:flex;align-items:center;gap:12px;font-weight:800;font-size:20px;margin-bottom:clamp(28px,5vw,56px)}
+header svg{width:40px;height:40px;border:1px solid #ffffff55;border-radius:10px}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(28px,5vw,72px);align-items:end}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 18px;font-weight:800;text-wrap:balance}
+.hero p{margin:0 0 26px;max-width:34em;color:#dfe7ff}
+.get{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:clamp(28px,5vw,72px)}
+.get a{flex:1 1 200px;display:block;background:var(--yellow);color:#101a3a;text-decoration:none;border-radius:14px;padding:14px 20px;font-weight:800;font-size:18px;line-height:1.3}
+.get a+a{background:#fff}
+.get small{display:block;font-weight:400;font-size:14px}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+.app{display:block;width:100%;height:auto}
+h2{font-size:clamp(26px,3.4vw,36px);line-height:1.1;margin:0 0 24px;font-weight:800}
+h3{margin:0 0 6px;font-size:19px}
+.three{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:32px}
+.three p,.steps p{margin:0;color:var(--soft)}
+.open{background:var(--yellow);color:#101a3a}
+.open .three p,.open li{color:#3b3212}
+.open ol{margin:0;padding-left:1.2em}
+dl{margin:0;border-top:1px solid var(--line)}
+dl div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+dt{font-weight:600}dd{margin:0;color:var(--soft)}
+footer{background:var(--deep);color:#dfe7ff;font-size:15px}
+footer p{margin:0;max-width:62em}
+@media(max-width:760px){.top{grid-template-columns:minmax(0,1fr);gap:0}.get{margin-bottom:32px}}
+</style>
+</head>
+<body>
+<section class="band hero">
+  <div class="in">
+    <header>
+      <svg viewBox="0 0 1024 1024" aria-hidden="true"><rect x="212" y="232" width="600" height="268" rx="60" fill="#FFC93C"/><rect x="212" y="556" width="272" height="236" rx="60" fill="#FF5A4F"/><rect x="540" y="556" width="272" height="90" rx="45" fill="#fff"/><rect x="540" y="702" width="176" height="90" rx="45" fill="#fff"/></svg>
+      NewsRO
+    </header>
+    <div class="top">
+      <div>
+        <h1>Știrile zilei din România, <span style="white-space:nowrap">într-un singur loc</span></h1>
+        <p>NewsRO citește șase publicații și pune în față subiectele despre care scriu cele mai multe dintre ele.</p>
+        <div class="get" id="descarca">
+          <a href="https://github.com/cezarxz1972/StiriRo/releases/latest/download/mac.dmg">Descarcă pentru Mac<small>macOS 15 sau mai nou</small></a>
+          <a href="https://github.com/cezarxz1972/NewsRO-Windows/releases/latest/download/NewsRO-Setup.exe">Descarcă pentru Windows<small>Windows 10 sau 11</small></a>
+        </div>
+      </div>
+      <!-- A drawing, not a screenshot: real screenshots contain press photos. -->
+      <svg class="app" viewBox="0 0 640 440" role="img" aria-label="Desen al ferestrei NewsRO: o știre principală, apoi altele mai mici">
+        <path d="M0 440V28A28 28 0 0 1 28 0H612A28 28 0 0 1 640 28V440Z" fill="#fff"/>
+        <path d="M0 440V28A28 28 0 0 1 28 0H160V440Z" fill="#e6ecfd"/>
+        <circle cx="28" cy="28" r="6" fill="#ff5a4f"/><circle cx="48" cy="28" r="6" fill="#ffc93c"/><circle cx="68" cy="28" r="6" fill="#9db2ee"/>
+        <g font-family="Figtree,system-ui,sans-serif" font-size="14" font-weight="600" fill="#101a3a">
+          <rect x="12" y="58" width="136" height="32" rx="9" fill="#1d45b4"/><text x="26" y="79" fill="#fff">Astăzi</text>
+          <text x="26" y="118">Briefing</text><text x="26" y="150">Ediție pe dată</text><text x="26" y="182">Articole salvate</text><text x="26" y="214">Istoric</text>
+          <text x="184" y="50" font-size="26" font-weight="800">Știri 1 Decembrie</text>
+        </g>
+        <rect x="184" y="72" width="432" height="196" rx="18" fill="#cfdcff"/>
+        <circle cx="548" cy="118" r="22" fill="#ffc93c"/>
+        <path d="M184 218 268 142 330 196 402 124 520 226 560 194 616 236V268H184Z" fill="#5f83e6"/>
+        <path d="M184 250Q300 206 410 240T616 232V250A18 18 0 0 1 598 268H202A18 18 0 0 1 184 250Z" fill="#1d45b4"/>
+        <rect x="184" y="284" width="380" height="16" rx="8" fill="#101a3a"/><rect x="184" y="310" width="250" height="16" rx="8" fill="#101a3a"/>
+        <rect x="184" y="338" width="132" height="22" rx="11" fill="#ffe3e0"/><text x="196" y="353" font-family="Figtree,system-ui,sans-serif" font-size="13" font-weight="600" fill="#b3261c">Scriu 5 publicații</text>
+        <rect x="184" y="384" width="204" height="90" rx="14" fill="#ff5a4f"/><rect x="412" y="384" width="204" height="90" rx="14" fill="#ffc93c"/>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="in">
+    <h2>Ce găsești în aplicație</h2>
+    <div class="three">
+      <div><h3>Subiectele importante</h3><p>Articolele despre același subiect stau împreună, ca să vezi cine a scris și când.</p></div>
+      <div><h3>Briefingul zilei</h3><p>Știrile de dimineață sau de seară, pe domenii, într-o singură pagină.</p></div>
+      <div><h3>Căutare în arhivă</h3><p>Scrie un cuvânt, un jurnalist sau o zi, de exemplu „5 decembrie 2023”.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- Prima deschidere: de șters după ce aplicațiile sunt semnate (docs/LANSARE.md). -->
+<section class="band open" id="prima-deschidere">
+  <div class="in">
+    <h2>Prima deschidere</h2>
+    <div class="three">
+      <div><h3>Pe Mac</h3><ol><li>Deschide fișierul descărcat și trage NewsRO în Applications.</li><li>Deschide NewsRO. Mac-ul spune că nu cunoaște dezvoltatorul.</li><li>Mergi în System Settings, Privacy &amp; Security, și apasă Open Anyway.</li></ol></div>
+      <div><h3>Pe Windows</h3><ol><li>Deschide fișierul descărcat.</li><li>Dacă apare un ecran albastru de avertizare, apasă More info, apoi Run anyway.</li><li>Urmează pașii de instalare.</li></ol></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="in">
+    <h2>Bine de știut</h2>
+    <dl>
+      <div><dt>Publicații</dt><dd>Digi24, Știrile ProTV, Observator, Agerpres, Kanal D și HotNews</dd></div>
+      <div><dt>Mac</dt><dd>macOS 15 sau mai nou, cu procesor Apple sau Intel</dd></div>
+      <div><dt>Windows</dt><dd>Windows 10 sau 11, pe 64 de biți</dd></div>
+      <div><dt>Actualizări</dt><dd>Aplicația te anunță când apare o versiune nouă, iar tu alegi când o instalezi.</dd></div>
+      <div><dt>Datele tale</dt><dd>Nu ai nevoie de cont. Articolele salvate și istoricul rămân pe calculatorul tău.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="band"><div class="in"><p>NewsRO este un proiect independent. Nu are legătură cu publicațiile de mai sus și nici cu agenția News.ro. Articolele, numele și mărcile aparțin proprietarilor lor.</p></div></footer>
+</body>
+</html>
