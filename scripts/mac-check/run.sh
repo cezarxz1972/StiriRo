@@ -114,12 +114,45 @@ else
   flunk "aplicația repornește"
 fi
 
+# Reading the window's accessibility tree, as the steps above do, makes SwiftUI build and keep it,
+# so the figures that count for a reader without VoiceOver come from a start that never reads it.
+quit() { osascript -e "tell application id \"$BUNDLE_ID\" to quit"; eventually 20 stopped || kill -9 "$PID" }
+echo "Without accessibility…"
+quit
+if launch; then
+  sleep 60
+  memory "fără accesibilitate, după un minut" plain-start
+  for step in 1 2 3; do ui scroll 60; sleep 2; done
+  sleep 6
+  memory "fără accesibilitate, după derulare" plain-scroll
+  ui scroll -400; sleep 1
+  ui click 45 75; sleep 12
+  shot 8-articol-fara-accesibilitate
+  memory "fără accesibilitate, cu un articol deschis" plain-article
+  quit
+fi
+
+# Who allocated what is still in use. Recording the call stacks costs memory: no figures from here.
+echo "Call stacks…"
+MallocStackLogging=lite "$APP/Contents/MacOS/$PROCESS" >/dev/null 2>&1 &
+PID=$!
+sleep 45
+for step in 1 2 3; do ui scroll 60; sleep 2; done
+ui scroll -400; sleep 1
+ui click 45 75; sleep 12
+heap -s -H "$PID" 2>&1 | head -90 > "$REPORT/heap-stacks.txt"
+malloc_history "$PID" -callTree -invert -collapseRecursion -ignoreThreads 2>/dev/null > "$REPORT/calltree-inverted.log"
+malloc_history "$PID" -callTree -collapseRecursion -ignoreThreads 2>/dev/null > "$REPORT/calltree.log"
+{ head -300 "$REPORT/calltree-inverted.log" | cut -c1-260; } > "$REPORT/stacks-inverted.txt"
+{ grep -E "StiriRO|StiriCore|SwiftSoup|NewsRo" "$REPORT/calltree.log" | head -350 | cut -c1-260; } > "$REPORT/stacks-app.txt"
+kill -9 "$PID"
+
 cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"*(N) "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
 log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" --style compact 2>/dev/null | tail -300 > "$REPORT/errors.log"
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
 # The same evidence in the run's log, readable where artifacts cannot be downloaded.
-for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,footprint-*.txt,errors.log}(N); do
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,stacks-*.txt,footprint-*.txt,errors.log}(N); do
   echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
 done
 for image in "$REPORT"/*.png(N); do
