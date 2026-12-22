@@ -25,6 +25,10 @@ public actor LatestWireService {
     private let perSourceTimeout: Duration
     private let memo = LatestLayerMemo()
     private var firstSeen: [String: Date] = [:]
+    /// Items that appeared between two refreshes at most `discoveryGap` apart.
+    private var discovered: Set<String> = []
+    private var lastSuccess: [NewsSource: Date] = [:]
+    private static let discoveryGap: TimeInterval = 5 * 60
     private var previousIDs: Set<String> = []
 
     public init(client: any HTTPFetching = ResilientFetcher(HTTPClient(timeout: 5)), perSourceTimeout: Duration = .seconds(9),
@@ -70,10 +74,14 @@ public actor LatestWireService {
         let now = Date.now
         for candidate in candidates where firstSeen[candidate.article.id] == nil {
             firstSeen[candidate.article.id] = now
+            if let last = lastSuccess[candidate.article.source], now.timeIntervalSince(last) <= Self.discoveryGap {
+                discovered.insert(candidate.article.id)
+            }
         }
+        for source in Set(candidates.map(\.article.source)) { lastSuccess[source] = now }
         trimFirstSeen()
         var snapshot = LatestWireSnapshot()
-        snapshot.items = LatestWire.merge(candidates, firstSeen: firstSeen, previousIDs: previousIDs, now: now)
+        snapshot.items = LatestWire.merge(candidates, firstSeen: firstSeen, discovered: discovered, previousIDs: previousIDs, now: now)
         snapshot.newCount = snapshot.items.count { $0.isNew }
         snapshot.failedSources = failed
         snapshot.refreshedAt = now
@@ -85,6 +93,7 @@ public actor LatestWireService {
         guard firstSeen.count > 3000 else { return }
         let cutoff = Date.now.addingTimeInterval(-3 * 24 * 3600)
         firstSeen = firstSeen.filter { $0.value >= cutoff }
+        discovered = discovered.filter { firstSeen[$0] != nil }
     }
 
     /// Outcome of one layer (RSS or listing page).

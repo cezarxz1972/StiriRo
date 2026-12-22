@@ -6,8 +6,6 @@ struct StoryGridView: View {
     let title: String
     var subtitle: String?
     let stories: [RankedStory]
-    var emptyMessage = "Nicio știre deocamdată."
-    var showsRank = false
 
     @Environment(AppModel.self) private var model
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
@@ -34,8 +32,13 @@ struct StoryGridView: View {
                 .padding(.top, 22)
 
                 if stories.isEmpty {
-                    ContentUnavailableView(emptyMessage, systemImage: "newspaper")
-                        .frame(maxWidth: .infinity, minHeight: 300)
+                    if model.isRefreshing {
+                        FeedPlaceholder(isLoading: true)
+                    } else {
+                        EmptyState(title: "Nicio știre recentă", symbol: "newspaper",
+                                   message: "Nu a apărut nimic la „\(title)” în ultimele 36 de ore sau sursa nu a răspuns.",
+                                   actionTitle: "Reîncearcă") { Task { await model.forceRefresh() } }
+                    }
                 } else {
                     ForEach(stories.chunked(into: metrics.gridColumns), id: \.first?.id) { row in
                         CardRow(stories: row, columns: metrics.gridColumns, spacing: FeedMetrics.spacing) { story in

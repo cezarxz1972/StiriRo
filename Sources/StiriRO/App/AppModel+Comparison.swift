@@ -10,6 +10,16 @@ extension AppModel {
         }
     }
 
+    /// Bylines learned since the feed was read (enrichment, Reader).
+    func knownAuthors(for articles: [Article]) -> [String: String] {
+        articles.reduce(into: [:]) { $0[$1.id] = author(for: $1) }
+    }
+
+    func copyComparison(_ comparison: StoryComparison) {
+        writeToPasteboard(comparison.toMarkdown())
+        showPill("Comparația a fost copiată")
+    }
+
     /// Reads the sibling texts (cache first, then one page each, two at a time) and reports their
     /// density. Cancelled with the panel; a page that fails simply has no numbers.
     func loadDensities(for articles: [Article], onDensity: (String, FactualDensity) -> Void) async {

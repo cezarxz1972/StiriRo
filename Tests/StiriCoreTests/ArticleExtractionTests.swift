@@ -75,7 +75,7 @@ struct ArticleExtractionTests {
         <html><head><title>T</title><meta property="og:title" content="Titlu generic"></head><body>
         <div class="menu"><p>Acasă</p></div>
         <div class="banner-top"><p>Reclamă mare aici</p></div>
-        <div class="story"><p>\(paragraph)</p><p>\(paragraph)</p><p>\(paragraph)</p></div>
+        <div class="story"><p>\(paragraph)</p><p>Al doilea paragraf aduce alte informații despre urmările întâmplării, cu declarații ale martorilor și cifre de la pompieri.</p><p>La final, autoritățile au promis un raport complet până luni dimineață, după ce vor fi verificate cu atenție toate imaginile primite de la locuitorii zonei.</p></div>
         <script>var ad = 1;</script></body></html>
         """
         let article = ArticleExtractor.extract(html: html, url: try #require(URL(string: "https://example.ro/a")))

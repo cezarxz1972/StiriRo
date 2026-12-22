@@ -40,6 +40,18 @@ struct ReaderView: View {
         )
     }
 
+    /// Esc, one layer at a time: the find bar, web mode, then the split pane, tab or pushed reader.
+    private func stepBack() -> Bool {
+        if find.isVisible {
+            find.dismiss()
+        } else if isWebMode {
+            isWebMode = false
+        } else {
+            return model.readerEscape(pane: pane)
+        }
+        return true
+    }
+
     /// - Parameter reader: the tab's kept reader state (text, scroll position), so switching
     ///   tabs never reloads; a pushed reader makes its own.
     init(article: Article, reader: ReaderModel? = nil, pane: ReaderPane = .single) {
@@ -100,15 +112,9 @@ struct ReaderView: View {
             await reader.refreshIfStale(using: model.contentService, isSaved: model.isSaved(article))
             await reader.loadRevision(using: model)
         }
-        .onExitCommand {
-            if find.isVisible {
-                find.dismiss()
-            } else if isWebMode {
-                isWebMode = false
-            } else {
-                model.readerEscape(pane: pane)
-            }
-        }
+        // Without focus the key belongs to the reader in front; the right pane answers when focused.
+        .onEscapeKey { ownsToolbar && model.currentArticle?.id == article.id && stepBack() }
+        .onExitCommand { _ = stepBack() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 // Reader tabs cover the list: the way back to it (the tabs stay).
@@ -347,8 +353,8 @@ struct ReaderContent: View {
                     }
                 case .loaded(let extracted):
                     ReaderBlocksView(blocks: extracted.blocks, scale: scale, find: find)
-                    if !extracted.gallery.isEmpty {
-                        ReaderGallery(urls: extracted.gallery, source: article.source)
+                    if !extracted.photosOutsideText.isEmpty {
+                        ReaderGallery(urls: extracted.photosOutsideText, source: article.source)
                     }
                     if extracted.method == .feedSummary {
                         FallbackNotice(article: article)
@@ -382,7 +388,8 @@ struct ReaderContent: View {
                 .buttonStyle(.bordered)
                 .help("Toate articolele despre acest subiect, zi cu zi, din arhiva locală")
             }
-            .frame(maxWidth: 720, alignment: .leading)
+            // About 70 characters a line at every text size.
+            .frame(maxWidth: 720 * min(max(scale, 1), 1.3), alignment: .leading)
             // Narrower editorial margins in each half of the split reader.
             .padding(.horizontal, pane == .single ? 40 : 28)
             .padding(.bottom, 60)

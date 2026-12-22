@@ -6,6 +6,7 @@ enum BlockWalker {
     static func blocks(from root: Element, baseURL: URL) -> [ArticleBlock] {
         var output: [ArticleBlock] = []
         walk(root, baseURL: baseURL, into: &output)
+        output = droppingRelatedLists(output)
         // Everything after a "recommended / read also" heading is cross-promotion.
         if let cut = output.firstIndex(where: isSectionBreak) {
             output.removeSubrange(cut...)
@@ -13,47 +14,199 @@ enum BlockWalker {
         return output
     }
 
+    /// "Citiţi şi:" on its own line and the headlines listed right under it (Agerpres). Only that
+    /// list goes away: on other sites the article continues below it.
+    private static func droppingRelatedLists(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
+        var output: [ArticleBlock] = []
+        var inList = false
+        for block in blocks {
+            if case .paragraph(let text) = block, isRelatedLabel(text) {
+                inList = true
+                continue
+            }
+            if inList, case .listItem = block { continue }
+            inList = false
+            output.append(block)
+        }
+        return output
+    }
+
+    private static func isRelatedLabel(_ text: String) -> Bool {
+        text.count < 40 && text.hasSuffix(":") && ReaderCleanup.isBoilerplate(text)
+    }
+
     private static func isSectionBreak(_ block: ArticleBlock) -> Bool {
         guard case .heading(let text) = block else { return false }
         let normalized = RomanianText.normalize(text)
         let breaks = [
-            "video recomandate", "recomandari", "recomandate", "citeste si", "citeste mai mult", "articole similare",
+            "video recomandate", "recomandari", "recomandate", "citeste si", "cititi si", "citeste mai mult", "articole similare",
             "te-ar putea interesa", "te ar putea interesa", "mai multe stiri", "cele mai citite", "stiri similare", "vezi si",
             "alte stiri", "nu rata", "articole recomandate", "comentarii", "lasa un comentariu", "pe aceeasi tema",
         ]
         return breaks.contains { normalized.hasPrefix($0) }
     }
 
+    private static let inlineTags: Set<String> = [
+        "a", "abbr", "b", "bdi", "cite", "code", "del", "em", "font", "i", "mark", "q", "s", "small", "span", "strong",
+        "sub", "sup", "time", "u", "br", "wbr",
+    ]
+
     private static func walk(_ element: Element, baseURL: URL, into output: inout [ArticleBlock]) {
-        for child in element.children() {
-            switch child.tagName().lowercased() {
-            case "p":
-                appendImages(in: child, baseURL: baseURL, into: &output)
-                append(text(of: child), as: ArticleBlock.paragraph, into: &output)
-            case "h2", "h3", "h4":
-                append(text(of: child), as: ArticleBlock.heading, into: &output)
-            case "blockquote":
-                // Social embeds (tweets, Instagram) are blockquotes with links only.
-                let quote = text(of: child)
-                if !quote.lowercased().contains("pic.twitter.com"), !quote.lowercased().contains("instagram") {
-                    append(quote, as: ArticleBlock.quote, into: &output)
-                }
-            case "ul", "ol":
-                for item in child.children() where item.tagName() == "li" {
-                    append(text(of: item), as: ArticleBlock.listItem, into: &output)
-                }
-            case "img":
-                if let image = imageBlock(child, caption: nil, baseURL: baseURL) { output.append(image) }
-            case "figure":
-                let caption = (try? child.select("figcaption").first()?.text()).flatMap { $0.isEmpty ? nil : $0 }
-                if let img = try? child.select("img").first(), let image = imageBlock(img, caption: caption, baseURL: baseURL) {
-                    output.append(image)
-                }
-            case "table", "h1":
+        // Text written straight into a container, without a `<p>` around it.
+        var loose: [Node] = []
+        for node in element.getChildNodes() {
+            guard let child = node as? Element else {
+                if node is TextNode { loose.append(node) }
                 continue
-            default:
+            }
+            let tag = child.tagName().lowercased()
+            if inlineTags.contains(tag), !holdsBlocks(child) {
+                loose.append(child)
+                continue
+            }
+            flush(&loose, into: &output)
+            emit(child, tag: tag, baseURL: baseURL, into: &output)
+        }
+        flush(&loose, into: &output)
+    }
+
+    private static func emit(_ child: Element, tag: String, baseURL: URL, into output: inout [ArticleBlock]) {
+        switch tag {
+        case "p":
+            appendImages(in: child, baseURL: baseURL, into: &output)
+            output += textBlocks(lines(of: child.getChildNodes()))
+            appendEmbeds(in: child, into: &output)
+        case "h2", "h3", "h4":
+            append(text(of: child), as: ArticleBlock.heading, into: &output)
+        case "blockquote":
+            append(text(of: child), as: ArticleBlock.quote, into: &output)
+            appendEmbeds(in: child, into: &output)
+        case "ul", "ol":
+            for item in child.children() where item.tagName() == "li" {
+                append(text(of: item), as: ArticleBlock.listItem, into: &output)
+                appendEmbeds(in: item, into: &output)
+            }
+        case "img":
+            if let image = imageBlock(child, caption: nil, baseURL: baseURL) { output.append(image) }
+        case "figure":
+            figure(child, baseURL: baseURL, into: &output)
+        case "table":
+            if let caption = try? child.select("caption").first()?.text() {
+                append(HTMLText.collapseWhitespace(caption), as: ArticleBlock.paragraph, into: &output)
+            }
+            if let table = TableExtractor.table(from: child) {
+                output.append(table)
+            } else {
+                for cell in (try? child.select("td, th").array()) ?? [] where (try? cell.select("table").isEmpty()) == true {
+                    walk(cell, baseURL: baseURL, into: &output)
+                }
+            }
+        case EmbedExtractor.tag:
+            if let card = EmbedExtractor.block(from: child) { output.append(card) }
+        case CalloutExtractor.tag:
+            if let callout = CalloutExtractor.block(from: child) { output.append(callout) }
+        case "h1", "caption":
+            return
+        default:
+            if child.hasClass("wp-caption") {
+                figure(child, baseURL: baseURL, into: &output)
+            } else {
                 walk(child, baseURL: baseURL, into: &output)
             }
+        }
+    }
+
+    private static func figure(_ figure: Element, baseURL: URL, into output: inout [ArticleBlock]) {
+        let captions = try? figure.select("figcaption, .wp-caption-text")
+        let caption = (try? captions?.first()?.text()).flatMap { $0.isEmpty ? nil : $0 }
+        if let img = try? figure.select("img").first(), (try? figure.select("table").isEmpty()) == true {
+            if let image = imageBlock(img, caption: caption, baseURL: baseURL) { output.append(image) }
+            appendEmbeds(in: figure, into: &output)
+            return
+        }
+        // A table, quote or embed wrapped in `<figure>`. Without one, a caption alone says nothing.
+        _ = try? captions?.remove()
+        let before = output.count
+        walk(figure, baseURL: baseURL, into: &output)
+        if output.count > before, let caption { append(caption, as: ArticleBlock.paragraph, into: &output) }
+    }
+
+    /// Inline wrapper (`<span><p>…`) that actually contains block content.
+    private static func holdsBlocks(_ element: Element) -> Bool {
+        !element.children().isEmpty()
+            && ((try? element.select("p, div, ul, ol, table, figure, img, blockquote, h2, h3, h4, \(EmbedExtractor.tag), \(CalloutExtractor.tag)").isEmpty()) == false)
+    }
+
+    // MARK: Text
+
+    /// Text of sibling nodes split at `<br>`; an empty string marks a blank line (`<br><br>`).
+    static func lines(of nodes: [Node]) -> [String] {
+        var lines = [""]
+        func visit(_ node: Node) {
+            if let text = node as? TextNode {
+                lines[lines.count - 1] += text.getWholeText()
+            } else if let element = node as? Element {
+                switch element.tagName().lowercased() {
+                case "br": lines.append("")
+                case EmbedExtractor.tag, CalloutExtractor.tag: break
+                default: element.getChildNodes().forEach(visit)
+                }
+            }
+        }
+        nodes.forEach(visit)
+        return lines.map(HTMLText.collapseWhitespace)
+    }
+
+    /// Paragraphs are separated by blank lines; bulleted or numbered lines become list items and
+    /// any other single `<br>` is a soft wrap.
+    static func textBlocks(_ lines: [String]) -> [ArticleBlock] {
+        var output: [ArticleBlock] = []
+        var paragraph: [String] = []
+        let dashed = lines.filter { $0.count <= 160 && $0.contains(/^[–-]\s+\S/) }.count >= 2
+        let numbered = lines.filter { $0.contains(/^\d{1,2}[.)]\s+\S/) }.count >= 2
+        func close() {
+            let text = paragraph.joined(separator: " ")
+            paragraph = []
+            if text.count > 1, isRelatedLabel(text) || !isBoilerplate(text) { output.append(.paragraph(text)) }
+        }
+        for line in lines {
+            if line.isEmpty {
+                close()
+            } else if lines.count > 1, let bullet = line.prefixMatch(of: dashed ? /[*•●▪■➤–-]\s*(?=\S)/ : /[*•●▪■➤]\s*(?=\S)/) {
+                close()
+                let item = String(line[bullet.range.upperBound...])
+                if item.count > 1, !isBoilerplate(item) { output.append(.listItem(item)) }
+            } else if numbered, line.contains(/^\d{1,2}[.)]\s+\S/) {
+                close()
+                output.append(.listItem(line))
+            } else {
+                paragraph.append(line)
+            }
+        }
+        close()
+        return output
+    }
+
+    /// Loose text is kept only when it is prose of its own, not a stray label or a bare link.
+    private static func flush(_ nodes: inout [Node], into output: inout [ArticleBlock]) {
+        defer { nodes = [] }
+        let own = nodes.reduce(0) { total, node in
+            if let text = node as? TextNode { return total + HTMLText.collapseWhitespace(text.getWholeText()).count }
+            guard let element = node as? Element, element.tagName() != "a" else { return total }
+            return total + ((try? element.text().count) ?? 0)
+        }
+        guard own > 0 else { return }
+        let blocks = textBlocks(lines(of: nodes))
+        // An ad in the middle of a paragraph makes the parser close it early; the rest of the
+        // sentence lands here and is joined back.
+        if case .paragraph(let start)? = output.last, case .paragraph(let rest)? = blocks.first,
+           let end = start.last, !".!?:…;”\"»)".contains(end),
+           let next = rest.first, !next.isUppercase || ",–-".contains(end)
+            || (end.isNumber && ["lei", "euro", "dolari"].contains { rest.lowercased().hasPrefix($0) }) {
+            output[output.count - 1] = .paragraph(start + " " + rest)
+            output += blocks.dropFirst()
+        } else if own >= 60 {
+            output += blocks
         }
     }
 
@@ -65,6 +218,14 @@ enum BlockWalker {
         guard text.count > 1, !isBoilerplate(text) else { return }
         output.append(make(text))
     }
+
+    private static func appendEmbeds(in element: Element, into output: inout [ArticleBlock]) {
+        for placeholder in (try? element.select(EmbedExtractor.tag).array()) ?? [] {
+            if let card = EmbedExtractor.block(from: placeholder) { output.append(card) }
+        }
+    }
+
+    // MARK: Images
 
     private static func appendImages(in element: Element, baseURL: URL, into output: inout [ArticleBlock]) {
         guard let images = try? element.select("img") else { return }

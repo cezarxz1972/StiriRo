@@ -40,6 +40,11 @@ enum Theme {
     static func brand(_ source: NewsSource) -> Color {
         Color(hex: source.brandHex)
     }
+
+    /// The outlet's colour as a tile for white artwork or initials: a pale accent is darkened.
+    static func brandTile(_ source: NewsSource) -> Color {
+        Color(hex: Contrast.behindWhite(source.brandHex))
+    }
 }
 
 extension View {

@@ -59,6 +59,8 @@ struct SyncSettingsView: View {
                 }
             }
 
+            BackupSection()
+
             Section("Ce se sincronizează") {
                 Text("Articolele salvate cu textul lor offline, ultimele 2.000 de articole citite, sursele RSS personalizate, dosarele inteligente, alertele și preferințele. Când același lucru a fost schimbat pe două Mac-uri, rămâne ultima modificare.")
                     .font(.caption)

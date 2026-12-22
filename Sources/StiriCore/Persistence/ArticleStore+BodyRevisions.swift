@@ -153,7 +153,7 @@ extension ArticleStore {
         dropped += db.changes()
         try? db.execute("""
             UPDATE revisions SET previous_body_text = NULL, body_updated_at = NULL
-            WHERE rowid IN (SELECT rowid FROM revisions WHERE previous_body_text IS NOT NULL AND id NOT IN (SELECT id FROM saved)
+            WHERE rowid IN (SELECT rowid FROM revisions WHERE previous_body_text IS NOT NULL AND body_updated_at IS NOT NULL AND id NOT IN (SELECT id FROM saved)
                             ORDER BY body_updated_at DESC LIMIT -1 OFFSET \(Self.bodyRevisionLimit))
             """)
         dropped += db.changes()
@@ -164,7 +164,7 @@ extension ArticleStore {
     func stripOldestBodyRevisions(batch: Int = 25) -> Int {
         try? db.execute("""
             UPDATE revisions SET previous_body_text = NULL, body_updated_at = NULL
-            WHERE rowid IN (SELECT rowid FROM revisions WHERE previous_body_text IS NOT NULL AND id NOT IN (SELECT id FROM saved)
+            WHERE rowid IN (SELECT rowid FROM revisions WHERE previous_body_text IS NOT NULL AND body_updated_at IS NOT NULL AND id NOT IN (SELECT id FROM saved)
                             ORDER BY body_updated_at ASC LIMIT \(batch))
             """)
         return db.changes()

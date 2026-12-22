@@ -3,6 +3,7 @@ import SwiftUI
 /// Shown on first launch before any story has loaded.
 struct FeedPlaceholder: View {
     var isLoading: Bool
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         if isLoading {
@@ -13,12 +14,8 @@ struct FeedPlaceholder: View {
             }
             .frame(maxWidth: .infinity, minHeight: 360)
         } else {
-            ContentUnavailableView(
-                "Nicio știre disponibilă",
-                systemImage: "wifi.slash",
-                description: Text("Verifică conexiunea la internet și apasă ⌘R pentru a reîncerca.")
-            )
-            .frame(maxWidth: .infinity, minHeight: 360)
+            EmptyState(title: "Nicio știre disponibilă", symbol: "wifi.slash", message: "Verifică conexiunea la internet, apoi reîncearcă (⌘R).",
+                       actionTitle: "Reîncearcă") { Task { await model.forceRefresh() } }
         }
     }
 }

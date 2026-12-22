@@ -39,13 +39,14 @@ public enum ArticleListingParser {
                 return html[start..<end]
             }
             let ownTexts = article.ranges.prefix(2).map { html[$0] }
+            let printed = { (text: Substring) in date(in: text, title: title) }
             result.append(ListingItem(
                 url: url,
                 title: title,
                 summary: ownTexts.lazy.compactMap(teaser).first ?? "",
                 imageURL: images[article.slug],
                 author: ownTexts.lazy.compactMap(byline).first,
-                published: ownTexts.lazy.compactMap(date).first ?? texts.lazy.compactMap(date).first
+                published: ownTexts.lazy.compactMap(printed).first ?? texts.lazy.compactMap(printed).first
                     ?? HomepageFeedParser.urlDate(article.url).flatMap(RomanianDateParser.parse)
             ))
         }
@@ -53,7 +54,26 @@ public enum ArticleListingParser {
     }
 
     /// `<time datetime>` first (exact, often with seconds), then printed dates.
-    static func date(in text: Substring) -> RomanianDateParser.Result? {
+    ///
+    /// A printed date counts only in a short label of its own. "Cu cât cresc pensiile de la
+    /// 1 ianuarie 2027" names a date in the headline or teaser; it is not when the story appeared.
+    static func date(in text: Substring, title: String = "", now: Date = .now) -> RomanianDateParser.Result? {
+        guard let result = printedDate(in: text, title: title),
+              CalendarDay(containing: result.date) <= CalendarDay(containing: now) else { return nil }
+        return result
+    }
+
+    /// The short texts between tags, without headings and the headline itself.
+    private static func labels(in text: Substring, title: String) -> String {
+        String(text.prefix(6000)).replacing(/<h[1-6]\b.*?<\/h[1-6]>/.dotMatchesNewlines().ignoresCase(), with: " ")
+            .replacing(/<[^>]*>/, with: "\u{1}")
+            .split(separator: "\u{1}")
+            .map { HTMLText.plainText(String($0)) }
+            .filter { !$0.isEmpty && $0.count <= 60 && $0 != title }
+            .joined(separator: " ")
+    }
+
+    private static func printedDate(in text: Substring, title: String) -> RomanianDateParser.Result? {
         if let match = text.firstMatch(of: /<time\b[^>]*datetime="([^"]+)"/.ignoresCase()),
            let parsed = RomanianDateParser.parse(String(match.output.1)) {
             return parsed
@@ -61,7 +81,7 @@ public enum ArticleListingParser {
         for match in text.matches(of: /data-(?:date|time|published)="([^"]+)"/.ignoresCase()) {
             if let parsed = RomanianDateParser.parse(String(match.output.1)) { return parsed }
         }
-        let visible = HTMLText.plainText(String(text.prefix(6000)))
+        let visible = labels(in: text, title: title)
         if let match = visible.firstMatch(of: /\d{1,2}[.\-\/]\d{1,2}[.\-\/]\d{4}(?:[^\d]{1,12}?\d{1,2}:\d{2}(?::\d{2})?)?/) {
             return RomanianDateParser.parse(String(match.output))
         }

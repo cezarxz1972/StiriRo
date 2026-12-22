@@ -8,6 +8,8 @@ public struct WireItem: Identifiable, Hashable, Sendable {
     public var precision: RomanianDateParser.Precision
     /// Arrived since the previous refresh ("NOU").
     public var isNew: Bool
+    /// false when only the day is known: `timestamp` is then a sort key, never shown as a time.
+    public var hasTime = true
 
     public var id: String { article.id }
 }
@@ -29,11 +31,15 @@ public enum LatestWire {
     ///   - candidates: RSS and listing items from all outlets (duplicates allowed).
     ///   - firstSeen: when each URL was first observed by the app; substitutes for a listing
     ///     time that has no seconds (or no time at all) when it falls inside that window.
+    ///   - discovered: URLs that appeared between two refreshes a few minutes apart. Only for these
+    ///     does the first-seen time stand in for an item that prints a day and no hour; on the
+    ///     first load it would just be the moment the app was opened.
     ///   - previousIDs: ids shown after the previous refresh; anything else is "NOU". Empty
     ///     on the first load, when nothing is marked new.
     public static func merge(
         _ candidates: [WireCandidate],
         firstSeen: [String: Date],
+        discovered: Set<String> = [],
         previousIDs: Set<String>,
         now: Date = .now
     ) -> [WireItem] {
@@ -56,16 +62,21 @@ public enum LatestWire {
         let items = best.values.map { candidate -> WireItem in
             let published = min(candidate.article.publishedAt, now)
             var timestamp = published
-            if candidate.precision < .second, let seen = firstSeen[candidate.article.id], seen <= now {
+            var hasTime = candidate.precision > .day
+            if candidate.precision == .minute || (candidate.precision == .day && discovered.contains(candidate.article.id)), let seen = firstSeen[candidate.article.id], seen <= now {
                 let window: TimeInterval = candidate.precision == .minute ? 60 : 24 * 3600
                 let windowStart = candidate.precision == .minute ? published : startOfDay(published)
-                if seen >= windowStart && seen < windowStart.addingTimeInterval(window) { timestamp = seen }
+                if seen >= windowStart && seen < windowStart.addingTimeInterval(window) {
+                    timestamp = seen
+                    hasTime = true
+                }
             }
             return WireItem(
                 article: candidate.article,
                 timestamp: timestamp,
                 precision: candidate.precision,
-                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id)
+                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id),
+                hasTime: hasTime
             )
         }
         return sortNewestFirst(items)

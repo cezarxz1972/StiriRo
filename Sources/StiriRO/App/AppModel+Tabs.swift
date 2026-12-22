@@ -153,17 +153,23 @@ extension AppModel {
     }
 
     /// Esc in a reader: closes the split pane, then (one tab) the workspace, or pops the
-    /// pushed reader. With several tabs open it does nothing (⌘W closes a tab).
-    func readerEscape(pane: ReaderPane) {
+    /// pushed reader. With several tabs open it does nothing (⌘W closes a tab) and returns false,
+    /// so the key still leaves full screen.
+    func readerEscape(pane: ReaderPane) -> Bool {
         if isWorkspaceVisible {
             if pane == .secondary || tabs.active?.isSplit == true {
                 closeSplit()
             } else if tabs.count == 1, let active = tabs.activeID {
                 closeTab(active)
+            } else {
+                return false
             }
         } else if !path.isEmpty {
             path.removeLast()
+        } else {
+            return false
         }
+        return true
     }
 
     // MARK: Reader state per tab

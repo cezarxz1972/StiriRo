@@ -1,9 +1,11 @@
 import StiriCore
 import SwiftUI
 
-/// "Acoperit de 3 surse" pill; opens a popover to compare coverage.
+/// "3 surse" pill; opens a popover to compare coverage.
 struct CoverageBadge: View {
     let story: RankedStory
+    /// Without logos, for a footer that is short on room.
+    var compact = false
     @Environment(AppModel.self) private var model
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
     // is declared with the `State` property-wrapper type directly (see README).
@@ -18,13 +20,7 @@ struct CoverageBadge: View {
             Button {
                 isPresented.toggle()
             } label: {
-                // Gives way to the byline first: full text, short text, then the count alone.
-                ViewThatFits(in: .horizontal) {
-                    label(logos: true, text: "Acoperit de \(story.sourceCount) surse")
-                    label(logos: true, text: "\(story.sourceCount) surse")
-                    label(logos: false, text: "\(story.sourceCount) surse")
-                    label(logos: false, text: "\(story.sourceCount)")
-                }
+                label(logos: !compact, text: "\(story.sourceCount) surse")
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(Theme.accent.opacity(0.12), in: .capsule)
@@ -89,7 +85,8 @@ struct CoverageList: View {
 
     var body: some View {
         let articles = story.allArticles
-        let comparison = StoryComparison(articles: articles, densities: densitiesState.wrappedValue, dates: model.exactDates(for: articles))
+        let comparison = StoryComparison(articles: articles, densities: densitiesState.wrappedValue, dates: model.exactDates(for: articles),
+                                         authors: model.knownAuthors(for: articles))
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -97,12 +94,16 @@ struct CoverageList: View {
                         .font(.headline)
                         .foregroundStyle(Theme.accent)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Acoperit de \(story.sourceCount) surse")
+                    Text(comparison.summary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 if isLoadingState.wrappedValue { Spinner(.small) }
+                Button("Copiază comparația (MD)", systemImage: "doc.on.doc") { model.copyComparison(comparison) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Copiază comparația în format Markdown")
             }
             ForEach(comparison.rows) { row in
                 HStack(alignment: .top, spacing: 4) {
@@ -157,17 +158,23 @@ private struct ComparisonRow: View {
                         .help("După prima redacție")
                 }
                 Spacer(minLength: 0)
-                if let age {
-                    Text(age)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(row.timeText)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .help(age ?? "Pagina nu spune la ce oră a apărut articolul")
             }
             Text(row.article.title)
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
+            if let author = row.author {
+                Text(author)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             if row.badge != nil || row.wordText != nil {
                 HStack(spacing: 8) {
                     if let words = row.wordText { Text(words) }

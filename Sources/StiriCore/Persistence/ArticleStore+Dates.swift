@@ -41,6 +41,40 @@ extension ArticleStore {
         return fixed
     }
 
+    // MARK: Schema (v8)
+
+    /// Day-only dates whose URL carries no day are read again from the article page (these outlets
+    /// always print one there), and texts that kept raw entities are decoded in every table.
+    static func repairListingFacts(_ db: SQLiteDatabase) throws {
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        try db.transaction {
+            for table in ["catalog", "articles", "saved", "history"] {
+                let rows = try db.query("SELECT id, json FROM \(table) WHERE instr(json, CAST('&' AS BLOB)) OR instr(json, CAST('\"day\"' AS BLOB))") { row -> (String, Data)? in
+                    guard let id = row.text(0), let data = row.blob(1) else { return nil }
+                    return (id, data)
+                }
+                for (id, data) in rows {
+                    guard let article = try? decoder.decode(Article.self, from: data) else { continue }
+                    let title = HTMLText.hasEntity(article.title) ? HTMLText.plainText(article.title) : article.title
+                    let summary = HTMLText.hasEntity(article.summary) ? HTMLText.plainText(article.summary) : article.summary
+                    let isGuess = article.datePrecision == .day && article.source.isBuiltIn && DateArchiveProvider.urlDay(article.url) == nil
+                    guard isGuess || title != article.title || summary != article.summary else { continue }
+                    let fixed = Article(
+                        id: article.id, source: article.source, title: title, summary: summary, url: article.url, imageURL: article.imageURL,
+                        publishedAt: article.publishedAt, category: article.category, rawCategory: article.rawCategory, isNoise: article.isNoise,
+                        author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
+                        contentUpdatedAt: article.contentUpdatedAt, datePrecision: isGuess ? .unknown : article.datePrecision)
+                    guard let json = try? encoder.encode(fixed) else { continue }
+                    try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(id)])
+                    if table == "catalog" {
+                        try db.execute("UPDATE catalog SET title_norm = ?, summary_norm = ? WHERE id = ?",
+                                       [.text(RomanianText.normalize(title)), .text(RomanianText.normalize(summary)), .text(id)])
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Reading
 
     /// Copies whose date is unknown (or only a day estimate) take the more exact date already

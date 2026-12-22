@@ -7,7 +7,7 @@ struct RevisionTrackingTests {
     private static let url = URL(string: "https://www.digi24.ro/stiri/actualitate/incendiu-in-centrul-capitalei-3012345")!
 
     private func makeStore() throws -> (ArticleStore, URL) {
-        let url = URL.temporaryDirectory.appending(path: "stiri-revisions-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-revisions-\(UUID().uuidString)/db.sqlite")
         return (try ArticleStore(fileURL: url), url)
     }
 
@@ -137,7 +137,7 @@ struct RevisionTrackingTests {
 
     @Test("Schema v1 databases migrate to v2 without losing feeds, saved items, reads or alerts")
     func migrationFromV1() async throws {
-        let url = URL.temporaryDirectory.appending(path: "stiri-rev-migrate-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-rev-migrate-\(UUID().uuidString)/db.sqlite")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let article = version("Incendiu în centrul Capitalei")
         do {

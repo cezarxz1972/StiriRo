@@ -50,7 +50,7 @@ final class StreamPlayerController {
     /// Bumped on every load/tearDown so late callbacks from an old item are ignored.
     @ObservationIgnored private var generation = 0
 
-    private static let log = Logger(subsystem: "ro.stiri.app", category: "video")
+    private nonisolated static let log = Logger(subsystem: "ro.stiri.app", category: "video")
     /// Forward buffer while watching (a reader, not a TV app) and while the app is idle.
     private static let activeForwardBuffer: TimeInterval = 8
     private static let idleForwardBuffer: TimeInterval = 1

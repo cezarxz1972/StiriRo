@@ -22,6 +22,14 @@ final class SQLiteDatabase {
     }
 
     private let handle: OpaquePointer
+    /// When set, every statement's `EXPLAIN QUERY PLAN` is recorded here before it runs
+    /// (query-plan tests); nil in the app, where nothing extra happens.
+    var planLog: [QueryPlan]?
+
+    struct QueryPlan {
+        var sql: String
+        var steps: [String]
+    }
 
     init(path: String) throws {
         var db: OpaquePointer?
@@ -47,6 +55,7 @@ final class SQLiteDatabase {
     }
 
     func execute(_ sql: String, _ values: [Value] = []) throws {
+        explain(sql, values)
         let statement = try prepare(sql, values)
         defer { sqlite3_finalize(statement) }
         // Step to completion: some PRAGMAs (incremental_vacuum, wal_checkpoint) do their work
@@ -60,6 +69,7 @@ final class SQLiteDatabase {
 
     /// Runs a query and maps each row with `transform`.
     func query<T>(_ sql: String, _ values: [Value] = [], _ transform: (Row) -> T?) throws -> [T] {
+        explain(sql, values)
         let statement = try prepare(sql, values)
         defer { sqlite3_finalize(statement) }
         var output: [T] = []
@@ -90,6 +100,14 @@ final class SQLiteDatabase {
             try? execute("ROLLBACK")
             throw error
         }
+    }
+
+    private func explain(_ sql: String, _ values: [Value]) {
+        guard planLog != nil, let statement = try? prepare("EXPLAIN QUERY PLAN " + sql, values) else { return }
+        defer { sqlite3_finalize(statement) }
+        var steps: [String] = []
+        while sqlite3_step(statement) == SQLITE_ROW { steps.append(Row(statement: statement).text(3) ?? "") }
+        if !steps.isEmpty { planLog?.append(QueryPlan(sql: sql, steps: steps)) }
     }
 
     private func prepare(_ sql: String, _ values: [Value]) throws -> OpaquePointer {

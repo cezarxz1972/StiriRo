@@ -42,8 +42,10 @@ extension ArticleStore {
         noteChange(.source, source.id)
     }
 
-    func putCustomSource(_ source: CustomSource) {
-        try? db.execute("""
+    func putCustomSource(_ source: CustomSource) { try? Self.upsert(source, db: db) }
+
+    static func upsert(_ source: CustomSource, db: SQLiteDatabase) throws {
+        try db.execute("""
             INSERT INTO custom_sources (id, name, feed_url, site_url, logo_url, logo_filename, accent_hex, is_wordpress, is_enabled, added_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET name = excluded.name, feed_url = excluded.feed_url, site_url = excluded.site_url,
@@ -83,7 +85,7 @@ extension ArticleStore {
     /// Articles known for each custom source (feed cache + index), for the settings list.
     public func customSourceArticleCounts() -> [String: Int] {
         let rows = (try? db.query("""
-            SELECT outlet, count(*) FROM catalog WHERE outlet LIKE 'custom:%' GROUP BY outlet
+            SELECT outlet, count(*) FROM catalog WHERE outlet >= 'custom:' AND outlet < 'custom;' GROUP BY outlet
             """) { row -> (String, Int)? in
             guard let id = row.text(0) else { return nil }
             return (id, Int(row.double(1)))
