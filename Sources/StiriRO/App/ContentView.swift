@@ -38,7 +38,7 @@ struct ContentView: View {
         }
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Caută")
         .toolbar(removing: .title)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .clearToolbar()
         .toolbar {
             MainToolbar()
         }
