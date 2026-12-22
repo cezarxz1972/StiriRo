@@ -24,7 +24,7 @@ struct ReaderBlocksView: View {
                 ReaderBlock(block: item.block, scale: scale, index: item.index, find: find)
             }
         }
-        .probedSelection()
+        .textSelection(.enabled)
     }
 }
 

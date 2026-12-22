@@ -15,9 +15,7 @@ struct ContentView: View {
             SidebarView()
         } detail: {
             NavigationStack(path: $model.path) {
-                Group {
-                    if Probe.isOff("feed"), !model.path.isEmpty { Color.clear } else { DetailView() }
-                }
+                DetailView()
                     .navigationDestination(for: Article.self) { article in
                         ReaderView(article: article)
                     }

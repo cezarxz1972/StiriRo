@@ -50,30 +50,6 @@ memory() {
 UI="$REPORT/../ui"
 swiftc -O scripts/mac-check/ui.swift -o "$UI" || exit 1
 
-# TEMPORARY: what each part of the reader costs (removed before merging).
-if true; then
-  stopped() { ! running }
-  for off in warmup none toolbar feed none toolbar,feed; do
-    open --env NEWSRO_PROBE=$off "$APP"; eventually 30 pgrep -x "$PROCESS" || continue
-    PID=$(pgrep -x "$PROCESS" | head -1); sleep 40
-    before=$(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*'); ui click 45 75; sleep 12
-    [[ $off == none ]] && shot probe-$off
-    after=$(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*'); sleep 15
-    later=$(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*')
-    say "- probe fără $off: $before / $after / $later"
-    if [[ $off == none ]]; then
-      ui scroll 200; sleep 2; shot probe-sfarsit-articol
-      say "- la capătul articolului: $(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*')"
-    fi
-    osascript -e "tell application id \"$BUNDLE_ID\" to quit"; eventually 10 stopped || kill -9 $PID; sleep 1
-  done
-  for image in "$REPORT"/*.png(N); do
-    sips -s format jpeg -s formatOptions 45 -Z 1100 "$image" --out "${image:r}.jpg" >/dev/null 2>&1
-    echo "::group::${image:t:r}.jpg"; base64 -b 1000 -i "${image:r}.jpg"; echo "::endgroup::"
-  done
-  exit 0
-fi
-
 say "## $PROCESS pe $(sw_vers -productVersion), $(git rev-parse --short HEAD)"
 rm -rf "$HOME/Library/Application Support/StiriRO"
 PID=0
@@ -156,6 +132,9 @@ if launch; then
   ui click 45 75; sleep 12
   shot 8-articol-fara-accesibilitate
   memory "fără accesibilitate, cu un articol deschis" plain-article
+  ui scroll 200; sleep 2
+  shot 9-sfarsit-articol
+  memory "fără accesibilitate, la capătul articolului" plain-article-end
   quit
 fi
 
