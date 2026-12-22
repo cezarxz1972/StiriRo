@@ -85,7 +85,7 @@ struct SmartFolderView: View {
             .frame(maxWidth: 900)
             .frame(maxWidth: .infinity)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
         .quickLook(articles)
     }

@@ -77,7 +77,7 @@ struct SearchResultsView: View {
             .frame(maxWidth: 900)
             .frame(maxWidth: .infinity)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
         .pressReviewSelection(model.articleSelection, articles: search.results)
         .quickLook(showsTimeline(search) ? [] : search.results)

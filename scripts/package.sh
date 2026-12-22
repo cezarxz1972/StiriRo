@@ -18,11 +18,15 @@ ICON_ICNS=${ICON_ICNS:-}
 BUILD_DIR="$ROOT/.build/package"
 
 CONFIG=${CONFIG:-release}
-echo "→ Building $CONFIG binary…"
-swift build -c "$CONFIG" --arch arm64 --product "$PRODUCT"
-BIN_DIR=$(swift build -c "$CONFIG" --arch arm64 --show-bin-path)
-
-rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR"
+# ARCHS="arm64 x86_64" makes one app for Apple silicon and Intel (default: arm64). Each slice is
+# copied aside, because both builds can land in the same products folder.
+rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR/slices"
+for arch in ${=ARCHS:-arm64}; do
+  echo "→ Building $CONFIG binary ($arch)…"
+  swift build -c "$CONFIG" --arch "$arch" --product "$PRODUCT"
+  BIN_DIR=$(swift build -c "$CONFIG" --arch "$arch" --show-bin-path)
+  cp "$BIN_DIR/$PRODUCT" "$BUILD_DIR/slices/$arch"
+done
 if [[ -n "$ICON_ICNS" ]]; then
   echo "→ Using local icon $ICON_ICNS"
   cp "$ICON_ICNS" "$BUILD_DIR/AppIcon.icns"
@@ -35,7 +39,7 @@ fi
 echo "→ Assembling bundle…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/$PRODUCT" "$APP/Contents/MacOS/$APP_NAME"
+lipo -create "$BUILD_DIR"/slices/* -output "$APP/Contents/MacOS/$APP_NAME"
 cp "$BUILD_DIR/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Copy the app's SwiftPM resource bundles next to the executable's resources. Test bundles
 # (StiriRO_StiriCoreTests.bundle: HTML / RSS fixtures) never ship in the release app.
@@ -62,7 +66,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>CFBundleDevelopmentRegion</key><string>ro</string>
   <key>CFBundleLocalizations</key><array><string>ro</string></array>
-  <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.news</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticTermination</key><true/>

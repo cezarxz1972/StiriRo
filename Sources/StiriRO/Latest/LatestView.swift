@@ -54,7 +54,7 @@ struct LatestView: View {
             .frame(maxWidth: 900)
             .frame(maxWidth: .infinity)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
         // ↑ / ↓ or J / K select a row, Space previews it (never while typing).
         .quickLook(items.map(\.article))
@@ -182,7 +182,7 @@ struct RefreshPill: View {
             .monospacedDigit()
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
-            .glassEffect(.regular, in: .capsule)
+            .glassSurface(in: .capsule)
             .transition(.opacity.combined(with: .scale(scale: 0.95)))
     }
 }

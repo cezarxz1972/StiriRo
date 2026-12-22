@@ -57,7 +57,7 @@ struct StoryGridView: View {
         } action: { newMetrics in
             metrics = newMetrics
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
     }
 }

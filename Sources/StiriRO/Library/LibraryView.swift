@@ -82,7 +82,7 @@ struct LibraryView: View {
         } action: { newMetrics in
             metrics = newMetrics
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
         .modifier(LibrarySelection(enabled: kind == .saved, articles: filtered.map(\.article)))
         .quickLook(filtered.map(\.article))
@@ -160,7 +160,7 @@ struct LibraryView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
                         .frame(width: 26, height: 26)
-                        .glassEffect(.regular, in: .circle)
+                        .glassSurface(in: .circle)
                 }
                 .buttonStyle(.plain)
                 .padding(8)

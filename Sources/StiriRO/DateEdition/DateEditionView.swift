@@ -45,7 +45,7 @@ struct DateEditionView: View {
         } action: { newMetrics in
             metrics = newMetrics
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
         .pressReviewSelection(model.articleSelection, articles: model.dateEditionLayout.shownLeads)
         .onChange(of: edition.day) { model.articleSelection.end() }

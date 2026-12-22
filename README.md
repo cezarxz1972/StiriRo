@@ -1,6 +1,6 @@
 # ȘtiriRO
 
-A lightweight, native macOS news reader (Swift 6 + SwiftUI, macOS 27) that ranks Romanian news
+A lightweight, native macOS news reader (Swift 6 + SwiftUI, macOS 15 or later) that ranks Romanian news
 from Digi24, Știrile ProTV, Observator, Agerpres, Kanal D and HotNews by editorial importance, with no ads.
 
 ## Sources (verified with curl, December 2026)
