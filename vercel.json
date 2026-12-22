@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "regions": ["fra1"],
+  "builds": [
+    { "src": "web/api/*.js", "use": "@vercel/node", "config": { "maxDuration": 20 } },
+    { "src": "web/public/**", "use": "@vercel/static" }
+  ],
+  "routes": [
+    { "src": "/sw\\.js", "headers": { "Cache-Control": "no-cache" }, "continue": true },
+    { "src": "/(.*)", "headers": { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex" }, "continue": true },
+    { "src": "/api/(feed|article|latest|search)", "dest": "/web/api/$1.js" },
+    { "src": "/", "dest": "/web/public/index.html" },
+    { "src": "/(.*)", "dest": "/web/public/$1" }
+  ]
+}
