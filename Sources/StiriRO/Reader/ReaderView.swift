@@ -124,7 +124,7 @@ struct ReaderView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if ownsToolbar {
+                if ownsToolbar, !Probe.isOff("toolbar") {
                     toolbarItems
                 }
             }
@@ -316,7 +316,7 @@ struct ReaderContent: View {
                     .id(ReaderFindModel.scrollID(.title))
                     .displayFont(size: 34 * scale, weight: .bold)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                    .probedSelection()
                     .accessibilityAddTraits(.isHeader)
 
                 ReaderByline(article: article, content: content)
@@ -328,7 +328,9 @@ struct ReaderContent: View {
                     WaybackCard(article: article, reader: reader)
                 }
 
-                if let video = content?.video {
+                if Probe.isOff("photo") {
+                    Color.gray.frame(height: 300)
+                } else if let video = content?.video {
                     // Poster only until the user presses play; torn down when the reader closes.
                     ReaderVideoSection(video: video, article: article, posterURL: content?.leadImageURL ?? article.imageURL,
                                        onCleanWebMode: onCleanWebMode)
@@ -352,7 +354,7 @@ struct ReaderContent: View {
                         Text("Se încarcă articolul complet…").foregroundStyle(.secondary)
                     }
                 case .loaded(let extracted):
-                    ReaderBlocksView(blocks: extracted.blocks, scale: scale, find: find)
+                    ReaderBlocksView(blocks: Probe.isOff("text") ? [] : extracted.blocks, scale: scale, find: find)
                     if !extracted.photosOutsideText.isEmpty {
                         ReaderGallery(urls: extracted.photosOutsideText, source: article.source)
                     }
@@ -366,7 +368,7 @@ struct ReaderContent: View {
 
                 if reader.phase != .loading { EntityStrip(article: article, content: content) }
 
-                if let story, story.sourceCount > 1 {
+                if !Probe.isOff("coverage"), let story, story.sourceCount > 1 {
                     Divider().padding(.vertical, 8)
                     CoverageList(
                         story: story,

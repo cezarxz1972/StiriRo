@@ -16,7 +16,7 @@ struct ReaderBlocksView: View {
                     .id(ReaderFindModel.scrollID(.block(index)))
             }
         }
-        .textSelection(.enabled)
+        .probedSelection()
     }
 }
 
