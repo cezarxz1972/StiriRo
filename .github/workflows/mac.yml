@@ -1,0 +1,47 @@
+name: Mac
+
+# Builds NewsRo on a GitHub-hosted Mac, runs the tests, then starts the real app, creates a
+# smart folder through its window and measures memory. Reports and screenshots are attached to the run.
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["Sources/**", "Tests/**", "Package.*", "scripts/**", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      # Same SDK generation the sources are written for (see README on `@State`).
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+      - name: Versions
+        run: sw_vers; swift --version; xcrun --show-sdk-version
+      - name: Build the app
+        run: scripts/package.sh
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: swift test
+      - name: Pack the app
+        run: ditto -c -k --keepParent NewsRo.app NewsRo.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NewsRo-mac
+          path: NewsRo.zip
+      - name: Start the app and check it
+        run: scripts/mac-check/run.sh "$RUNNER_TEMP/report"
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-check-report
+          path: ${{ runner.temp }}/report
+          if-no-files-found: ignore
