@@ -36,18 +36,20 @@ if [[ -n "$UPDATE_FEED_URL" && -z "$UPDATE_PUBLIC_KEY" ]] || [[ -z "$UPDATE_FEED
   exit 1
 fi
 
-BINARIES=()
+# Each architecture is copied aside: both builds can land in the same products folder.
+SLICES=$(mktemp -d)
 for arch in $ARCH_LIST; do
   echo "→ Building $CONFIG binary ($arch)…"
   swift build -c "$CONFIG" --arch "$arch" --product "$PRODUCT"
   BIN_DIR=$(swift build -c "$CONFIG" --arch "$arch" --show-bin-path)
-  BINARIES+=("$BIN_DIR/$PRODUCT")
+  cp "$BIN_DIR/$PRODUCT" "$SLICES/$arch"
 done
 
 echo "→ Assembling bundle…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-lipo -create $BINARIES -output "$APP/Contents/MacOS/$APP_NAME"
+lipo -create "$SLICES"/* -output "$APP/Contents/MacOS/$APP_NAME"
+rm -rf "$SLICES"
 cp "$ICON_ICNS" "$APP/Contents/Resources/AppIcon.icns"
 ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 # Copy the app's SwiftPM resource bundles next to the executable's resources. Test bundles
