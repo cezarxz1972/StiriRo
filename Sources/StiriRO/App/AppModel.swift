@@ -778,14 +778,14 @@ final class AppModel {
         }
     }
 
-    /// Gives the memory freed by a burst of work back to macOS once the burst is over. Coalesced,
-    /// one short pass, no timer.
+    /// Gives the memory freed by a burst of work back to macOS: one short pass a few seconds after
+    /// the first call. Calls made meanwhile share it, so a long burst is trimmed while it runs.
     private func scheduleMemoryRelief() {
-        memoryReliefTask?.cancel()
-        memoryReliefTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .seconds(3), tolerance: .seconds(1))
-            guard !Task.isCancelled else { return }
-            MemoryRelief.releaseFreedPages()
+        guard memoryReliefTask == nil else { return }
+        memoryReliefTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4), tolerance: .seconds(1))
+            await Task.detached(priority: .utility) { _ = MemoryRelief.releaseFreedPages() }.value
+            self?.memoryReliefTask = nil
         }
     }
 
@@ -859,7 +859,10 @@ final class AppModel {
         enrichmentTask = Task { [weak self, enrichment] in
             await enrichment.setPaused(false, epoch: generation)
             while !Task.isCancelled {
-                await enrichment.drain(onBatch: { [weak self] found in await self?.applyAuthors(found) },
+                await enrichment.drain(onBatch: { [weak self] found in
+                                           await self?.applyAuthors(found)
+                                           await self?.scheduleMemoryRelief()
+                                       },
                                        onDates: { [weak self] found in await self?.applyDates(found) },
                                        onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused

@@ -9,7 +9,7 @@ import FoundationNetworking
 /// starts or before its decode. A download that has started always finishes into the disk cache, so
 /// losing focus or minimizing never leaves a half-loaded, permanently blank card.
 public actor ImagePipeline {
-    /// App-wide pipeline with a tight decoded-bitmap budget (12 MB / 32 thumbnails) so the
+    /// App-wide pipeline with a tight decoded-bitmap budget (25 MB / 80 thumbnails) so the
     /// whole app stays well under 100 MB while browsing.
     public static let shared = ImagePipeline(memory: MemoryImageCache(totalCostLimit: 25 * 1024 * 1024, countLimit: 80))
 

@@ -104,6 +104,8 @@ if launch; then
   check "dosarul apare și după repornire" ui exists "$FOLDER"
   shot 7-repornire
   memory "după repornire" restart
+  sleep 120   # the background page reads that follow a refresh have ended by now
+  memory "în repaus, la trei minute după repornire" rest
   vmmap -summary "$PID" > "$REPORT/vmmap-restart.txt" 2>&1
   # What fills the heap, by type and total size.
   heap -s -H -guessNonObjects "$PID" 2>&1 | head -120 > "$REPORT/heap-restart.txt"
