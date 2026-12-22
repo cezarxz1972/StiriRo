@@ -8,7 +8,7 @@ let strictSettings: [SwiftSetting] = [
 let package = Package(
     name: "StiriRO",
     defaultLocalization: "ro",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "StiriRO", targets: ["StiriRO"]),
         .library(name: "StiriCore", targets: ["StiriCore"]),
