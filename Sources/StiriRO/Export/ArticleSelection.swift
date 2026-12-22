@@ -125,7 +125,7 @@ struct SelectionBar: View {
         .buttonStyle(.bordered)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
+        .glassSurface(in: .capsule)
         .padding(.bottom, 18)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }

@@ -48,7 +48,7 @@ struct TodayView: View {
         } action: { newMetrics in
             metrics = newMetrics
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .softTopEdge()
         .background(Theme.canvas)
         .refreshable { await model.forceRefresh() }
     }

@@ -275,7 +275,7 @@ struct ReaderVideoSection: View {
                     .font(.system(size: 30, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 76, height: 76)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassSurface(in: .circle, interactive: true)
             }
             .contentShape(.rect)
         }
