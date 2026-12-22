@@ -60,6 +60,8 @@ shot 1-pornire
 check "fereastra principală se deschide" ui exists "Astăzi"
 sleep 35
 shot 2-dupa-un-minut
+SDK=$(vtool -show-build "$APP/Contents/MacOS/$PROCESS" | awk '$1 == "sdk" { print int($2); exit }')
+check "aspectul nou de macOS (SDK $SDK)" test "${SDK:-0}" -ge 26
 say "- articole salvate local: $(sql 'SELECT count(*) FROM articles')"
 sql "SELECT json_extract(json,'\$.source'), count(*) FROM articles GROUP BY 1" > "$REPORT/articles-by-source.txt"
 memory "după un minut" start
