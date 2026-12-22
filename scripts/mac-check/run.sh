@@ -87,6 +87,9 @@ for step in 1 2 3; do ui scroll 60; sleep 2; done
 shot 5-derulare
 memory "după derularea paginii" scroll
 ui scroll -400; sleep 1
+ui action "Mai multe opțiuni"; sleep 1
+shot 5b-meniu-card
+ui key 53; sleep 1
 ui press "Citește" || ui click 45 75   # the „Breaking acum" story, else the first card
 sleep 10
 shot 6-articol
@@ -141,10 +144,10 @@ for step in 1 2 3; do ui scroll 60; sleep 2; done
 ui scroll -400; sleep 1
 ui click 45 75; sleep 12
 heap -s -H "$PID" 2>&1 | head -90 > "$REPORT/heap-stacks.txt"
-malloc_history "$PID" -callTree -invert -collapseRecursion -ignoreThreads 2>/dev/null > "$REPORT/calltree-inverted.log"
-malloc_history "$PID" -callTree -collapseRecursion -ignoreThreads 2>/dev/null > "$REPORT/calltree.log"
-{ head -300 "$REPORT/calltree-inverted.log" | cut -c1-260; } > "$REPORT/stacks-inverted.txt"
-{ grep -E "StiriRO|StiriCore|SwiftSoup|NewsRo" "$REPORT/calltree.log" | head -350 | cut -c1-260; } > "$REPORT/stacks-app.txt"
+malloc_history "$PID" -callTree 2>/dev/null > "$REPORT/calltree.log"
+python3 scripts/mac-check/calltree.py "$REPORT/calltree.log" "$PROCESS" > "$REPORT/stacks.txt" 2>&1
+sed -n '/^Call graph/,$p' "$REPORT/calltree.log" | head -12 | cut -c1-200 >> "$REPORT/stacks.txt"
+rm -f "$REPORT/calltree.log"
 kill -9 "$PID"
 
 cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"*(N) "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
@@ -152,7 +155,7 @@ log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" 
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
 # The same evidence in the run's log, readable where artifacts cannot be downloaded.
-for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,stacks-*.txt,footprint-*.txt,errors.log}(N); do
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,stacks.txt,footprint-*.txt,errors.log}(N); do
   echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
 done
 for image in "$REPORT"/*.png(N); do
