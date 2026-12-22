@@ -66,7 +66,7 @@ memory "după un minut" start
 ui dump > "$REPORT/ui-start.txt" 2>&1
 
 echo "Smart folder…"
-ui press "Dosar inteligent nou" && eventually 10 ui exists "Salvează dosarul"
+ui press-end "Dosar inteligent nou" && eventually 10 ui exists "Salvează dosarul"
 sleep 1
 ui type "Nume" "$FOLDER"
 ui type "Interogare" "guvern"
@@ -85,9 +85,11 @@ for step in 1 2 3; do ui scroll 60; sleep 2; done
 shot 5-derulare
 memory "după derularea paginii" scroll
 ui scroll -400; sleep 1
-ui click 60 45; sleep 10
+ui press "Citește" || ui click 45 75   # the „Breaking acum" story, else the first card
+sleep 10
 shot 6-articol
 memory "cu un articol deschis" article
+ui dump > "$REPORT/ui-article.txt" 2>&1
 
 echo "Restart…"
 kill -0 "$PID" && osascript -e "tell application id \"$BUNDLE_ID\" to quit"
@@ -101,6 +103,7 @@ if launch; then
   shot 7-repornire
   memory "după repornire" restart
   vmmap -summary "$PID" > "$REPORT/vmmap-restart.txt" 2>&1
+  heap -s -H "$PID" 2>&1 | head -80 > "$REPORT/heap-restart.txt"
 else
   flunk "aplicația repornește"
 fi
@@ -110,7 +113,7 @@ log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" 
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
 # The same evidence in the run's log, readable where artifacts cannot be downloaded.
-for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,footprint-start.txt,errors.log}(N); do
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,footprint-start.txt,errors.log}(N); do
   echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
 done
 for image in "$REPORT"/*.png(N); do

@@ -265,6 +265,7 @@ final class AppModel {
     /// skips the optional invisible alert checks when the app is not active.
     private(set) var activity: ActivityState = .active
     @ObservationIgnored private var imageFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryReliefTask: Task<Void, Never>?
     /// System / display sleep state (window state is sampled from AppKit on each event).
     @ObservationIgnored private var visibility = AppVisibility()
     @ObservationIgnored private var idleDebounceTask: Task<Void, Never>?
@@ -462,6 +463,7 @@ final class AppModel {
         scheduleEntityIndexing()
         await reloadSourceHealth()
         await evaluateAlerts()
+        scheduleMemoryRelief()
     }
 
     /// Reads the passive health snapshots (no network).
@@ -558,6 +560,7 @@ final class AppModel {
         }
         scheduleEnrichment()
         await evaluateAlerts()
+        scheduleMemoryRelief()
     }
 
     var visibleWire: [WireItem] {
@@ -678,6 +681,7 @@ final class AppModel {
         Task.detached(priority: .utility) {
             await ImagePipeline.shared.cancelInFlightLoads()
             await ImagePipeline.shared.clearMemoryCache()
+            MemoryRelief.releaseFreedPages()
         }
         // A due cache cleanup runs at most once per interval, as one quick .utility pass.
         storage.appWentToBackground()
@@ -758,6 +762,18 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             await ImagePipeline.shared.clearMemoryCache()
             self?.imageFlushTask = nil
+            self?.scheduleMemoryRelief()
+        }
+    }
+
+    /// Gives the memory freed by a burst of work back to macOS once the burst is over. Coalesced,
+    /// one short pass, no timer.
+    private func scheduleMemoryRelief() {
+        memoryReliefTask?.cancel()
+        memoryReliefTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .seconds(3), tolerance: .seconds(1))
+            guard !Task.isCancelled else { return }
+            MemoryRelief.releaseFreedPages()
         }
     }
 
@@ -840,6 +856,7 @@ final class AppModel {
             }
             guard let self, self.enrichmentGeneration == generation else { return }
             self.enrichmentTask = nil
+            self.scheduleMemoryRelief()
         }
     }
 
