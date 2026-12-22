@@ -68,8 +68,9 @@ ui dump > "$REPORT/ui-start.txt" 2>&1
 echo "Smart folder…"
 ui press-end "Dosar inteligent nou" && eventually 10 ui exists "Salvează dosarul"
 sleep 1
-ui type "Nume" "$FOLDER"
-ui type "Interogare" "guvern"
+# The fields are known to accessibility by their example text.
+ui type "ex. Sănătate" "$FOLDER"
+ui type "ex. \"Ministerul" "guvern"
 sleep 1
 shot 3-dosar
 ui dump > "$REPORT/ui-folder.txt" 2>&1
@@ -78,6 +79,7 @@ in_db() { [[ $(sql "SELECT count(*) FROM smart_folders WHERE name = '$FOLDER' AN
 check "dosarul inteligent se salvează" eventually 10 in_db
 sleep 3
 shot 4-dosar-salvat
+ui press "Anulează" >/dev/null 2>&1   # only there when saving failed; it would block the next steps
 
 echo "Reading…"
 ui press "Astăzi"; sleep 3
