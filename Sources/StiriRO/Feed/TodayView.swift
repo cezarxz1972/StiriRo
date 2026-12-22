@@ -27,9 +27,7 @@ struct TodayView: View {
                     TopicResults(topic: topic, metrics: metrics)
                 } else if layout.isEmpty {
                     if model.quickFilters.isActive && !model.stories.isEmpty {
-                        ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
-                                               description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        FilteredOutState()
                     } else {
                         FeedPlaceholder(isLoading: model.isRefreshing)
                     }

@@ -1,26 +1,32 @@
+import AppKit
 import StiriCore
 import SwiftUI
 
 /// The "…" menu on every card: save, open in Safari, copy link.
+///
+/// The menu is built when it opens. A SwiftUI `Menu` builds its dozen items and their symbols for
+/// every card on the page, several times over where the footer tries more than one layout.
 struct StoryMenu: View {
     let article: Article
     @Environment(AppModel.self) private var model
+    @Environment(QuickLookController.self) private var quickLook: QuickLookController?
 
     var body: some View {
-        Menu {
-            StoryMenuItems(article: article)
-        } label: {
+        Button(action: open) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.secondary)
                 .frame(width: 26, height: 20)
                 .contentShape(.rect)
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Mai multe opțiuni")
+    }
+
+    private func open() {
+        let items = StoryMenuItems(article: article).environment(model).environment(quickLook)
+        NSHostingMenu(rootView: items).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 

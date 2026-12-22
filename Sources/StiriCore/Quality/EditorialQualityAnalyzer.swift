@@ -163,10 +163,11 @@ public enum EditorialQualityAnalyzer {
     // MARK: Density
 
     public static func density(of content: ExtractedArticle) -> FactualDensity {
-        let texts = content.blocks.compactMap { block -> String? in
+        let texts = content.blocks.flatMap { block -> [String] in
             switch block {
-            case .paragraph(let text), .listItem(let text), .quote(let text), .heading(let text): text
-            case .image: nil
+            case .paragraph, .listItem, .quote, .heading, .table, .callout: block.textParts
+            // A caption or somebody else's post is not the outlet's reporting.
+            case .image, .embedCard: []
             }
         }
         return density(text: texts.joined(separator: "\n"), quoteCount: QuoteExtractor.extract(from: content.blocks).count)

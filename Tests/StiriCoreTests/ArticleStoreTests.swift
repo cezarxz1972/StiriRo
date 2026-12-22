@@ -5,7 +5,7 @@ import Testing
 @Suite("Local storage")
 struct ArticleStoreTests {
     private func makeStore() throws -> ArticleStore {
-        let url = URL.temporaryDirectory.appending(path: "stiri-test-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-test-\(UUID().uuidString)/db.sqlite")
         return try ArticleStore(fileURL: url)
     }
 

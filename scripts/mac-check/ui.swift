@@ -4,6 +4,7 @@
 //   ui <pid> exists <text>               succeed when an element carries this text
 //   ui <pid> press <text>                press the first button / row with this text
 //   ui <pid> press-end <text>            click the right end of that element (the „+" of a section header)
+//   ui <pid> action <name>               perform the first accessibility action with this name
 //   ui <pid> type <field> <text>         focus the text field labelled <field> and type
 //   ui <pid> key <code> [cmd]            press a virtual key
 //   ui <pid> scroll <lines>              scroll in the middle of the main window
@@ -110,6 +111,21 @@ case "press-end":
     guard let (element, _) = find(arguments[3]), let rect = frame(element) else { fail("not found: \(arguments[3])") }
     print("press-end:", role(element), texts(element), rect)
     click(CGPoint(x: rect.maxX - 6, y: rect.midY))
+case "action":
+    var done = false
+    for window in (value(app, kAXWindowsAttribute) as [AXUIElement]?) ?? [] where !done {
+        done = walk(window) { element, _ in
+            var names: CFArray?
+            guard AXUIElementCopyActionNames(element, &names) == .success,
+                  let action = (names as? [String])?.first(where: { $0.contains(arguments[3]) }) else { return false }
+            print("action:", role(element), texts(element))
+            // An action that opens a menu only returns once the menu closes.
+            AXUIElementSetMessagingTimeout(element, 1)
+            AXUIElementPerformAction(element, action as CFString)
+            return true
+        }
+    }
+    if !done { fail("no action: \(arguments[3])") }
 case "type":
     guard let (element, _) = find(arguments[3], roles: ["AXTextField", "AXTextArea"]), let rect = frame(element) else { fail("no field: \(arguments[3])") }
     click(CGPoint(x: rect.maxX - 12, y: rect.midY))

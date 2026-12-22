@@ -59,7 +59,10 @@ public enum QuoteExtractor {
                 } else {
                     found = inner
                 }
-            case .heading, .image:
+            case .callout(_, let lines):
+                found = lines.flatMap { extract(fromText: $0, blockIndex: index) }
+            // A post shown in the article is its author's, not a statement to this outlet.
+            case .heading, .image, .table, .embedCard:
                 found = []
             }
             for quote in found where seen.insert(quote.id).inserted {

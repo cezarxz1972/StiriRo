@@ -26,6 +26,18 @@ for arch in ${=ARCHS:-arm64}; do
   swift build -c "$CONFIG" --arch "$arch" --product "$PRODUCT"
   BIN_DIR=$(swift build -c "$CONFIG" --arch "$arch" --show-bin-path)
   cp "$BIN_DIR/$PRODUCT" "$BUILD_DIR/slices/$arch"
+  # macOS picks the window's look (Liquid Glass or the older one) by the SDK version recorded in the
+  # binary. SwiftPM can record the minimum macOS there instead, so the real one is written.
+  slice="$BUILD_DIR/slices/$arch"
+  minimum=$(vtool -show-build "$slice" | awk '$1 == "minos" { print $2; exit }')
+  recorded=$(vtool -show-build "$slice" | awk '$1 == "sdk" { print $2; exit }')
+  sdk=$(xcrun --sdk macosx --show-sdk-version)
+  echo "→ $arch: minimum macOS $minimum, recorded SDK $recorded, building SDK $sdk"
+  if [[ "$recorded" != "$sdk" ]]; then
+    vtool -set-build-version macos "$minimum" "$sdk" -replace -output "$slice.sdk" "$slice"
+    mv "$slice.sdk" "$slice"
+    chmod +x "$slice"
+  fi
 done
 if [[ -n "$ICON_ICNS" ]]; then
   echo "→ Using local icon $ICON_ICNS"

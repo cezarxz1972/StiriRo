@@ -43,10 +43,11 @@ public struct CapReport: Sendable, Equatable {
 /// FTS5 external-content index over those columns, kept in sync by triggers, so the text is
 /// stored once. Raw HTML and images are never stored here.
 ///
-/// Recall: FTS5 prefix queries (`"term"*`) answer instantly; a substring pass (`LIKE '%term%'` on
-/// the folded columns) then adds the rows that match only mid-word, so partial words and short
-/// letter sequences never return zero results. All queries run in SQLite with LIMIT/OFFSET:
-/// nothing ever loads the whole index into memory.
+/// Recall: FTS5 prefix queries (`"term"*`) answer instantly; a second pass finds the indexed words
+/// that contain the term anywhere (`articles_vocab`, the index's own word list) and matches those,
+/// so partial words and short letter sequences never return zero results. No query reads the
+/// article table row by row, and all of them run in SQLite with LIMIT/OFFSET: nothing ever loads
+/// the whole index into memory.
 extension ArticleStore {
     /// Default byte cap for the database (Settings can change it via `StorageBudget`).
     public static let defaultDatabaseCap = 35 * 1024 * 1024
@@ -138,6 +139,34 @@ extension ArticleStore {
         }
     }
 
+    // MARK: Schema (v7)
+
+    static func addQueryIndexes(_ db: SQLiteDatabase) throws {
+        try db.transaction {
+            for (name, columns) in [
+                ("catalog_outlet", "catalog(outlet, published)"), ("articles_source", "articles(source)"),
+                ("saved_date", "saved(date)"), ("history_date", "history(date)"), ("extracted_date", "extracted(date)"),
+                ("authors_checked", "authors(checked)"), ("sent_alerts_sent", "sent_alerts(sent)"),
+            ] {
+                try db.execute("CREATE INDEX IF NOT EXISTS \(name) ON \(columns)")
+            }
+            try db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS articles_vocab USING fts5vocab('articles_fts', 'row')")
+        }
+    }
+
+    // MARK: Integrity
+
+    /// `PRAGMA quick_check`: true when the file is structurally sound (no index cross-check, so
+    /// it stays fast on a full database).
+    public func isHealthy() -> Bool {
+        ((try? db.query("PRAGMA quick_check(1)") { $0.text(0) }) ?? []) == ["ok"]
+    }
+
+    /// Whether the full-text index agrees with the article table.
+    public func isSearchIndexConsistent() -> Bool {
+        (try? db.execute("INSERT INTO articles_fts(articles_fts, rank) VALUES ('integrity-check', 1)")) != nil
+    }
+
     // MARK: Folding
 
     /// Folded, lowercase text with single spaces ("Ședința de Guvern" → "sedinta de guvern").
@@ -224,6 +253,17 @@ extension ArticleStore {
 
     // MARK: Search
 
+    /// Words tried for one mid-word term; only one or two letters ever match more.
+    static let vocabularyLimit = 400
+
+    /// `"term"*` or any indexed word that contains `term`.
+    private func anywhereExpression(_ term: String) -> String {
+        let words = (try? db.query("SELECT term FROM articles_vocab WHERE term LIKE ? LIMIT \(Self.vocabularyLimit)",
+                                   [.text("%_\(term)%")]) { $0.text(0) }) ?? []
+        let inside = words.map { "\"\($0)\"" }
+        return "(" + (["\"\(term)\"*"] + inside).joined(separator: " OR ") + ")"
+    }
+
     /// Paged local search over the index: FTS5 prefix matches first (ranked: headline phrase,
     /// author, bm25 with headline weight, then newest), then mid-word substring matches.
     /// Every query word must appear in some searched column (AND).
@@ -236,15 +276,11 @@ extension ArticleStore {
         case .title: columns = ["title_norm"]
         case .author: columns = ["author_norm"]
         }
-        let prefixQuery = terms.map { "\"\($0)\"*" }.joined(separator: " ")
-        let match = query.mode == .all ? prefixQuery : "{\(columns[0])} : (\(prefixQuery))"
-
-        var values: [SQLiteDatabase.Value] = [.text(match)]
-        // Substring pass: each term in at least one searched column.
-        let like = terms.map { term -> String in
-            values += columns.map { _ in .text("%\(term)%") }
-            return "(" + columns.map { "c.\($0) LIKE ?" }.joined(separator: " OR ") + ")"
-        }.joined(separator: " AND ")
+        let scope = query.mode == .all ? "" : "{\(columns[0])} : "
+        let prefixQuery = scope + "(" + terms.map { "\"\($0)\"*" }.joined(separator: " ") + ")"
+        // Second pass: the same words, also where they sit inside a longer indexed word.
+        let anywhereQuery = scope + "(" + terms.map(anywhereExpression).joined(separator: " AND ") + ")"
+        var values: [SQLiteDatabase.Value] = [.text(prefixQuery), .text(anywhereQuery)]
 
         var filter = ""
         if !query.sources.isEmpty {
@@ -272,8 +308,8 @@ extension ArticleStore {
             hits AS (
                 SELECT r, 0 AS tier, rank FROM fts
                 UNION ALL
-                SELECT c.rowid AS r, 1 AS tier, 0.0 AS rank FROM catalog c
-                WHERE c.rowid NOT IN (SELECT r FROM fts) AND \(like)
+                SELECT rowid AS r, 1 AS tier, 0.0 AS rank FROM articles_fts
+                WHERE articles_fts MATCH ? AND rowid NOT IN (SELECT r FROM fts)
             )
             SELECT c.json, c.title_norm || ' ' || c.summary_norm || ' ' || c.author_norm, c.body_text
             FROM hits h JOIN catalog c ON c.rowid = h.r
@@ -304,17 +340,16 @@ extension ArticleStore {
     public func countIndex(_ query: SearchQuery) -> [NewsSource: Int] {
         let terms = SearchMatcher.terms(query.text)
         guard !terms.isEmpty else { return [:] }
-        let columns: [String] = switch query.mode {
-        case .all: Self.searchColumns
-        case .title: ["title_norm"]
-        case .author: ["author_norm"]
+        let scope = switch query.mode {
+        case .all: ""
+        case .title: "{title_norm} : "
+        case .author: "{author_norm} : "
         }
-        var values: [SQLiteDatabase.Value] = []
-        let like = terms.map { term -> String in
-            values += columns.map { _ in .text("%\(term)%") }
-            return "(" + columns.map { "\($0) LIKE ?" }.joined(separator: " OR ") + ")"
-        }.joined(separator: " AND ")
-        let rows = (try? db.query("SELECT outlet, count(*) FROM catalog WHERE \(like) GROUP BY outlet", values) { row -> (NewsSource, Int)? in
+        let match = scope + "(" + terms.map(anywhereExpression).joined(separator: " AND ") + ")"
+        let rows = (try? db.query("""
+            SELECT c.outlet, count(*) FROM articles_fts f JOIN catalog c ON c.rowid = f.rowid
+            WHERE articles_fts MATCH ? GROUP BY c.outlet
+            """, [.text(match)]) { row -> (NewsSource, Int)? in
             guard let source = row.text(0).flatMap(NewsSource.init(rawValue:)) else { return nil }
             return (source, Int(row.double(1)))
         }) ?? []
@@ -375,8 +410,8 @@ extension ArticleStore {
         stripped += db.changes()
         // The rich extracted cache follows the same bound (saved stories keep theirs).
         try? db.execute("""
-            DELETE FROM extracted WHERE id NOT IN (SELECT id FROM saved)
-                AND id NOT IN (SELECT id FROM extracted ORDER BY date DESC LIMIT \(Self.unsavedBodyLimit))
+            DELETE FROM extracted WHERE id IN (SELECT id FROM extracted ORDER BY date DESC LIMIT -1 OFFSET \(Self.unsavedBodyLimit))
+                AND id NOT IN (SELECT id FROM saved)
             """)
         return stripped
     }

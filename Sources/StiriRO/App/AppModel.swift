@@ -33,7 +33,11 @@ final class AppModel {
         didSet {
             guard searchText != oldValue else { return }
             search.update(text: searchText)
-            if !searchText.isEmpty { isWorkspaceVisible = false }
+            // Results show on the page under the reader: typing a new search leaves the article.
+            if !searchText.isEmpty {
+                isWorkspaceVisible = false
+                if !path.isEmpty { path.removeAll() }
+            }
             articleSelection.end()
             updateBriefingActivity()
         }
@@ -46,7 +50,13 @@ final class AppModel {
     let search: SearchModel
     /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
     private(set) var findRequest = 0
-    func requestFind() { findRequest += 1 }
+    /// ⌘F: in the open article, or the app's search when no article is open.
+    func requestFind() {
+        if currentArticle == nil { requestSearch() } else { findRequest += 1 }
+    }
+    /// Bumped by ⌘K; the window shows its sidebar and focuses the search field.
+    private(set) var searchRequest = 0
+    func requestSearch() { searchRequest += 1 }
 
     // MARK: Reader tabs (see AppModel+Tabs)
 
@@ -123,7 +133,7 @@ final class AppModel {
     private(set) var saved: [LibraryEntry] = []
     private(set) var history: [LibraryEntry] = []
     var savedIDs: Set<String> = []
-    /// Articles marked read (persisted per canonical URL, newest 1,000).
+    /// Articles marked read (persisted per canonical URL, newest `ArticleStore.readLimit`).
     private(set) var readIDs: Set<String> = [] {
         didSet { if quickFilters.hideRead && readIDs != oldValue { applyFilters() } }
     }
@@ -244,6 +254,8 @@ final class AppModel {
     let contentService: ArticleContentService
     /// Disk usage, storage cap and automatic cache cleanup (Settings › Stocare).
     let storage: StorageModel
+    /// Backup file export / import (Settings › Sincronizare & Backup).
+    let backup = BackupModel()
     private let feedService: FeedService
     private let rankingService = RankingService()
     let defaults = UserDefaults.standard
@@ -602,7 +614,7 @@ final class AppModel {
     }
 
     /// Live clocks (Latest ages) tick only while the app is active, its window visible and
-    /// focused, and Low Power Mode is off.
+    /// focused.
     private(set) var clocksRunning = true
 
     /// Focus / key-window changes (not visibility): Latest auto-refresh and the live clocks.
@@ -766,14 +778,14 @@ final class AppModel {
         }
     }
 
-    /// Gives the memory freed by a burst of work back to macOS once the burst is over. Coalesced,
-    /// one short pass, no timer.
+    /// Gives the memory freed by a burst of work back to macOS: one short pass a few seconds after
+    /// the first call. Calls made meanwhile share it, so a long burst is trimmed while it runs.
     private func scheduleMemoryRelief() {
-        memoryReliefTask?.cancel()
-        memoryReliefTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .seconds(3), tolerance: .seconds(1))
-            guard !Task.isCancelled else { return }
-            MemoryRelief.releaseFreedPages()
+        guard memoryReliefTask == nil else { return }
+        memoryReliefTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4), tolerance: .seconds(1))
+            await Task.detached(priority: .utility) { _ = MemoryRelief.releaseFreedPages() }.value
+            self?.memoryReliefTask = nil
         }
     }
 
@@ -847,7 +859,10 @@ final class AppModel {
         enrichmentTask = Task { [weak self, enrichment] in
             await enrichment.setPaused(false, epoch: generation)
             while !Task.isCancelled {
-                await enrichment.drain(onBatch: { [weak self] found in await self?.applyAuthors(found) },
+                await enrichment.drain(onBatch: { [weak self] found in
+                                           await self?.applyAuthors(found)
+                                           await self?.scheduleMemoryRelief()
+                                       },
                                        onDates: { [weak self] found in await self?.applyDates(found) },
                                        onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
@@ -902,6 +917,16 @@ final class AppModel {
             cachedArticles = cachedArticles.map { article in
                 found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
             }
+        }
+        // A Latest row that only knew its day takes its place at the exact time.
+        if wire.contains(where: { !$0.hasTime && (found[$0.id]?.precision ?? .unknown) > .day }) {
+            wire = LatestWire.sortNewestFirst(wire.map { item in
+                guard !item.hasTime, let date = found[item.id], date.precision > .day else { return item }
+                var copy = item
+                copy.timestamp = date.date
+                copy.hasTime = true
+                return copy
+            })
         }
         dateEdition.applyDates(found)
         briefing.applyDates(found)
@@ -1102,6 +1127,7 @@ final class AppModel {
 
     func story(containing article: Article) -> RankedStory? {
         stories.first { story in story.allArticles.contains { $0.id == article.id } }
+            ?? dateEdition.stories.first { story in story.allArticles.contains { $0.id == article.id } }
     }
 
     /// The article in front: the active tab's (in the tab workspace) or the pushed reader's.
@@ -1175,6 +1201,60 @@ final class AppModel {
         saved = await store.savedEntries()
         history = await store.historyEntries()
         savedIDs = Set(saved.map(\.id))
+    }
+
+    // MARK: Backup
+
+    var backupSettings: NewsBackup.Settings {
+        var settings = NewsBackup.Settings()
+        settings.refreshIntervalMinutes = refreshInterval.rawValue
+        settings.theme = "system"
+        settings.readerFontScale = readerFontScale
+        settings.hideNoise = hideNoise
+        settings.disabledSources = (defaults.stringArray(forKey: Keys.disabledSources) ?? []).sorted()
+        settings.maxStorageMB = storage.limit.rawValue
+        settings.autoClearInterval = storage.interval.rawValue
+        settings.quickFilters = .init(hardNewsOnly: quickFilters.hardNewsOnly, hideRead: quickFilters.hideRead, hideClickbait: quickFilters.hideClickbait)
+        return settings
+    }
+
+    /// Applies an already checked backup, then shows it everywhere: library, read marks, sources
+    /// (with their first articles and logos), alert rules and, when replacing, settings.
+    func restore(_ file: NewsBackup, mode: BackupImportMode) async throws -> BackupImportResult {
+        guard let store else { throw BackupError.database }
+        let result = try await store.importBackup(file, mode: mode)
+        await customSources.load()
+        customSources.onChange?([], [])
+        readIDs = await store.readIDs()
+        await reloadLibrary()
+        await loadSmartFolders()
+        alertSettings = file.alerts.applied(to: alertSettings, mode: mode, sourceIDs: result.sourceIDs)
+        if mode == .replaceSettings {
+            apply(file.settings, sourceIDs: result.sourceIDs)
+            // Turning alerts on may ask for the system's permission.
+            if file.alerts.isEnabled != alertSettings.isEnabled { await setAlertsEnabled(file.alerts.isEnabled) }
+        }
+        Task {
+            await customSources.fetchMissingLogos()
+            if result.sourcesAdded > 0 { await refresh() }
+        }
+        return result
+    }
+
+    private func apply(_ settings: NewsBackup.Settings, sourceIDs: [String: String]) {
+        if let value = settings.refreshIntervalMinutes.flatMap(RefreshInterval.init(rawValue:)) { refreshInterval = value }
+        if let value = settings.readerFontScale, value.isFinite { readerFontScale = min(max(value, 0.8), 1.6) }
+        if let value = settings.hideNoise { hideNoise = value }
+        if let value = settings.maxStorageMB.flatMap(StorageLimit.init(rawValue:)) { storage.limit = value }
+        if let value = settings.autoClearInterval.flatMap(AutoClearInterval.init(rawValue:)) { storage.interval = value }
+        if let value = settings.quickFilters {
+            quickFilters = QuickFilters(hardNewsOnly: value.hardNewsOnly, hideRead: value.hideRead, hideClickbait: value.hideClickbait ?? quickFilters.hideClickbait)
+        }
+        if let disabled = settings.disabledSources {
+            let all = Set(allSources)
+            let visible = all.subtracting(disabled.compactMap { NewsSource(rawValue: sourceIDs[$0] ?? $0) })
+            if !visible.isEmpty { enabledSources = visible }
+        }
     }
 
     func openInSafari(_ article: Article) {

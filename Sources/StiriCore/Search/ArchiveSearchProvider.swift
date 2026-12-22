@@ -216,9 +216,13 @@ public enum WordPressPostsParser {
             let summary = ((post["excerpt"] as? [String: Any])?["rendered"] as? String).map(HTMLText.plainText) ?? ""
             let published: Date
             var precision = DatePrecision.second
-            if let gmt = post["date_gmt"] as? String, let date = RomanianDateParser.date(from: gmt + "Z") {
+            let local = post["date"] as? String
+            let gmt = post["date_gmt"] as? String
+            // Posts HotNews migrated in 2024 carry the local time in `date_gmt` too; read as UTC
+            // they would show two or three hours late.
+            if let gmt, !(source == .hotnews && gmt == local), let date = RomanianDateParser.date(from: gmt + "Z") {
                 published = date
-            } else if let date = (post["date"] as? String).flatMap(RomanianDateParser.date(from:)) {
+            } else if let date = local.flatMap(RomanianDateParser.date(from:)) {
                 published = date
             } else {
                 published = now

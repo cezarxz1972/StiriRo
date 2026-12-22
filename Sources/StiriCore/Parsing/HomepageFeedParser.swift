@@ -36,11 +36,23 @@ public enum HomepageFeedParser {
     /// Longest visible text of any `<a href="URL">…</a>` and where it is, keyed by absolute URL.
     static func anchorTitles(html: String, source: NewsSource) -> [String: (text: String, location: String.Index)] {
         var titles: [String: (text: String, location: String.Index)] = [:]
+        var headings = Set<String>()
         for match in html.matches(of: /<a\b[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/.dotMatchesNewlines()) {
             guard let url = URL(string: String(match.output.1), relativeTo: source.homepageURL)?.absoluteURL else { continue }
             // Widgets glue the time onto the headline ("21:55 Titlu", "Titlu 21:37").
-            let text = ListingTitle.clean(HTMLText.plainText(String(match.output.2)))
-            guard !text.isEmpty, text.count > (titles[url.absoluteString]?.text.count ?? 0) else { continue }
+            let inner = match.output.2
+            // A whole card inside one link (Știrile ProTV) also holds the photo credit and the
+            // date: its heading is the headline, and no longer text replaces it.
+            if let heading = inner.firstMatch(of: /<h[1-4]\b[^>]*>(.*?)<\/h[1-4]>/.dotMatchesNewlines().ignoresCase()) {
+                let text = ListingTitle.clean(HTMLText.plainText(String(heading.output.1)))
+                if text.count >= 15 {
+                    if headings.insert(url.absoluteString).inserted { titles[url.absoluteString] = (text, match.range.lowerBound) }
+                    continue
+                }
+            }
+            let text = ListingTitle.clean(HTMLText.plainText(String(inner)))
+            guard !text.isEmpty, !headings.contains(url.absoluteString),
+                  text.count > (titles[url.absoluteString]?.text.count ?? 0) else { continue }
             titles[url.absoluteString] = (text, match.range.lowerBound)
         }
         return titles
@@ -56,22 +68,18 @@ public enum HomepageFeedParser {
     static func stampDate(in text: Substring) -> String? {
         guard let match = text.firstMatch(of: /(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})/) else { return nil }
         let (_, day, month, year, hour, minute) = match.output
-        return "\(year)-\(month)-\(day)T\(hour):\(minute):00\(romaniaOffset)"
+        // Bucharest offset of that day, not today's: a summer stamp read in winter stays exact.
+        return RomanianDateParser.date(from: "\(year)-\(month)-\(day)T\(hour):\(minute)")?.ISO8601Format()
     }
 
-    /// Noon on the date embedded in the URL (…/2026/12/12/…).
+    /// The day embedded in the URL (…/2026/12/12/…), without a time: it must never pass for an
+    /// exact publication hour.
     static func urlDate(_ url: String) -> String? {
         guard let match = url.firstMatch(of: /\/(\d{4})\/(\d{2})\/(\d{2})\//) else { return nil }
-        return "\(match.output.1)-\(match.output.2)-\(match.output.3)T12:00:00\(romaniaOffset)"
+        return "\(match.output.1)-\(match.output.2)-\(match.output.3)"
     }
 
     private static func section(of url: String) -> String? {
         URL(string: url)?.pathComponents.dropFirst().first
-    }
-
-    /// Romania's current UTC offset (EET/EEST).
-    private static var romaniaOffset: String {
-        let seconds = TimeZone(identifier: "Europe/Bucharest")?.secondsFromGMT() ?? 7200
-        return String(format: "+%02d:%02d", seconds / 3600, (seconds % 3600) / 60)
     }
 }

@@ -60,6 +60,8 @@ shot 1-pornire
 check "fereastra principală se deschide" ui exists "Astăzi"
 sleep 35
 shot 2-dupa-un-minut
+SDK=$(vtool -show-build "$APP/Contents/MacOS/$PROCESS" | awk '$1 == "sdk" { print int($2); exit }')
+check "aspectul nou de macOS (SDK $SDK)" test "${SDK:-0}" -ge 26
 say "- articole salvate local: $(sql 'SELECT count(*) FROM articles')"
 sql "SELECT json_extract(json,'\$.source'), count(*) FROM articles GROUP BY 1" > "$REPORT/articles-by-source.txt"
 memory "după un minut" start
@@ -87,10 +89,14 @@ for step in 1 2 3; do ui scroll 60; sleep 2; done
 shot 5-derulare
 memory "după derularea paginii" scroll
 ui scroll -400; sleep 1
+ui action "Mai multe opțiuni"; sleep 1
+shot 5b-meniu-card
+ui key 53; sleep 1
 ui press "Citește" || ui click 45 75   # the „Breaking acum" story, else the first card
 sleep 10
 shot 6-articol
 memory "cu un articol deschis" article
+heap -s -H -guessNonObjects "$PID" 2>&1 | head -80 > "$REPORT/heap-article.txt"
 ui dump > "$REPORT/ui-article.txt" 2>&1
 
 echo "Restart…"
@@ -104,18 +110,57 @@ if launch; then
   check "dosarul apare și după repornire" ui exists "$FOLDER"
   shot 7-repornire
   memory "după repornire" restart
+  sleep 120   # the background page reads that follow a refresh have ended by now
+  memory "în repaus, la trei minute după repornire" rest
   vmmap -summary "$PID" > "$REPORT/vmmap-restart.txt" 2>&1
-  heap -s -H "$PID" 2>&1 | head -80 > "$REPORT/heap-restart.txt"
+  # What fills the heap, by type and total size.
+  heap -s -H -guessNonObjects "$PID" 2>&1 | head -120 > "$REPORT/heap-restart.txt"
 else
   flunk "aplicația repornește"
 fi
+
+# Reading the window's accessibility tree, as the steps above do, makes SwiftUI build and keep it,
+# so the figures that count for a reader without VoiceOver come from a start that never reads it.
+quit() { osascript -e "tell application id \"$BUNDLE_ID\" to quit"; eventually 20 stopped || kill -9 "$PID" }
+echo "Without accessibility…"
+quit
+if launch; then
+  sleep 60
+  memory "fără accesibilitate, după un minut" plain-start
+  for step in 1 2 3; do ui scroll 60; sleep 2; done
+  sleep 6
+  memory "fără accesibilitate, după derulare" plain-scroll
+  ui scroll -400; sleep 1
+  ui click 45 75; sleep 12
+  shot 8-articol-fara-accesibilitate
+  memory "fără accesibilitate, cu un articol deschis" plain-article
+  ui scroll 200; sleep 2
+  shot 9-sfarsit-articol
+  memory "fără accesibilitate, la capătul articolului" plain-article-end
+  quit
+fi
+
+# Who allocated what is still in use. Recording the call stacks costs memory: no figures from here.
+echo "Call stacks…"
+MallocStackLogging=lite "$APP/Contents/MacOS/$PROCESS" >/dev/null 2>&1 &
+PID=$!
+sleep 45
+for step in 1 2 3; do ui scroll 60; sleep 2; done
+ui scroll -400; sleep 1
+ui click 45 75; sleep 12
+heap -s -H "$PID" 2>&1 | head -90 > "$REPORT/heap-stacks.txt"
+malloc_history "$PID" -callTree 2>/dev/null > "$REPORT/calltree.log"
+python3 scripts/mac-check/calltree.py "$REPORT/calltree.log" "$PROCESS" > "$REPORT/stacks.txt" 2>&1
+sed -n '/^Call graph/,$p' "$REPORT/calltree.log" | head -12 | cut -c1-200 >> "$REPORT/stacks.txt"
+rm -f "$REPORT/calltree.log"
+kill -9 "$PID"
 
 cp "$HOME"/Library/Logs/DiagnosticReports/"$PROCESS"*(N) "$REPORT/" 2>/dev/null && flunk "macOS a înregistrat o blocare (vezi raportul)"
 log show --last 10m --predicate "process == \"$PROCESS\" AND messageType >= 16" --style compact 2>/dev/null | tail -300 > "$REPORT/errors.log"
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
 # The same evidence in the run's log, readable where artifacts cannot be downloaded.
-for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,footprint-start.txt,errors.log}(N); do
+for file in "$REPORT"/{ui-*.txt,articles-by-source.txt,vmmap-*.txt,heap-*.txt,stacks.txt,footprint-*.txt,errors.log}(N); do
   echo "::group::${file:t}"; head -400 "$file"; echo "::endgroup::"
 done
 for image in "$REPORT"/*.png(N); do

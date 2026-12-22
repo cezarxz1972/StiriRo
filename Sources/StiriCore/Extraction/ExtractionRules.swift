@@ -30,7 +30,7 @@ struct ExtractionRules: Sendable {
                 body: ["article.cnt", ".center-cnt"],
                 author: [".article-autor a", ".headline-link"],
                 remove: [
-                    ".lista-linkuri-in-article", ".linkuri-in-article", ".small-news", ".share-nav", ".space-all",
+                    ".lista-linkuri-in-article", ".linkuri-in-article", ".small-news", ".menu-summary", ".share-nav", ".space-all",
                     ".header-cnt", ".headline-author", "[class*=autor-item]", "[class*=autor-info]",
                 ]
             )
@@ -53,20 +53,18 @@ struct ExtractionRules: Sendable {
                 lead: [],
                 body: [".article-single-content", ".entry-content"],
                 author: [".author-name", "a[href*=/author/]", "[rel=author]"],
-                remove: [".hn-related", ".wp-block-embed", "[class*=hn2-as]"]
+                remove: [".hn-related", "[class*=hn2-as]"]
             )
-        case nil:
-            ExtractionRules(lead: [], body: ["article", "main"], author: ["[rel=author]", ".author"], remove: [])
         default:
-            // Custom RSS sources: the common WordPress / news-theme containers, most specific
+            // Custom RSS sources and unknown sites: the common WordPress / news-theme containers, most specific
             // first, then the generic `article` / `main` the block walker already handles.
             ExtractionRules(
                 lead: [".entry-summary", ".article-lead", ".lead"],
-                body: [".entry-content", ".post-content", ".article-content", ".article-body", ".single-content",
+                body: [".single__text", ".entry-content", ".post-content", ".article-content", ".article-body", ".single-content",
                        "[itemprop=articleBody]", "article", "main"],
                 author: [".author-name", "[rel=author]", ".byline a", ".byline", "a[href*=/author/]", "a[href*=/autor/]",
                          ".post-author", ".author"],
-                remove: [".wp-block-embed", ".jp-relatedposts", ".sharedaddy", ".yarpp-related"]
+                remove: [".single__summary", ".jp-relatedposts", ".sharedaddy", ".yarpp-related"]
             )
         }
     }
@@ -89,5 +87,6 @@ struct ExtractionRules: Sendable {
         "[class*=google-news]", "[class*=gnews]", "[class*=whatsapp]", "[class*=telegram]", "[class*=app-download]",
         "[class*=copyright]", "[class*=disclaimer]", "[class*=author-box]", "[class*=author-bio]", "[class*=avatar]",
         ".twitter-tweet:not(:has(p))", ".instagram-media:not(:has(p))", ".tiktok-embed:not(:has(p))", ".fb-post",
+        ".wp-embedded-content", ".is-type-wp-embed",
     ]
 }

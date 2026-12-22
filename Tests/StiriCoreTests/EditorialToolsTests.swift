@@ -117,7 +117,7 @@ struct AlertTests {
 
     @Test("Sent alerts are deduplicated by canonical URL in SQLite; settings persist")
     func deduplication() async throws {
-        let store = try ArticleStore(fileURL: URL.temporaryDirectory.appending(path: "stiri-alerts-\(UUID().uuidString)/db.sqlite"))
+        let store = try ArticleStore(fileURL: TestFolder.root.appending(path: "stiri-alerts-\(UUID().uuidString)/db.sqlite"))
         #expect(await store.claimUnsentAlerts(["a", "b", "a"]) == ["a", "b"])
         #expect(await store.claimUnsentAlerts(["b", "c"]) == ["c"])
         #expect(await store.sentAlertIDs(among: ["a", "z"]) == ["a"])
@@ -289,7 +289,7 @@ struct QuickFilterTests {
 @Suite("Read state and citations")
 struct ReadStateAndCitationTests {
     private func makeStore() throws -> (ArticleStore, URL) {
-        let url = URL.temporaryDirectory.appending(path: "stiri-reads-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-reads-\(UUID().uuidString)/db.sqlite")
         return (try ArticleStore(fileURL: url), url)
     }
 
@@ -326,7 +326,7 @@ struct ReadStateAndCitationTests {
 
     @Test("Migration keeps existing data and seeds read markers from history")
     func migration() async throws {
-        let url = URL.temporaryDirectory.appending(path: "stiri-migrate-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-migrate-\(UUID().uuidString)/db.sqlite")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let article = make("Citit înainte de actualizare", at: bucharest(8))
         do {

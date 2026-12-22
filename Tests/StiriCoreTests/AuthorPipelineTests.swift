@@ -25,7 +25,7 @@ extension ArticleStore {
 @Suite("Author write-back, enrichment queue and search sync")
 struct AuthorPipelineTests {
     static func makeStore() throws -> (ArticleStore, URL) {
-        let url = URL.temporaryDirectory.appending(path: "stiri-authors-\(UUID().uuidString)/db.sqlite")
+        let url = TestFolder.root.appending(path: "stiri-authors-\(UUID().uuidString)/db.sqlite")
         return (try ArticleStore(fileURL: url), url)
     }
 

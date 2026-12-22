@@ -93,7 +93,7 @@ public enum LogoProcessor {
         let isWide = Double(image.width) / Double(max(1, image.height)) > 1.6
         guard drawn else { return (LogoAppearance(isWide: isWide), nil) }
         var transparent = 0, opaque = 0
-        var luminance = 0.0
+        var lostOnDark = 0, lostOnLight = 0
         var red = 0.0, green = 0.0, blue = 0.0, saturatedCount = 0.0
         for index in stride(from: 0, to: pixels.count, by: 4) {
             let alpha = Double(pixels[index + 3]) / 255
@@ -103,7 +103,9 @@ public enum LogoProcessor {
             // Un-premultiply.
             let r = Double(pixels[index]) / 255 / alpha, g = Double(pixels[index + 1]) / 255 / alpha, b = Double(pixels[index + 2]) / 255 / alpha
             let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            luminance += lum
+            let relative = Contrast.luminance(red: r, green: g, blue: b)
+            if Contrast.ratio(relative, Contrast.darkCard) < 2 { lostOnDark += 1 }
+            if Contrast.ratio(relative, 1) < 1.5 { lostOnLight += 1 }
             let maxC = max(r, g, b), minC = min(r, g, b)
             let saturation = maxC == 0 ? 0 : (maxC - minC) / maxC
             if saturation > 0.35, lum > 0.12, lum < 0.85 {
@@ -112,10 +114,11 @@ public enum LogoProcessor {
         }
         let total = Double(side * side)
         let hasTransparentBackground = Double(transparent) / total > 0.2
-        let meanLuminance = opaque > 0 ? luminance / Double(opaque) : 0.5
+        // Counted per pixel, not averaged: black lettering next to a bright symbol still needs a plate.
+        func isMuch(_ count: Int) -> Bool { opaque > 0 && Double(count) / Double(opaque) > 0.3 }
         let appearance = LogoAppearance(
-            isDarkArtwork: hasTransparentBackground && meanLuminance < 0.32,
-            isLightArtwork: hasTransparentBackground && meanLuminance > 0.82,
+            isDarkArtwork: hasTransparentBackground && isMuch(lostOnDark),
+            isLightArtwork: hasTransparentBackground && isMuch(lostOnLight),
             isWide: isWide)
         var accent: String?
         if saturatedCount >= Double(max(4, opaque / 20)) {

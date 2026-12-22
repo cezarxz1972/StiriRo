@@ -192,6 +192,18 @@ final class CustomSourcesModel {
         show("Logo actualizat pentru „\(source.name)”.")
     }
 
+    /// Logos of restored sources: a backup carries their address, not the picture.
+    func fetchMissingLogos() async {
+        let missing = sources.filter { $0.logoFilename == nil }
+        guard !missing.isEmpty else { return }
+        let discovery = discovery
+        let updated = await AsyncLimiter.map(missing, limit: FeedService.customConcurrency) { [weak self] source in
+            let candidates = await discovery.logoCandidates(for: source)
+            return await self?.attachLogo(to: source, candidates: candidates) ?? source
+        }
+        for source in updated where source.logoFilename != nil { save(source, activeSetChanged: false) }
+    }
+
     // MARK: Delete
 
     /// Removes the definition and its logo file; with `removeArticles`, also its unsaved cached

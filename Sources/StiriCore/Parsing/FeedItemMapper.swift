@@ -24,7 +24,9 @@ public enum FeedItemMapper {
                 ?? ThumbnailExtractor.firstImage(in: (item.contentEncoded.isEmpty ? item.description : item.contentEncoded)[...], base: url)
             // Clamp future dates (timezone mistakes) to now. No date at all is kept as "unknown":
             // the time it was fetched is only a sort key, never shown as a publication time.
-            let parsed = dates.date(from: item.pubDate)
+            // A bare "2026-12-20" (taken from the URL) is only a day.
+            let dayOnly = item.pubDate.wholeMatch(of: /\d{4}-\d{2}-\d{2}/) != nil
+            let parsed = dayOnly ? RomanianDateParser.date(from: item.pubDate) : dates.date(from: item.pubDate)
             let published = min(parsed ?? now, now)
 
             result.append(Article(
@@ -39,7 +41,7 @@ public enum FeedItemMapper {
                 rawCategory: raw,
                 isNoise: NoiseFilter.isNoise(title: title, rawCategory: raw, url: url),
                 author: AuthorNormalizer.normalize(item.author),
-                datePrecision: parsed == nil ? .unknown : .second
+                datePrecision: parsed == nil ? .unknown : (dayOnly ? .day : .second)
             ))
         }
         return result

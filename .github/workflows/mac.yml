@@ -25,7 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Unit tests
-        run: swift test
+        run: swift test --skip DatabaseBenchmarkTests
+      # On its own: it keeps a core busy for half a minute, which starves the tests with short time limits.
+      - name: Database tests at 20,000 articles
+        run: swift test --filter DatabaseBenchmarkTests
 
   app:
     runs-on: xcode-27

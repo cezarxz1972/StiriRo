@@ -548,13 +548,13 @@ struct CustomSourcesTests {
     // MARK: Persistence & search
 
     private func makeStore() throws -> ArticleStore {
-        try ArticleStore(fileURL: URL.temporaryDirectory.appending(path: "stiri-custom-\(UUID().uuidString)/db.sqlite"))
+        try ArticleStore(fileURL: TestFolder.root.appending(path: "stiri-custom-\(UUID().uuidString)/db.sqlite"))
     }
 
-    @Test("SQLite: schema v6, upsert / edit / delete of custom sources; built-in rows untouched")
+    @Test("SQLite: upsert / edit / delete of custom sources; built-in rows untouched")
     func persistence() async throws {
         let store = try makeStore()
-        #expect(await store.userVersion() >= 6)
+        #expect(await store.userVersion() == ArticleStore.schemaVersion)
         let builtIn = Fixture.article("Guvernul a adoptat bugetul", source: .digi24)
         await store.upsert([builtIn])
         var source = Self.register("persist.ro", wordpress: true)
@@ -613,7 +613,7 @@ struct CustomSourcesTests {
 
     @Test("Logo files live in their own folder and are removed with the source")
     func logoStorage() throws {
-        let storage = CustomLogoStorage(directory: URL.temporaryDirectory.appending(path: "logos-\(UUID().uuidString)", directoryHint: .isDirectory))
+        let storage = CustomLogoStorage(directory: TestFolder.root.appending(path: "logos-\(UUID().uuidString)", directoryHint: .isDirectory))
         let name = CustomLogoStorage.filename(for: "custom:g4media-ro", logoURL: URL(string: "https://g4media.ro/logo.png"))
         #expect(name.hasPrefix("g4media-ro-") && name.hasSuffix(".png"))
         try storage.write(Data([1, 2, 3]), filename: name)
@@ -636,4 +636,19 @@ actor ConcurrencyCounter {
     }
 
     func leave() { current -= 1 }
+}
+
+@Suite("Logo contrast")
+struct ContrastTests {
+    @Test("A pale accent is darkened behind white artwork; a strong one is kept")
+    func plates() {
+        #expect(Contrast.behindWhite(0x2F6FD6) == 0x2F6FD6)
+        for pale: UInt32 in [0xFFFFFF, 0xFFE600, 0x9FE8C0, 0xF5A623] {
+            let plate = Contrast.behindWhite(pale)
+            #expect(plate != pale && Contrast.ratio(Contrast.luminance(hex: plate), 1) >= 3)
+        }
+        for source in NewsSource.builtIn {
+            #expect(Contrast.ratio(Contrast.luminance(hex: source.brandHex), 1) >= 3, "\(source)")
+        }
+    }
 }

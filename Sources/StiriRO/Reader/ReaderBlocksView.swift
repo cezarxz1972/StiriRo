@@ -9,11 +9,19 @@ struct ReaderBlocksView: View {
     let scale: Double
     var find: ReaderFindModel?
 
+    private struct Item: Identifiable {
+        /// The find bar scrolls to a block by this id, also when it is not on screen yet.
+        let id: String
+        let index: Int
+        let block: ArticleBlock
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16 * scale) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                ReaderBlock(block: block, scale: scale, index: index, find: find)
-                    .id(ReaderFindModel.scrollID(.block(index)))
+        let items = blocks.enumerated().map { Item(id: ReaderFindModel.scrollID(.block($0)), index: $0, block: $1) }
+        // Lazy: text and pictures further down are laid out and decoded when the reader gets there.
+        LazyVStack(alignment: .leading, spacing: 16 * scale) {
+            ForEach(items) { item in
+                ReaderBlock(block: item.block, scale: scale, index: item.index, find: find)
             }
         }
         .textSelection(.enabled)
@@ -31,6 +39,8 @@ private struct ReaderBlock: View {
         guard let find, find.bySegment[.block(index)] != nil else { return Text(text) }
         return Text(find.attributed(text, segment: .block(index)))
     }
+
+    private var parts: ReaderPartText { ReaderPartText(block: block, index: index, find: find) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -54,7 +64,8 @@ private struct ReaderBlock: View {
                 }
             case .listItem(let text):
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("•").foregroundStyle(Theme.accent)
+                    // "1. Norvegia 6 puncte" already carries its own marker.
+                    if !text.contains(/^\d{1,2}[.)]\s/) { Text("•").foregroundStyle(Theme.accent) }
                     styled(text).font(.system(size: 18 * scale))
                 }
             case .image(let url, let caption):
@@ -66,13 +77,19 @@ private struct ReaderBlock: View {
                         styled(caption).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+            case .table(let headers, let rows):
+                ReaderTable(headers: headers, rows: rows, text: parts, scale: scale)
+            case .callout(let title, let lines):
+                ReaderCallout(title: title, lines: lines, text: parts, scale: scale)
+            case .embedCard(let platform, let title, let excerpt, let url):
+                ReaderEmbedCard(platform: platform, title: title, excerpt: excerpt, url: url, text: parts, scale: scale)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// Photo gallery found in the article.
+/// Photo gallery of the article: only pictures that are not already shown in the text.
 struct ReaderGallery: View {
     let urls: [URL]
     let source: NewsSource
@@ -82,7 +99,7 @@ struct ReaderGallery: View {
             Text("Galerie foto")
                 .font(.title3.bold())
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
-                ForEach(urls.prefix(12), id: \.self) { url in
+                ForEach(urls.prefix(24), id: \.self) { url in
                     RemoteImage(url: url, source: source)
                         .aspectRatio(4 / 3, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: Theme.innerRadius))

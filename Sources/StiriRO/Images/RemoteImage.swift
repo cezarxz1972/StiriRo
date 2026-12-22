@@ -66,6 +66,9 @@ struct RemoteImage: View {
                 guard !isAppIdle, pixelBucket > 0 else { return }
                 await load()
             }
+            // Lazy stacks keep the state of rows scrolled away, which would hold every picture seen so
+            // far. The capped cache keeps the recent ones; `task` loads the picture again on return.
+            .onDisappear { loaded = nil }
             .accessibilityHidden(true)
     }
 

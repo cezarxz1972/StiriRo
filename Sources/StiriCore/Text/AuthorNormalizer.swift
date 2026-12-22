@@ -61,8 +61,15 @@ public enum AuthorNormalizer {
         if deskWords.contains(where: { folded.contains($0) }) { return true }
         // A custom source's own name as byline ("G4Media.ro", "Economedia") is its desk.
         if CustomSourceRegistry.shared.all.contains(where: { isOwnName(folded, of: $0) }) { return true }
-        return ["stiri", "stirile", "redactie"].contains(folded.trimmingCharacters(in: .whitespaces))
+        return sectionNames.contains(folded.trimmingCharacters(in: .whitespaces))
     }
+
+    /// HotNews (and some WordPress themes) sign wire stories with the section they ran in.
+    static let sectionNames: Set<String> = [
+        "stiri", "stirile", "redactie", "politic", "politica", "esential", "international", "externe", "extern", "intern",
+        "actualitate", "economie", "economic", "sport", "social", "cultura", "sanatate", "educatie", "justitie", "opinii",
+        "life", "monden", "tech", "stiinta", "administratie locala", "video", "live", "ultima ora",
+    ]
 
     static func isOwnName(_ folded: String, of source: CustomSource) -> Bool {
         let name = RomanianText.normalize(source.name)

@@ -6,10 +6,12 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    private let columns = State<NavigationSplitViewVisibility>(initialValue: .automatic)
+    private let searchFocus = FocusState<Bool>()
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: columns.projectedValue) {
             SidebarView()
         } detail: {
             NavigationStack(path: $model.path) {
@@ -36,7 +38,13 @@ struct ContentView: View {
             }
             .animation(.default, value: model.refreshPill)
         }
-        .searchable(text: $model.searchText, placement: .sidebar, prompt: "Caută")
+        .searchable(text: $model.searchText, placement: .sidebar, prompt: "Caută (⌘K)")
+        .searchFocused(searchFocus.projectedValue)
+        .onChange(of: model.searchRequest) {
+            // The field lives in the sidebar, which may be collapsed (full screen, narrow window).
+            columns.wrappedValue = .all
+            searchFocus.wrappedValue = true
+        }
         .toolbar(removing: .title)
         .clearToolbar()
         .toolbar {

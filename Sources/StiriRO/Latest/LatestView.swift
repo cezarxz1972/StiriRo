@@ -19,9 +19,7 @@ struct LatestView: View {
 
                 if items.isEmpty {
                     if model.quickFilters.isActive && !model.wire.isEmpty {
-                        ContentUnavailableView("Nicio știre pentru filtrele alese", systemImage: "line.3.horizontal.decrease.circle",
-                                               description: Text("Dezactivează un filtru rapid pentru a vedea mai multe știri."))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        FilteredOutState()
                     } else if model.isRefreshingWire {
                         HStack(spacing: 8) {
                             Spinner(.small)
@@ -29,16 +27,23 @@ struct LatestView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 240)
                     } else {
-                        ContentUnavailableView("Nicio știre deocamdată", systemImage: "bolt.horizontal",
-                                               description: Text("Apasă „Actualizează acum”."))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        let source = model.latestSourceFilter
+                        EmptyState(title: source.map { "Nicio știre recentă de la \($0.displayName)" } ?? "Nicio știre deocamdată", symbol: "bolt.horizontal",
+                                   message: "Cele mai noi știri apar aici imediat ce redacțiile le publică.",
+                                   actionTitle: source == nil ? "Actualizează acum" : "Arată toate sursele") {
+                            if source == nil { Task { await model.forceRefresh() } } else { model.latestSourceFilter = nil }
+                        }
                     }
                 } else {
                     // Each row's age ticks in its own tiny leaf view (`LiveAgeLabel`), so the list
                     // itself is never diffed or redrawn by the clock.
                     ForEach(items) { item in
                         ArticleRow(article: item.article, isNew: item.isNew) {
-                            LiveAgeLabel(timestamp: item.timestamp, isRunning: clocksRunning)
+                            if item.hasTime {
+                                LiveAgeLabel(timestamp: item.timestamp, isRunning: clocksRunning)
+                            } else {
+                                Text(RomanianDate.exact(model.publishedDate(for: item.article)) ?? RomanianDate.verifying)
+                            }
                         }
                         .id(item.article.id)
                     }
@@ -68,10 +73,10 @@ struct LatestView: View {
                 }
                 .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Toggle("Auto-refresh 60s", isOn: autoRefresh)
+                Toggle("Actualizare la 60 s", isOn: autoRefresh)
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .help("Doar cât timp Latest este deschis, fereastra e vizibilă și Low Power Mode e oprit")
+                    .help("Doar cât timp Latest este deschis, NewsRo este în față")
             }
             HStack(spacing: 10) {
                 Button {
@@ -128,7 +133,7 @@ struct LatestView: View {
 
 /// "01:44:42 · acum 24 sec". Ticks every second only while the item is under a minute old,
 /// then every 15 s up to an hour, then every minute; stops entirely (static text) while the
-/// window is hidden, minimized, occluded or unfocused, or in Low Power Mode.
+/// window is hidden, minimized, occluded or unfocused.
 struct LiveAgeLabel: View {
     let timestamp: Date
     let isRunning: Bool

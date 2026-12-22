@@ -231,6 +231,23 @@ struct BodyRevisionTests {
         #expect(await store.hasBodyRevision(id: item.id))
     }
 
+    @Test("A better reading of the same page is not an edit by the newsroom")
+    func olderExtractor() async throws {
+        let store = try ArticleStore(fileURL: TestFolder.root.appending(path: "newsro-format-\(UUID().uuidString)/a.sqlite"))
+        let article = Fixture.article("Guvernul a adoptat bugetul", source: .agerpres)
+        let short = "Guvernul a adoptat bugetul pentru anul viitor în ședința de luni."
+        let rest = "Ministrul Finanțelor a prezentat cifrele: deficit de 6 la sută, investiții record și o rezervă pentru situații neprevăzute."
+        var old = ExtractedArticle(title: article.title, blocks: [.paragraph(short)], method: .sourceRules)
+        old.formatVersion = ExtractedArticle.currentFormatVersion - 1
+        await store.storeExtracted(old, for: article)
+        let full = ExtractedArticle(title: article.title, blocks: [.paragraph(short), .paragraph(rest)], method: .sourceRules)
+        await store.storeExtracted(full, for: article)
+        #expect(await !store.hasBodyRevision(id: article.id))
+        // From here on, a change in the text is one.
+        await store.storeExtracted(ExtractedArticle(title: article.title, blocks: [.paragraph(short)], method: .sourceRules), for: article)
+        #expect(await store.hasBodyRevision(id: article.id))
+    }
+
     @Test("Stale cached bodies of recent or saved articles are re-checked; fresh or old ones are not")
     func refreshPolicy() {
         let now = Date(timeIntervalSince1970: 1_797_100_000)

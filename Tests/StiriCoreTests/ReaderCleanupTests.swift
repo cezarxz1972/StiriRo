@@ -46,7 +46,7 @@ struct ReaderCleanupTests {
         let texts = article.blocks.compactMap { block -> String? in
             switch block {
             case .paragraph(let text), .heading(let text), .listItem(let text), .quote(let text): text
-            case .image: nil
+            default: nil
             }
         }
         let joined = texts.joined(separator: "\n")
@@ -121,7 +121,7 @@ struct ReaderCleanupTests {
         ("article_protv.html", "https://stirileprotv.ro/stiri/vremea/a.html", "Meteorologii anunță", "Deși tronsonul"),
         ("article_protv_video.html", "https://stirileprotv.ro/stiri/actualitate/b.html", "Capitala intră", "În total, în Capitală"),
         ("article_obs.html", "https://observatornews.ro/extern/c-675385.html", "Catastrofă", "Întreaga lume"),
-        ("article_agerpres.html", "https://agerpres.ro/politica/2026/12/12/d--1.html", "Selecționata Norvegiei", "În alt meci"),
+        ("article_agerpres.html", "https://agerpres.ro/politica/2026/12/12/d--1.html", "Selecționata Norvegiei", "Primele două clasate"),
         ("article_kanald.html", "https://www.kanald.ro/e", "Momente emoționante", "La final, Anca"),
         ("article_hotnews.html", "https://hotnews.ro/f-2000000", "Un fost funcţionar", "Răspunzând la o postare"),
     ])
