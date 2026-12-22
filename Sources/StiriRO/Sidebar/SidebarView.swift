@@ -110,16 +110,16 @@ struct SidebarRow: View {
     let symbol: String
     var tint: Color = .secondary
     var count: Int = 0
-    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         Label {
             Text(title)
         } icon: {
-            // White on the crimson selection, crimson otherwise (as in Apple News).
             Image(systemName: symbol)
-                .foregroundStyle(prominence == .increased ? .white : tint)
         }
+        // The list colours the icon itself: the tint normally, white on the crimson selection (as
+        // in Apple News). A foreground style set here stays crimson on crimson on macOS 27.
+        .listItemTint(tint)
         .badge(count > 0 ? count : 0)
     }
 }

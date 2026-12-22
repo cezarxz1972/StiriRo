@@ -103,6 +103,9 @@ public enum TrendAndSpikeDetector {
             var articles: [String: Date] = [:]
             var perOutlet: [NewsSource: Int] = [:]
             var surfaces: [String: Int] = [:]
+            /// Articles that write the word with a capital / in lower case.
+            var capitalised = 0
+            var lowercase = 0
         }
         var tallies: [String: Tally] = [:]
 
@@ -119,6 +122,7 @@ public enum TrendAndSpikeDetector {
                 tally.articles[article.id] = article.publishedAt
                 tally.perOutlet[article.source, default: 0] += 1
                 tally.surfaces[surface, default: 0] += 1
+                if isCapitalised(surface) { tally.capitalised += 1 } else { tally.lowercase += 1 }
                 tallies[key] = tally
             }
         }
@@ -131,6 +135,9 @@ public enum TrendAndSpikeDetector {
         }
         let scored = tallies.compactMap { key, tally -> Scored? in
             guard tally.outlets.count >= topicMinimumOutlets else { return nil }
+            // A name, or a known subject. Any other common word ("condițiile", "sezon") is written
+            // by every newsroom every day, about unrelated things.
+            guard key.contains(" ") || isSubject(key) || tally.lowercase * 5 <= tally.capitalised else { return nil }
             return Scored(key: key, tally: tally, weightedArticles: tally.perOutlet.values.reduce(0) { $0 + min($1, 3) })
         }.sorted { a, b in
             if a.tally.outlets.count != b.tally.outlets.count { return a.tally.outlets.count > b.tally.outlets.count }
@@ -141,6 +148,7 @@ public enum TrendAndSpikeDetector {
         }
 
         var chosen: [Scored] = []
+        var chosenStems = Set<String>()
         for candidate in scored {
             guard chosen.count < limit else { break }
             let words = Set(candidate.key.split(separator: " ").map(String.init))
@@ -151,11 +159,12 @@ public enum TrendAndSpikeDetector {
                 return !words.isDisjoint(with: otherWords)
                     && (words.isSubset(of: otherWords) || otherWords.isSubset(of: words))
             }
-            if !duplicate { chosen.append(candidate) }
+            // "Ucraina" and "Ucrainei" are one topic too.
+            if !duplicate, chosenStems.insert(RomanianStemmer.stem(candidate.key)).inserted { chosen.append(candidate) }
         }
 
         return chosen.map { item in
-            let display = item.tally.surfaces.max { a, b in a.value != b.value ? a.value < b.value : a.key > b.key }?.key ?? item.key
+            let display = displayForm(of: item.tally.surfaces) ?? item.key
             let ids = item.tally.articles.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.map(\.key)
             return TrendingTopic(key: item.key, display: display, outletCount: item.tally.outlets.count,
                                  articleCount: ids.count, articleIDs: ids)
@@ -166,6 +175,17 @@ public enum TrendAndSpikeDetector {
     public static func articles(of topic: TrendingTopic, in articles: [Article]) -> [Article] {
         let ids = Set(topic.articleIDs)
         return articles.filter { ids.contains($0.id) }.sorted { $0.publishedAt > $1.publishedAt }
+    }
+
+    /// The most common spelling, in the nominative when anyone wrote it that way ("Guvernul", not
+    /// "Guvernului").
+    private static func displayForm(of surfaces: [String: Int]) -> String? {
+        let nominative = surfaces.filter { surface, _ in
+            let folded = fold(surface)
+            return !["lui", "lor", "ei"].contains { folded.hasSuffix($0) }
+        }
+        return (nominative.isEmpty ? surfaces : nominative)
+            .max { a, b in a.value != b.value ? a.value < b.value : a.key > b.key }?.key
     }
 
     // MARK: Candidates
@@ -198,7 +218,7 @@ public enum TrendAndSpikeDetector {
         var result: [Candidate] = []
         for word in words {
             let folded = fold(word)
-            if isTopicWord(folded) {
+            if isTopicWord(folded), !word.contains("-") || isHyphenatedName(word) {
                 result.append(Candidate(key: groupKey(folded), surface: word))
             }
         }
@@ -243,9 +263,43 @@ public enum TrendAndSpikeDetector {
     }
 
     static func isTopicWord(_ folded: String) -> Bool {
-        folded.count >= 4 && !stopwords.contains(folded) && !folded.allSatisfy(\.isNumber)
-            && !folded.contains("-") && folded.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+        // "-ează" is always a verb ("protestează").
+        folded.count >= 4 && !folded.hasSuffix("eaza") && !stopwords.contains(folded) && !folded.allSatisfy(\.isNumber)
+            && !genericStems.contains(RomanianStemmer.stem(folded)) && folded.unicodeScalars.contains { CharacterSet.letters.contains($0) }
     }
+
+    /// "Cluj-Napoca", but not "într-un" or "Dându-i".
+    static func isHyphenatedName(_ word: String) -> Bool {
+        word.split(separator: "-").allSatisfy { isCapitalised(String($0)) }
+    }
+
+    static func isSubject(_ folded: String) -> Bool { subjectStems.contains(RomanianStemmer.stem(folded)) }
+
+    /// Common nouns that do name a subject of the day. Compared by stem, so every form counts.
+    static let subjectStems = Set([
+        "buget", "taxe", "impozite", "inflatie", "salarii", "pensii", "preturi", "facturi", "dobanzi", "curs", "bursa", "somaj", "deficit",
+        "energie", "gaze", "curent", "petrol", "benzina", "motorina", "carburanti", "locuinte", "chirii", "turism", "agricultura",
+        "alegeri", "referendum", "motiune", "coalitie", "reforma", "coruptie", "spionaj", "sanctiuni", "tarife", "migratie",
+        "razboi", "armistitiu", "drone", "rachete", "explozie", "atentat", "terorism", "ostatici",
+        "inundatii", "cutremur", "incendiu", "viscol", "ninsoare", "zapada", "canicula", "furtuna", "seceta", "avalansa", "uragan", "tornada", "alunecari",
+        "accident", "crima", "droguri", "evaziune", "frauda", "perchezitii", "proteste", "protest", "greva",
+        "gripa", "vaccin", "vaccinare", "epidemie", "pandemie", "rujeola", "spitale", "medicamente", "cancer",
+        "scoli", "bacalaureat", "evaluare", "universitati", "profesori", "autostrada", "metrou", "trenuri", "aeroport",
+        "sarbatori", "colinde", "fotbal", "tenis", "olimpiada",
+    ].map { RomanianStemmer.stem($0) })
+
+    /// Institutions' and offices' generic words, often written with a capital: a topic only inside
+    /// a full name ("Banca Națională"), never alone.
+    static let genericStems = Set([
+        "minister", "ministru", "ministri", "presedinte", "premier", "primar", "primaria", "prefect", "prefectura", "consiliu", "consilier",
+        "national", "nationala", "general", "generala", "european", "europeana", "american", "americana", "rus", "rusi", "ruse", "program", "proiect",
+        "casa", "directie", "director", "directorat", "uniune", "comisie", "comitet", "autoritate", "autoritati", "agentie", "inspectorat", "institut",
+        "delegatie", "reprezentanti", "domn", "inalt", "calendar", "piata", "capitala", "municipiu", "judet", "judetean", "local",
+        "politie", "politia", "politisti", "sindicat", "sindicalisti", "partid", "lider", "sef", "deputat", "senator", "purtator",
+        "banca", "tribunal", "judecatorie", "curtea", "palat", "centru", "centrul", "serviciu", "departament", "companie", "societate",
+        "drumuri", "transporturi", "statele", "statul", "republica", "sfant", "biserica", "fostul", "fosta", "mesaj", "raport", "acord", "decizie",
+        "reuters", "hotnews", "digi", "observator", "agerpres", "mediafax", "facebook", "tiktok", "youtube", "whatsapp",
+    ].map { RomanianStemmer.stem($0) })
 
     static func isCapitalised(_ word: String) -> Bool {
         guard let first = word.first else { return false }
@@ -280,5 +334,5 @@ public enum TrendAndSpikeDetector {
         "fost", "fi", "fiind", "avea", "are", "au", "avut", "face", "facut", "fac", "da", "dat", "luat", "ajuns",
         "venit", "plecat", "ramas", "intrat", "iesit", "pus", "inceput", "incepe", "continua", "urmeaza",
         "the", "and", "for", "with", "from", "this", "that",
-    ])
+    ].map(fold))
 }
