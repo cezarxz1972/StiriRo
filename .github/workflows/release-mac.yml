@@ -19,6 +19,7 @@ on:
       - "assets/icon/**"
       - "scripts/package.sh"
       - "scripts/check-app.sh"
+      - "scripts/check-update.sh"
       - ".github/workflows/release-mac.yml"
 
 permissions:
@@ -109,29 +110,6 @@ jobs:
           grep -q "sparkle:edSignature" dist/appcast.xml
           cat dist/appcast.xml
 
-      - name: In-app update from an older version
-        if: github.event_name == 'pull_request'
-        run: |
-          APP=$(ls -d "$PWD"/*.app)
-          OLD="$RUNNER_TEMP/old/$(basename "$APP")"
-          mkdir -p "$RUNNER_TEMP/old" "$RUNNER_TEMP/feed"
-          ditto "$APP" "$OLD"
-          plutil -replace CFBundleVersion -string 1 "$OLD/Contents/Info.plist"
-          plutil -replace CFBundleShortVersionString -string 0.0.1 "$OLD/Contents/Info.plist"
-          codesign --force --sign - "$OLD"
-          cp dist/mac.dmg "$RUNNER_TEMP/feed/"
-          .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file "$RUNNER_TEMP/update.key" \
-            --download-url-prefix http://127.0.0.1:8099/ "$RUNNER_TEMP/feed"
-          python3 -m http.server 8099 --bind 127.0.0.1 --directory "$RUNNER_TEMP/feed" &
-          SERVER=$!
-          sleep 1
-          CLI=$(find .build/artifacts/sparkle -path '*sparkle.app/Contents/MacOS/sparkle' | head -1)
-          "$CLI" --check-immediately --verbose --feed-url http://127.0.0.1:8099/appcast.xml "$OLD"
-          kill $SERVER
-          NOW=$(plutil -extract CFBundleShortVersionString raw "$OLD/Contents/Info.plist")
-          echo "0.0.1 → $NOW"
-          [[ "$NOW" == "$VERSION" ]]
-
       - name: Remove keys
         if: always()
         run: rm -f "$RUNNER_TEMP"/update.key "$RUNNER_TEMP"/certificate.p12 "$RUNNER_TEMP"/notary.p8
@@ -172,6 +150,20 @@ jobs:
           name: screen-${{ matrix.runner }}
           path: screen.png
           retention-days: 1
+
+  update:
+    name: In-app update from an older version
+    if: github.event_name == 'pull_request'
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: feed
+      - run: ./scripts/check-update.sh feed "$VERSION"
 
   draft:
     name: Draft release (not public)
