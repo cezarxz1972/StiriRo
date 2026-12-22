@@ -9,11 +9,19 @@ struct ReaderBlocksView: View {
     let scale: Double
     var find: ReaderFindModel?
 
+    private struct Item: Identifiable {
+        /// The find bar scrolls to a block by this id, also when it is not on screen yet.
+        let id: String
+        let index: Int
+        let block: ArticleBlock
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16 * scale) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                ReaderBlock(block: block, scale: scale, index: index, find: find)
-                    .id(ReaderFindModel.scrollID(.block(index)))
+        let items = blocks.enumerated().map { Item(id: ReaderFindModel.scrollID(.block($0)), index: $0, block: $1) }
+        // Lazy: text and pictures further down are laid out and decoded when the reader gets there.
+        LazyVStack(alignment: .leading, spacing: 16 * scale) {
+            ForEach(items) { item in
+                ReaderBlock(block: item.block, scale: scale, index: item.index, find: find)
             }
         }
         .probedSelection()

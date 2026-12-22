@@ -53,7 +53,7 @@ swiftc -O scripts/mac-check/ui.swift -o "$UI" || exit 1
 # TEMPORARY: what each part of the reader costs (removed before merging).
 if true; then
   stopped() { ! running }
-  for off in warmup none selection feed text photo coverage toolbar none selection,feed,text,photo,coverage,toolbar; do
+  for off in warmup none toolbar feed none toolbar,feed; do
     open --env NEWSRO_PROBE=$off "$APP"; eventually 30 pgrep -x "$PROCESS" || continue
     PID=$(pgrep -x "$PROCESS" | head -1); sleep 40
     before=$(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*'); ui click 45 75; sleep 12
@@ -61,6 +61,10 @@ if true; then
     after=$(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*'); sleep 15
     later=$(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*')
     say "- probe fără $off: $before / $after / $later"
+    if [[ $off == none ]]; then
+      ui scroll 200; sleep 2; shot probe-sfarsit-articol
+      say "- la capătul articolului: $(footprint -p $PID | grep -m1 -Eo 'phys_footprint: .*')"
+    fi
     osascript -e "tell application id \"$BUNDLE_ID\" to quit"; eventually 10 stopped || kill -9 $PID; sleep 1
   done
   for image in "$REPORT"/*.png(N); do

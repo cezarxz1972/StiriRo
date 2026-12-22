@@ -407,8 +407,13 @@ struct ReaderContent: View {
             // Back to where this tab was left (the text is already loaded: no reload).
             let offset = reader.scrollOffset
             guard offset > 1 else { return }
-            await Task.yield()
-            positionState.wrappedValue.scrollTo(y: offset)
+            // The height of blocks not laid out yet is an estimate, so the first jump can fall short.
+            for _ in 0..<4 {
+                await Task.yield()
+                positionState.wrappedValue.scrollTo(y: offset)
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled, abs(reader.scrollOffset - offset) > 2 else { return }
+            }
         }
         .onChange(of: find?.scrollRequest) {
             guard let match = find?.currentMatch else { return }
