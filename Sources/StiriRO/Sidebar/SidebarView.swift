@@ -82,6 +82,8 @@ struct SidebarView: View {
                         .buttonStyle(.borderless)
                         .help("Dosar inteligent nou: o căutare, un jurnalist sau o sursă + temă, actualizat local")
                 }
+                // The list merges the header into one accessibility heading, which hides the button.
+                .accessibilityAction(named: "Dosar inteligent nou") { model.newSmartFolder() }
             }
 
             Section("Surse", isExpanded: sourcesExpandedState.projectedValue) {
