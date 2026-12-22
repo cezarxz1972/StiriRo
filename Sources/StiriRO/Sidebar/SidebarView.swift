@@ -82,6 +82,8 @@ struct SidebarView: View {
                         .buttonStyle(.borderless)
                         .help("Dosar inteligent nou: o căutare, un jurnalist sau o sursă + temă, actualizat local")
                 }
+                // The list merges the header into one accessibility heading, which hides the button.
+                .accessibilityAction(named: "Dosar inteligent nou") { model.newSmartFolder() }
             }
 
             Section("Surse", isExpanded: sourcesExpandedState.projectedValue) {
@@ -108,17 +110,12 @@ struct SidebarRow: View {
     let symbol: String
     var tint: Color = .secondary
     var count: Int = 0
-    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        Label {
-            Text(title)
-        } icon: {
-            // White on the crimson selection, crimson otherwise (as in Apple News).
-            Image(systemName: symbol)
-                .foregroundStyle(prominence == .increased ? .white : tint)
-        }
-        .badge(count > 0 ? count : 0)
+        // The list draws the symbol in its tint, and in white on the crimson selection.
+        Label(title, systemImage: symbol)
+            .listItemTint(.fixed(tint))
+            .badge(count > 0 ? count : 0)
     }
 }
 

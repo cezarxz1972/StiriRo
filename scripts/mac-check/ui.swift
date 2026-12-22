@@ -1,0 +1,148 @@
+// Drives NewsRo through the macOS accessibility API, for scripts/mac-check/run.sh.
+//
+//   ui <pid> dump                        print the accessibility tree
+//   ui <pid> exists <text>               succeed when an element carries this text
+//   ui <pid> press <text>                press the first button / row with this text
+//   ui <pid> press-end <text>            click the right end of that element (the „+" of a section header)
+//   ui <pid> type <field> <text>         focus the text field labelled <field> and type
+//   ui <pid> key <code> [cmd]            press a virtual key
+//   ui <pid> scroll <lines>              scroll in the middle of the main window
+//   ui <pid> click <x%> <y%>             click at a position inside the main window
+import AppKit
+import ApplicationServices
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("ui: \(message)\n".utf8))
+    exit(1)
+}
+
+func value<T>(_ element: AXUIElement, _ name: String) -> T? {
+    var result: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success else { return nil }
+    return result as? T
+}
+
+func texts(_ element: AXUIElement) -> [String] {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXIdentifierAttribute, kAXHelpAttribute]
+        .compactMap { value(element, $0) as String? }.filter { !$0.isEmpty }
+}
+
+func role(_ element: AXUIElement) -> String { value(element, kAXRoleAttribute) ?? "?" }
+func children(_ element: AXUIElement) -> [AXUIElement] { value(element, kAXChildrenAttribute) ?? [] }
+
+/// Depth-first walk; `visit` returns true to stop.
+@discardableResult
+func walk(_ element: AXUIElement, path: [AXUIElement] = [], _ visit: (AXUIElement, [AXUIElement]) -> Bool) -> Bool {
+    if visit(element, path) { return true }
+    guard path.count < 60 else { return false }
+    for child in children(element) where walk(child, path: path + [element], visit) { return true }
+    return false
+}
+
+func frame(_ element: AXUIElement) -> CGRect? {
+    var position: CFTypeRef?, size: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+          let position, let size else { return nil }
+    var rect = CGRect.zero
+    AXValueGetValue(position as! AXValue, .cgPoint, &rect.origin)
+    AXValueGetValue(size as! AXValue, .cgSize, &rect.size)
+    return rect
+}
+
+func click(_ point: CGPoint) {
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(80_000)
+    }
+}
+
+let arguments = CommandLine.arguments
+guard arguments.count >= 3, let pid = pid_t(arguments[1]) else { fail("usage: ui <pid> <command> …") }
+guard AXIsProcessTrusted() else { fail("no accessibility permission") }
+let app = AXUIElementCreateApplication(pid)
+NSRunningApplication(processIdentifier: pid)?.activate()
+usleep(200_000)
+
+func mainWindowFrame() -> CGRect {
+    let windows: [AXUIElement] = value(app, kAXWindowsAttribute) ?? []
+    guard let rect = windows.compactMap(frame).max(by: { $0.width * $0.height < $1.width * $1.height }) else { fail("no window") }
+    return rect
+}
+
+/// Windows only: the menu bar repeats many labels.
+func find(_ text: String, roles: Set<String>? = nil) -> (AXUIElement, [AXUIElement])? {
+    var found: (AXUIElement, [AXUIElement])?
+    for exact in [true, false] {
+        for window in (value(app, kAXWindowsAttribute) as [AXUIElement]?) ?? [] {
+            walk(window) { element, path in
+                if let roles, !roles.contains(role(element)) { return false }
+                guard texts(element).contains(where: { exact ? $0 == text : $0.contains(text) }) else { return false }
+                found = (element, path)
+                return true
+            }
+            if found != nil { return found }
+        }
+    }
+    return nil
+}
+
+switch arguments[2] {
+case "dump":
+    for window in (value(app, kAXWindowsAttribute) as [AXUIElement]?) ?? [] {
+        walk(window) { element, path in
+            print(String(repeating: " ", count: path.count) + role(element), texts(element).map { String($0.prefix(90)) })
+            return false
+        }
+    }
+case "exists":
+    guard find(arguments[3]) != nil else { fail("not found: \(arguments[3])") }
+case "press":
+    let buttons: Set<String> = ["AXButton", "AXMenuButton", "AXCheckBox", "AXRadioButton"]
+    guard let (element, path) = find(arguments[3], roles: buttons) ?? find(arguments[3]) else { fail("not found: \(arguments[3])") }
+    print("press:", role(element), texts(element), frame(element) ?? .zero)
+    if buttons.contains(role(element)), AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { break }
+    if let row = path.last(where: { role($0) == "AXRow" }),
+       AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { break }
+    guard let rect = frame(element) else { fail("no position: \(arguments[3])") }
+    click(CGPoint(x: rect.midX, y: rect.midY))
+case "press-end":
+    guard let (element, _) = find(arguments[3]), let rect = frame(element) else { fail("not found: \(arguments[3])") }
+    print("press-end:", role(element), texts(element), rect)
+    click(CGPoint(x: rect.maxX - 6, y: rect.midY))
+case "type":
+    guard let (element, _) = find(arguments[3], roles: ["AXTextField", "AXTextArea"]), let rect = frame(element) else { fail("no field: \(arguments[3])") }
+    click(CGPoint(x: rect.maxX - 12, y: rect.midY))
+    usleep(300_000)
+    for character in arguments[4] {
+        let units = Array(String(character).utf16)
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            event?.post(tap: .cghidEventTap)
+            usleep(20_000)
+        }
+    }
+case "key":
+    guard let code = CGKeyCode(arguments[3]) else { fail("bad key") }
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        event?.flags = arguments.dropFirst(4).contains("cmd") ? .maskCommand : []
+        event?.post(tap: .cghidEventTap)
+        usleep(60_000)
+    }
+case "scroll":
+    let window = mainWindowFrame()
+    let lines = Int32(arguments[3]) ?? 0
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: window.midX + 100, y: window.midY), mouseButton: .left)?.post(tap: .cghidEventTap)
+    for _ in 0..<20 {
+        CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -lines / 20, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        usleep(100_000)
+    }
+case "click":
+    let window = mainWindowFrame()
+    guard let x = Double(arguments[3]), let y = Double(arguments[4]) else { fail("bad position") }
+    click(CGPoint(x: window.minX + window.width * x / 100, y: window.minY + window.height * y / 100))
+default:
+    fail("unknown command \(arguments[2])")
+}

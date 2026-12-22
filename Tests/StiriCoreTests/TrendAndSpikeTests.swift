@@ -135,6 +135,21 @@ struct TrendAndSpikeTests {
         #expect(topics.first?.outletCount == 3)
     }
 
+    @Test("Everyday words every outlet uses are not topics; names and real subjects are")
+    func everydayWords() {
+        // Written the way the six outlets did on Dec 22, 2026.
+        let articles = [
+            Self.article("Într-un oraș din Ucraina, condițiile de sezon s-au schimbat", .digi24, minutesAgo: 10),
+            Self.article("Un bărbat a murit într-un accident, în condiții de iarnă", .hotnews, minutesAgo: 20),
+            Self.article("Consiliul General a votat, într-un final, bugetul Ucrainei", .protv, minutesAgo: 30),
+            Self.article("Condițiile din plin sezon, în general, sunt bune la Cluj-Napoca", .observator, minutesAgo: 40),
+            Self.article("Directorul general spune că sezonul e greu, iar bugetul e mic", .agerpres, minutesAgo: 50),
+            Self.article("Ajutor pentru Ucraina într-un nou sezon la Cluj-Napoca", .kanald, minutesAgo: 60),
+        ]
+        let topics = TrendAndSpikeDetector.topics(in: articles, now: Self.now)
+        #expect(Set(topics.map(\.display)) == ["Ucraina", "bugetul", "Cluj-Napoca"])
+    }
+
     @Test("Last 24 hours only, noise excluded, at most six, deterministic")
     func windowAndDeterminism() {
         var articles: [Article] = []
