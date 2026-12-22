@@ -20,9 +20,12 @@ outlet URL patterns, CSS rules and ranking weights), checked against the same sa
 
 ## Deploy (Vercel, free)
 
-1. On vercel.com, choose **Add New → Project** and import `cezarxz1972/stiriro`.
-2. Set **Root Directory** to `web`. Leave the framework as **Other** and the build settings empty.
-3. Deploy. Functions run in Frankfurt (`fra1`, set in `vercel.json`), close to the outlets.
+1. On [vercel.com/new](https://vercel.com/new), continue with GitHub and import `cezarxz1972/stiriro`.
+2. Tap **Deploy**. Nothing needs changing: `vercel.json` in the repository root points Vercel at `web/`.
+   (Setting **Root Directory** to `web` also works; then `web/vercel.json` applies. Keep the two files' headers and region in step.)
+
+Every push to `main` is published automatically. Functions run in Frankfurt (`fra1`), close to the outlets, and
+the site asks search engines not to index it (`X-Robots-Tag: noindex`), but anyone who has the address can open it.
 
 ## Install on iPhone
 
