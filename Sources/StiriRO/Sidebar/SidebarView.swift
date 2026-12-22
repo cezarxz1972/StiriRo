@@ -112,15 +112,10 @@ struct SidebarRow: View {
     var count: Int = 0
 
     var body: some View {
-        Label {
-            Text(title)
-        } icon: {
-            Image(systemName: symbol)
-        }
-        // The list colours the icon itself: the tint normally, white on the crimson selection (as
-        // in Apple News). A foreground style set here stays crimson on crimson on macOS 27.
-        .listItemTint(tint)
-        .badge(count > 0 ? count : 0)
+        // The list draws the symbol in its tint, and in white on the crimson selection.
+        Label(title, systemImage: symbol)
+            .listItemTint(.fixed(tint))
+            .badge(count > 0 ? count : 0)
     }
 }
 
