@@ -45,7 +45,8 @@ struct RemoteImage: View {
         Color.clear
             .overlay {
                 ZStack {
-                    ImagePlaceholder(source: source)
+                    // Gone once the picture is there: nothing is drawn under it while scrolling.
+                    if image == nil { ImagePlaceholder(source: source) }
                     if let image {
                         Image(decorative: image.cgImage, scale: displayScale)
                             .resizable()
@@ -74,13 +75,14 @@ struct RemoteImage: View {
 
     /// The given thumbnail, else (none given, or it failed) the article page's own image.
     private func load() async {
+        let start = ContinuousClock.now
         if let target = effectiveURL {
             if let cached = ImagePipeline.shared.cachedImage(for: target, maxPixelSize: pixelBucket) {
                 loaded = cached
                 return
             }
             if let image = await ImagePipeline.shared.image(for: target, maxPixelSize: pixelBucket) {
-                show(image)
+                show(image, askedAt: start)
                 return
             }
         }
@@ -91,7 +93,7 @@ struct RemoteImage: View {
             guard !Task.isCancelled else { return }
             if let image {
                 resolved = Resolved(article: articleURL, image: found)
-                show(image)
+                show(image, askedAt: start)
                 return
             }
         }
@@ -99,9 +101,15 @@ struct RemoteImage: View {
         loaded = nil
     }
 
-    private func show(_ image: DecodedImage) {
+    /// A picture that took a while fades in; one that was on disk is simply there, so scrolling back
+    /// (or onto pictures fetched ahead) runs no animation.
+    private func show(_ image: DecodedImage, askedAt start: ContinuousClock.Instant) {
         guard !Task.isCancelled else { return }
-        withAnimation(Motion.reduced) { loaded = image }
+        if start.duration(to: .now) < .milliseconds(120) || ScrollActivity.shared.isScrolling {
+            loaded = image
+        } else {
+            withAnimation(Motion.reduced) { loaded = image }
+        }
     }
 
     private var cachedImage: DecodedImage? {

@@ -58,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
+        ScrollActivity.shared.start()
     }
 
     /// Runs a due cleanup on quit, then terminates (never blocks longer than its time limit).

@@ -59,5 +59,6 @@ struct StoryGridView: View {
         }
         .softTopEdge()
         .background(Theme.canvas)
+        .fetchesImagesAhead(stories.map(\.lead))
     }
 }

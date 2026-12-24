@@ -117,7 +117,7 @@ struct AuthorLink: View {
             Text(name).underline(isHovered)
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .onHoverAtRest { isHovered = $0 }
         .pointerStyle(.link)
         .help("Toate articolele de \(name)")
         .accessibilityHint("Arată toate articolele acestui autor")

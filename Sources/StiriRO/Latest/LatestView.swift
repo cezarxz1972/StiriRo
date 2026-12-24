@@ -58,6 +58,7 @@ struct LatestView: View {
         .background(Theme.canvas)
         // ↑ / ↓ or J / K select a row, Space previews it (never while typing).
         .quickLook(items.map(\.article))
+        .fetchesImagesAhead(items.map(\.article))
     }
 
     private func header(autoRefresh: Binding<Bool>) -> some View {

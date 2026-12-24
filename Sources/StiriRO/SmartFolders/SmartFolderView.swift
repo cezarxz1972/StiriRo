@@ -88,6 +88,7 @@ struct SmartFolderView: View {
         .softTopEdge()
         .background(Theme.canvas)
         .quickLook(articles)
+        .fetchesImagesAhead(articles)
     }
 
     private func header(_ folder: SmartFolder) -> some View {

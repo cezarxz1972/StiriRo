@@ -180,7 +180,7 @@ struct BriefingRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .onHoverAtRest { isHovered = $0 }
         .contextMenu { StoryMenuItems(article: item.article) }
         .accessibilityHint("Deschide articolul în cititor")
     }

@@ -31,6 +31,10 @@ public actor DiskImageCache {
         return data
     }
 
+    public func contains(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: fileURL(for: url).path(percentEncoded: false))
+    }
+
     public func store(_ data: Data, for url: URL) {
         try? data.write(to: fileURL(for: url), options: .atomic)
         writesSinceTrim += 1

@@ -49,7 +49,7 @@ struct CardContainer: ViewModifier {
             .animation(isPressed ? Motion.press(reduceMotion: reduceMotion) : Motion.standard(reduceMotion: reduceMotion), value: isPressed)
             .animation(Motion.standard(reduceMotion: reduceMotion), value: isHovered)
             .contentShape(.rect(cornerRadius: Theme.cornerRadius))
-            .onHover { isHovered = $0 }
+            .onHoverAtRest { isHovered = $0 }
             // Feedback on mouse-down (not on release), cancelled when the pointer drags away.
             // One gesture handles both press and click: a separate tap recognizer next to a
             // zero-distance drag never fires on macOS, so the click is committed here.

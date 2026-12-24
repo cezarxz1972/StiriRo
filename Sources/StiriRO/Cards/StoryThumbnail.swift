@@ -13,6 +13,7 @@ struct StoryThumbnail: View {
     }
 
     @Environment(AppModel.self) private var model
+    @Environment(\.upcomingImages) private var upcomingImages
 
     var body: some View {
         RemoteImage(url: article.imageURL, source: article.source, articleURL: article.url)
@@ -22,6 +23,7 @@ struct StoryThumbnail: View {
                         .padding(badgeSize == .small ? 5 : 10)
                 }
             }
+            .onAppear { upcomingImages?.appeared(article.id) }
     }
 }
 
