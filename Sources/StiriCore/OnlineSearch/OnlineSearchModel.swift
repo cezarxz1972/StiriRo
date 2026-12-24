@@ -10,6 +10,8 @@ import Observation
 public final class OnlineSearchModel {
     /// Rows shown at first, and added by each "Arată mai multe".
     public static let pageSize = 30
+    /// Local rows shown at first, so the online section stays in reach.
+    public static let localPreview = 5
     /// Local matches read, also to recognise online results that are already saved.
     public static let localLimit = 200
     /// Shorter texts are searched only on Enter.
@@ -21,7 +23,7 @@ public final class OnlineSearchModel {
     public private(set) var local: [Article] = []
     /// Without the ones already in `local`.
     public private(set) var online: [NewsSearchResult] = []
-    public private(set) var localShown = OnlineSearchModel.pageSize
+    public private(set) var localShown = OnlineSearchModel.localPreview
     public private(set) var onlineShown = OnlineSearchModel.pageSize
     /// Waiting for the typing to pause, or for an answer.
     public private(set) var isWorking = false
@@ -146,7 +148,7 @@ public final class OnlineSearchModel {
             self.local = found
             self.online = []
             self.failure = nil
-            self.localShown = Self.pageSize
+            self.localShown = Self.localPreview
             self.onlineShown = Self.pageSize
 
             let result = await answer
