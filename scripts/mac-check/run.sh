@@ -83,6 +83,14 @@ sleep 3
 shot 4-dosar-salvat
 ui press "Anulează" >/dev/null 2>&1   # only there when saving failed; it would block the next steps
 
+echo "Latest…"
+ui press "Latest"; sleep 25   # the rows' pages are read meanwhile
+shot 4b-latest
+ui dump > "$REPORT/ui-latest.txt" 2>&1
+check "Latest arată ora publicării" grep -qE "acum [0-9]+ (sec|min)|acum o oră" "$REPORT/ui-latest.txt"
+check "Latest arată și ora actualizării" grep -q "Actualizat [0-9]" "$REPORT/ui-latest.txt"
+check "nicio știre Digi24 nu are ora ultimei editări drept oră de publicare" test "$(sql "SELECT count(*) FROM catalog WHERE outlet = 'digi24' AND json_extract(json,'\$.datePrecision') = 'second' AND json_extract(json,'\$.outletUpdatedAt') IS NULL")" = 0
+
 echo "Reading…"
 ui press "Astăzi"; sleep 3
 for step in 1 2 3; do ui scroll 60; sleep 2; done

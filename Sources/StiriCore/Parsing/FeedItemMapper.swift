@@ -41,7 +41,8 @@ public enum FeedItemMapper {
                 rawCategory: raw,
                 isNoise: NoiseFilter.isNoise(title: title, rawCategory: raw, url: url),
                 author: AuthorNormalizer.normalize(item.author),
-                datePrecision: parsed == nil ? .unknown : (dayOnly ? .day : .second)
+                datePrecision: parsed == nil ? .unknown : (dayOnly ? .day : .second),
+                outletUpdatedAt: item.updated.isEmpty ? nil : dates.date(from: item.updated).map { min($0, now) }
             ))
         }
         return result

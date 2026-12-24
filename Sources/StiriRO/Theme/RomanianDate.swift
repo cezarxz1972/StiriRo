@@ -112,6 +112,20 @@ enum RomanianDate {
         return "\(date.formatted(dayMonthShort)) \(time)"
     }
 
+    /// "14:09" today, "23 Dec, 14:09" on an earlier day, in Bucharest time.
+    static func stamp(_ date: Date, now: Date = .now) -> String {
+        let c = bucharest.dateComponents([.day, .month, .hour, .minute], from: date)
+        let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        guard !bucharest.isDate(date, inSameDayAs: now) else { return time }
+        return "\(c.day ?? 1) \(months[max(0, min(11, (c.month ?? 1) - 1))]), \(time)"
+    }
+
+    /// Latest: "14:09:31" today, with the day in front on earlier ones ("23 Dec, 14:09"), so
+    /// yesterday's story never reads as today's.
+    static func wireTime(_ date: Date, now: Date = .now) -> String {
+        bucharest.isDate(date, inSameDayAs: now) ? clock(date) : stamp(date, now: now)
+    }
+
     static func clock(_ date: Date) -> String {
         date.formatted(clockStyle)
     }

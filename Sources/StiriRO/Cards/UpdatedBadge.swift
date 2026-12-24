@@ -3,6 +3,11 @@ import SwiftUI
 
 /// Texts describing a recorded headline / summary edit.
 enum RevisionText {
+    /// „Publicat: 24 decembrie 2026, 13:07 · Actualizat de redacție: 24 decembrie 2026, 14:09".
+    static func outletTooltip(_ article: Article) -> String? {
+        article.outletEdit.map { "Publicat: \(RomanianDate.full(article.publishedAt)) · Actualizat de redacție: \(RomanianDate.full($0))" }
+    }
+
     /// Tooltip: „Titlu anterior: „…” (actualizat la 14:05)”, „Text actualizat la 14:05” or
     /// „Rezumat actualizat la 14:05”.
     static func tooltip(_ article: Article) -> String? {
@@ -28,9 +33,18 @@ struct UpdatedBadge: View {
     let article: Article
     /// An icon instead of the capsule, for a footer that is short on room.
     var compact = false
+    /// Latest and search rows also mark stories the outlet itself says it edited, even when the
+    /// headline stayed the same.
+    var includesOutletEdits = false
+
+    private var tooltip: String? {
+        let outlet = includesOutletEdits ? RevisionText.outletTooltip(article) : nil
+        let texts = [outlet, RevisionText.tooltip(article)].compactMap { $0 }
+        return texts.isEmpty ? nil : texts.joined(separator: "\n")
+    }
 
     var body: some View {
-        if let tooltip = RevisionText.tooltip(article) {
+        if let tooltip {
             Group {
                 if compact {
                     Image(systemName: "pencil.circle.fill")

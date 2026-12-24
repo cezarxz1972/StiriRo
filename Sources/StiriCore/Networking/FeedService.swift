@@ -144,7 +144,7 @@ public actor FeedService {
             return steps
         }
         if source == .hotnews, let rest = URL(string: "https://hotnews.ro/wp-json/wp/v2/posts?per_page=30&orderby=date"
-            + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json") {
+            + "&_fields=date,date_gmt,modified_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json") {
             steps.append(FallbackStep("WordPress REST", .url(rest), strategy: .fallback) { data in
                 WordPressPostsParser.articles(from: data, source: source)
             })
@@ -194,7 +194,11 @@ public actor FeedService {
                             return FeedAttempt(source: source, result: .failed(reason), status: status)
                         case .data(let data, let newValidators, let status):
                             let items = (try? RSSParser.parse(data)) ?? []
-                            let articles = FeedItemMapper.articles(from: items, source: source)
+                            var articles = FeedItemMapper.articles(from: items, source: source)
+                            if !articles.isEmpty, let sitemap = EditStampedFeed.sitemap(for: source) {
+                                let times = await withTimeout(Self.sitemapTimeout) { try? await client.data(from: sitemap, policy: policy) }
+                                articles = EditStampedFeed.corrected(articles, published: EditStampedFeed.publicationTimes((times ?? nil) ?? Data()))
+                            }
                             if articles.isEmpty {
                                 return FeedAttempt(source: source, result: .failed("Fluxul nu conține articole."), status: status)
                             }
@@ -211,6 +215,8 @@ public actor FeedService {
 
     /// Parallel custom feed downloads (OPML import, refresh).
     public static let customConcurrency = 4
+    /// Budget of the publication-time sitemap that goes with an edit-stamped feed.
+    static let sitemapTimeout: Duration = .seconds(8)
     /// Per-request budget for custom feeds.
     public static let customTimeout: Duration = .seconds(8)
 

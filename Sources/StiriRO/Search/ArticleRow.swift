@@ -26,7 +26,7 @@ struct ArticleRow<DateLabel: View>: View {
                             .background(Theme.accent, in: .capsule)
                             .accessibilityLabel("Știre nouă")
                     }
-                    UpdatedBadge(article: article)
+                    UpdatedBadge(article: article, includesOutletEdits: true)
                 }
                 Text(article.title)
                     .displayFont(size: 16, weight: .semibold)

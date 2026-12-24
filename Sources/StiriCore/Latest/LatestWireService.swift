@@ -185,7 +185,25 @@ public actor LatestWireService {
 
     static func fetchRSS(source: NewsSource, request: LayerRequest) async -> Layer {
         guard case .rss(let url) = source.feedKind else { return Layer(label: "RSS") }
-        return await request.layer(url, label: "RSS") { data in
+        // Asked for together with the feed, so it adds no waiting.
+        async let times = publicationTimes(source: source, request: request)
+        var layer = await rssLayer(url, source: source, request: request)
+        if EditStampedFeed.sitemap(for: source) != nil, let items = layer.candidates {
+            let articles = EditStampedFeed.corrected(items.map(\.article), published: await times)
+            layer.candidates = articles.map { WireCandidate(article: $0, precision: $0.hasVerifiedDate ? .second : .day) }
+        }
+        return layer
+    }
+
+    private static func publicationTimes(source: NewsSource, request: LayerRequest) async -> [String: Date] {
+        guard let sitemap = EditStampedFeed.sitemap(for: source) else { return [:] }
+        let client = request.client, policy = request.policy
+        let data = await withTimeout(request.timeout) { try? await client.data(from: sitemap, policy: policy) }
+        return EditStampedFeed.publicationTimes((data ?? nil) ?? Data())
+    }
+
+    private static func rssLayer(_ url: URL, source: NewsSource, request: LayerRequest) async -> Layer {
+        await request.layer(url, label: "RSS") { data in
             let parsed = source.isCustom ? (try? CustomFeedParser.parse(data))?.items : try? RSSParser.parse(data)
             guard let items = parsed else { return ([], "flux ilizibil") }
             let precisions = Dictionary(items.map { item in
@@ -193,7 +211,8 @@ public actor LatestWireService {
                  RSSDateParser.hasSeconds(item.pubDate) ? RomanianDateParser.Precision.second : .minute)
             }, uniquingKeysWith: { a, _ in a })
             return (FeedItemMapper.articles(from: items, source: source).map { article in
-                WireCandidate(article: article, precision: precisions[article.id] ?? .minute)
+                // A feed item without an hour has none to show.
+                WireCandidate(article: article, precision: article.effectiveDatePrecision > .day ? precisions[article.id] ?? .minute : .day)
             }, "flux gol")
         }
     }
@@ -204,7 +223,7 @@ public actor LatestWireService {
             (URL(string: "https://stirileprotv.ro/ultimele-stiri/") ?? source.homepageURL, .html)
         case .hotnews:
             (URL(string: "https://hotnews.ro/wp-json/wp/v2/posts?per_page=30&orderby=date"
-                + "&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json") ?? source.homepageURL,
+                + "&_fields=date,date_gmt,modified_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json") ?? source.homepageURL,
              .wordpressJSON)
         case .digi24, .observator, .agerpres, .kanald:
             (source.homepageURL, .html)
@@ -254,7 +273,7 @@ public actor LatestWireService {
                 return (ArticleListingParser.items(html: FeedService.decode(data), source: source).compactMap { item in
                     guard let published = item.published else { return nil }
                     guard let article = ArticleListingParser.articles(from: [item], source: source, now: now).first else { return nil }
-                    return WireCandidate(article: article, precision: published.precision)
+                    return WireCandidate(article: article, precision: published.precision, isFromPage: true)
                 }, "nicio știre găsită")
             }
         }
@@ -266,7 +285,7 @@ public actor LatestWireService {
         let full = LayerRequest(client: request.client, policy: .forceRefresh, memo: nil, timeout: min(request.timeout, .seconds(5)))
         return await full.layer(source.homepageURL, label: "Parser generic") { data in
             (GenericListingParser.articles(html: FeedService.decode(data), source: source)
-                .map { WireCandidate(article: $0, precision: .day) }, "nicio știre găsită")
+                .map { WireCandidate(article: $0, precision: .day, isFromPage: true) }, "nicio știre găsită")
         }
     }
 }

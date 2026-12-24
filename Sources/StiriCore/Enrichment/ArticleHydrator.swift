@@ -7,6 +7,8 @@ public struct PageMetadata: Sendable, Equatable {
     public var publishedAt: Date?
     /// How exact the page's own date is (nil when it printed none).
     public var publishedPrecision: DatePrecision?
+    /// When the page says it was last edited.
+    public var modifiedAt: Date?
     public var imageURL: URL?
     public var author: String?
 }
@@ -22,8 +24,11 @@ public enum PageMetadataParser {
         metadata.title = (meta(head, "og:title") ?? meta(head, "twitter:title") ?? titleTag(head)).map(cleanTitle)
         metadata.summary = meta(head, "og:description") ?? meta(head, "description")
         let published = meta(head, "article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
+            ?? printedLabel(head)
         metadata.publishedAt = published.flatMap(parseDate)
         if metadata.publishedAt != nil { metadata.publishedPrecision = published.map(precision(of:)) }
+        metadata.modifiedAt = (meta(head, "article:modified_time") ?? meta(head, "og:updated_time") ?? jsonLDDate(head, "dateModified"))
+            .flatMap(parseDate)
         // Never a store badge, logo or placeholder as the thumbnail.
         metadata.imageURL = ThumbnailExtractor.pageImage(html: head, baseURL: url)
         metadata.author = AuthorExtractor.author(html: html, url: url)
@@ -73,8 +78,15 @@ public enum PageMetadataParser {
         return title.isEmpty ? nil : title
     }
 
-    static func jsonLDDate(_ html: String) -> String? {
-        html.firstMatch(of: /"datePublished"\s*:\s*"([^"]+)"/).map { String($0.output.1) }
+    static func jsonLDDate(_ html: String, _ key: String = "datePublished") -> String? {
+        html.matches(of: /"(datePublished|dateModified)"\s*:\s*"([^"]+)"/).first { $0.output.1 == key }.map { String($0.output.2) }
+    }
+
+    /// Agerpres prints its date only as text: "Data: 24-12-2026 14:32", and on the English and
+    /// Hungarian pages "Date: 2026-12-24 15:15:16" / "Dátum: …".
+    static func printedLabel(_ html: String) -> String? {
+        guard let match = html.firstMatch(of: />\s*(?:Data|Date|Dátum):\s*(\d[\d\-. :]{9,18}\d)\s*</) else { return nil }
+        return String(match.output.1)
     }
 
     static func itemprop(_ html: String, _ name: String) -> String? {
@@ -92,6 +104,8 @@ public enum PageMetadataParser {
     }
 
     static func parseDate(_ string: String) -> Date? {
+        // "24-12-2026 14:32" (day first) is never ISO.
+        if string.prefixMatch(of: /\d{2}-\d{2}-\d{4}/) != nil { return RomanianDateParser.date(from: string) }
         if let date = try? Date(string, strategy: .iso8601) { return date }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -199,8 +213,8 @@ public actor ArticleHydrator {
     ///
     /// Dates: a row whose date is unknown takes the page's date outright (now verified). A row
     /// that only knows its day (sitemap estimate) or its minute takes the page's exact time when
-    /// it is on the same Bucharest day, so a page's "updated" stamp never moves an article to
-    /// another day.
+    /// it is on the same Bucharest day or earlier (the listing carried an edit time), so a page's
+    /// "updated" stamp never moves an article to a later day.
     public static func apply(_ metadata: PageMetadata, to article: Article) -> Article {
         let title = article.isPlaceholderTitle ? (metadata.title.flatMap { $0.count >= 8 ? $0 : nil } ?? article.title) : article.title
         let summary = article.summary.isEmpty ? (metadata.summary ?? "") : article.summary
@@ -211,7 +225,7 @@ public actor ArticleHydrator {
             if !article.hasVerifiedDate {
                 published = exact
                 precision = pagePrecision
-            } else if CalendarDay(containing: exact) == CalendarDay(containing: article.publishedAt),
+            } else if CalendarDay(containing: exact) <= CalendarDay(containing: article.publishedAt),
                       pagePrecision >= article.effectiveDatePrecision || article.effectiveDatePrecision == .day {
                 published = exact
                 precision = max(pagePrecision, .minute)
@@ -225,7 +239,8 @@ public actor ArticleHydrator {
                 : CategoryClassifier.classify(source: article.source, rawCategory: article.rawCategory, url: article.url, title: title, summary: summary),
             rawCategory: article.rawCategory, isNoise: NoiseFilter.isNoise(title: title, rawCategory: article.rawCategory, url: article.url),
             author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
-            contentUpdatedAt: article.contentUpdatedAt, datePrecision: precision)
+            contentUpdatedAt: article.contentUpdatedAt, datePrecision: precision, bodyUpdatedAt: article.bodyUpdatedAt,
+            outletUpdatedAt: article.outletUpdatedAt).withOutletUpdate(metadata.modifiedAt)
         updated = updated.withAuthor(metadata.author)
         return updated
     }

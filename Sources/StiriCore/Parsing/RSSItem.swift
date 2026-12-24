@@ -8,6 +8,8 @@ public struct RSSItem: Hashable, Sendable {
     public var description = ""
     public var contentEncoded = ""
     public var pubDate = ""
+    /// Last edit, where the format has one (Atom `<updated>`).
+    public var updated = ""
     public var category = ""
     /// Every `<category>` (custom feeds pick the most telling one into `category`).
     public var categories: [String] = []

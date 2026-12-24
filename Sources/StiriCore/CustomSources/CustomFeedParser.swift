@@ -284,6 +284,7 @@ public enum CustomFeedParser {
             if name == "item" || name == "entry" {
                 if var item = current {
                     if item.pubDate.isEmpty { item.pubDate = atomPublished.isEmpty ? atomUpdated : atomPublished }
+                    item.updated = atomUpdated
                     items.append(item)
                 }
                 current = nil
