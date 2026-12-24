@@ -14,11 +14,11 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var method: ExtractionMethod
     /// Extractor version that produced this value; nil in caches written before versioning.
     /// Cached articles from an older extractor are extracted again (e.g. to pick up Digi24's
-    /// 720p stream instead of the original upload).
+    /// 720p stream instead of the original upload, or to drop Observator's „Videoclipul zilei").
     public var formatVersion: Int?
 
     /// Bump when extraction output changes in a way cached articles should pick up.
-    public static let currentFormatVersion = 3
+    public static let currentFormatVersion = 4
 
     public var isCurrentFormat: Bool { (formatVersion ?? 1) >= Self.currentFormatVersion }
 

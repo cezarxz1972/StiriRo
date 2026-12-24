@@ -61,7 +61,7 @@ public actor ArticleContentService {
 
     /// User-initiated only (the Reader just opened the article): re-fetches a stale cached body
     /// once, stores it (archiving the prior text when it changed meaningfully) and returns the
-    /// new extraction, or nil when nothing changed or the refresh is not due.
+    /// new extraction, or nil when neither text nor video changed or the refresh is not due.
     public func refreshIfStale(_ article: Article, isSaved: Bool = false, now: Date = .now) async -> ExtractedArticle? {
         guard let store,
               Self.shouldRefresh(extractedAt: await store.extractedDate(id: article.id), publishedAt: article.publishedAt,
@@ -74,7 +74,13 @@ public actor ArticleContentService {
         if extracted.leadImageURL == nil { extracted.leadImageURL = previous.leadImageURL ?? article.imageURL }
         if extracted.title.isEmpty { extracted.title = previous.title }
         await store.storeExtracted(extracted, for: article, now: now)
-        return extracted.blocks == previous.blocks ? nil : extracted
+        return Self.isWorthShowing(extracted, over: previous) ? extracted : nil
+    }
+
+    /// Whether a re-fetched page changes what the Reader shows: its text, or its main video
+    /// (newsrooms often publish the text first and attach the report later).
+    static func isWorthShowing(_ new: ExtractedArticle, over previous: ExtractedArticle) -> Bool {
+        new.blocks != previous.blocks || new.video?.url != previous.video?.url
     }
 
     // MARK: Any link in the Reader (⇧⌘O)
