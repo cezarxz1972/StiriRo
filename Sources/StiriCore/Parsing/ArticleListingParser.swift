@@ -35,19 +35,23 @@ public enum ArticleListingParser {
             let texts: [Substring] = article.ranges.prefix(2).map { range in
                 let lookback = min(400, html.distance(from: html.startIndex, to: range.lowerBound))
                 let start = html.index(range.lowerBound, offsetBy: -lookback)
-                let end = html.index(range.lowerBound, offsetBy: min(2500, html.distance(from: range.lowerBound, to: range.upperBound)))
-                return html[start..<end]
+                let own = CardBoundary.ownText(html[range])
+                let end = html.index(range.lowerBound, offsetBy: min(2500, own.count))
+                return html[CardBoundary.start(before: range.lowerBound, in: html[start..<range.lowerBound])..<end]
             }
             let ownTexts = article.ranges.prefix(2).map { html[$0] }
+            let ownDates = ownTexts.map(CardBoundary.ownText)
             let printed = { (text: Substring) in date(in: text, title: title) }
+            let day = HomepageFeedParser.urlDate(article.url)
             result.append(ListingItem(
                 url: url,
                 title: title,
                 summary: ownTexts.lazy.compactMap(teaser).first ?? "",
                 imageURL: images[article.slug],
                 author: ownTexts.lazy.compactMap(byline).first,
-                published: ownTexts.lazy.compactMap(printed).first ?? texts.lazy.compactMap(printed).first
-                    ?? HomepageFeedParser.urlDate(article.url).flatMap(RomanianDateParser.parse)
+                published: ownDates.lazy.compactMap(printed).first ?? texts.lazy.compactMap(printed).first
+                    ?? article.ranges.lazy.compactMap { range in day.flatMap { clock(before: range.lowerBound, in: html, day: $0) } }.first
+                    ?? day.flatMap(RomanianDateParser.parse)
             ))
         }
         return result
@@ -61,6 +65,14 @@ public enum ArticleListingParser {
         guard let result = printedDate(in: text, title: title),
               CalendarDay(containing: result.date) <= CalendarDay(containing: now) else { return nil }
         return result
+    }
+
+    /// "15:15 - <a href=…/2026/12/24/…>" (Agerpres lists): the hour printed right before the link,
+    /// on the day its URL names.
+    static func clock(before link: String.Index, in html: String, day: String) -> RomanianDateParser.Result? {
+        let start = html.index(link, offsetBy: -40, limitedBy: html.startIndex) ?? html.startIndex
+        guard let match = html[start..<link].firstMatch(of: />\s*(\d{2}:\d{2})\s*-\s*<a\s+$/) else { return nil }
+        return RomanianDateParser.parse("\(day)T\(match.output.1)")
     }
 
     /// The short texts between tags, without headings and the headline itself.

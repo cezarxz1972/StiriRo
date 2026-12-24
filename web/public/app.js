@@ -480,10 +480,13 @@ function renderLatest() {
     }
     lastDay = day;
     const seconds = a.precision === 2 ? `<small>:${String(d.getSeconds()).padStart(2, '0')}</small>` : '';
+    // Edits in the first five minutes are still publishing.
+    const edited = a.updatedAt && a.updatedAt - a.publishedAt >= 300000 ? new Date(a.updatedAt) : null;
+    const editedText = edited ? `Actualizat ${edited.toDateString() === day ? '' : new Intl.DateTimeFormat('ro-RO', { day: 'numeric', month: 'short' }).format(edited) + ', '}${timeFmt.format(edited)}` : '';
     html += `<button class="wire-item" data-id="${esc(a.id)}">
-      <div class="wire-time">${timeFmt.format(d)}${seconds}</div>
+      <div class="wire-time">${a.precision === 0 ? '<small>fără oră</small>' : timeFmt.format(d) + seconds}</div>
       <div><p class="wire-title">${esc(a.title)}</p>
-        <div class="wire-meta">${mark(a.source)}<span>${esc(SOURCES[a.source]?.name)}</span>${a.author ? `<span>· ${esc(a.author)}</span>` : ''}${a.video ? '<span>· ▶︎ Video</span>' : ''}${a.isNew ? '<span class="new-badge">NOU</span>' : ''}</div>
+        <div class="wire-meta">${mark(a.source)}<span>${esc(SOURCES[a.source]?.name)}</span>${a.author ? `<span>· ${esc(a.author)}</span>` : ''}${editedText ? `<span class="wire-edited">· ${esc(editedText)}</span>` : ''}${a.video ? '<span>· ▶︎ Video</span>' : ''}${a.isNew ? '<span class="new-badge">NOU</span>' : ''}</div>
       </div></button>`;
   }
   html += '</div>';

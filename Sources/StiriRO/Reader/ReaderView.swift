@@ -443,6 +443,11 @@ struct ReaderByline: View {
             if let date {
                 Text(RomanianDate.full(date))
             }
+            if date != nil, let edited = model.outletEdit(for: article) {
+                Text("· Actualizat \(RomanianDate.stamp(edited))")
+                    .foregroundStyle(UpdateTint.foreground)
+                    .help("Ultima actualizare făcută de redacție: \(RomanianDate.full(edited))")
+            }
             if let minutes = content?.readingMinutes {
                 if author != nil || date != nil { Text("·") }
                 Text("\(minutes) min de citit")

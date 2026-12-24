@@ -233,7 +233,12 @@ public enum WordPressPostsParser {
             return ArticleListingParser.article(url: url, title: title, summary: summary, imageURL: image,
                                                 published: min(published, now), author: author(of: post), source: source,
                                                 precision: precision)
+                .withOutletUpdate(modified(post).map { min($0, now) })
         }
+    }
+
+    private static func modified(_ post: [String: Any]) -> Date? {
+        (post["modified_gmt"] as? String).flatMap { RomanianDateParser.date(from: $0 + "Z") }
     }
 
     static func author(of post: [String: Any]) -> String? {

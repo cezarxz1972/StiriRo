@@ -141,7 +141,9 @@ img { display: block; }
 .wire-time { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; color: var(--text-2); padding-top: 1px; }
 .wire-time small { display: block; font-weight: 500; font-size: 11px; color: var(--text-3); }
 .wire-title { font-weight: 600; font-size: 16px; line-height: 1.28; margin: 0 0 4px; }
-.wire-meta { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12.5px; }
+.wire-meta { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12.5px; flex-wrap: wrap; }
+.wire-edited { color: #a65a00; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .wire-edited { color: #ffb340; } }
 .wire-meta .mark { width: 16px; height: 16px; border-radius: 4px; }
 .new-badge { background: var(--accent); color: #fff; font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; letter-spacing: 0.04em; }
 .wire-day { font-size: 13px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; margin: 18px 4px 8px; }

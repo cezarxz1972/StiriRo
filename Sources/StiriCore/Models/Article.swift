@@ -61,6 +61,10 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// When a meaningful edit of the article's body text was detected locally (the previous body
     /// is kept in the store, see `ArticleStore.revisionSnapshot`). Optional so older caches decode.
     public var bodyUpdatedAt: Date?
+    /// When the outlet itself says it last edited the article (`modified_time`, WordPress
+    /// `modified`, Digi24's feed date). Never the publication time: `publishedAt` stays the
+    /// moment the story first appeared. Optional so older caches decode.
+    public var outletUpdatedAt: Date?
 
     public init(
         id: String,
@@ -78,7 +82,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         previousSummary: String? = nil,
         contentUpdatedAt: Date? = nil,
         datePrecision: DatePrecision? = .second,
-        bodyUpdatedAt: Date? = nil
+        bodyUpdatedAt: Date? = nil,
+        outletUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.source = source
@@ -96,6 +101,28 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.contentUpdatedAt = contentUpdatedAt
         self.datePrecision = datePrecision
         self.bodyUpdatedAt = bodyUpdatedAt
+        self.outletUpdatedAt = outletUpdatedAt
+    }
+
+    /// Outlets touch a story in the first minutes (a photo, a typo): that is still publishing it.
+    public static let editGrace: TimeInterval = 5 * 60
+
+    /// The outlet's own last edit, when it came clearly after publication.
+    public var outletEdit: Date? {
+        guard hasVerifiedDate, let outletUpdatedAt, outletUpdatedAt.timeIntervalSince(publishedAt) >= Self.editGrace else { return nil }
+        return outletUpdatedAt
+    }
+
+    /// When the story was last revised, for "Actualizat": the outlet's own time, else the moment
+    /// a changed headline, summary or text was noticed here.
+    public var lastRevisedAt: Date? { outletEdit ?? contentUpdatedAt }
+
+    /// Copy that remembers the latest edit time known.
+    public func withOutletUpdate(_ date: Date?) -> Article {
+        guard let date, date > (outletUpdatedAt ?? .distantPast) else { return self }
+        var copy = self
+        copy.outletUpdatedAt = date
+        return copy
     }
 
     /// The precision to reason with (legacy rows count as exact).
@@ -150,7 +177,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             category: primary.category, rawCategory: primary.rawCategory ?? secondary.rawCategory, isNoise: primary.isNoise,
             author: primary.author, previousTitle: primary.previousTitle, previousSummary: primary.previousSummary,
             contentUpdatedAt: primary.contentUpdatedAt, datePrecision: primary.datePrecision,
-            bodyUpdatedAt: primary.bodyUpdatedAt)
+            bodyUpdatedAt: primary.bodyUpdatedAt,
+            outletUpdatedAt: [primary.outletUpdatedAt, secondary.outletUpdatedAt].compactMap { $0 }.max())
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
         if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
             if secondary.hasVerifiedDate {

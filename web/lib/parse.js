@@ -112,7 +112,7 @@ export function hasVideoHint(url, title) {
   return title.split(/[^\p{L}]+/u).includes('VIDEO');
 }
 
-export function makeArticle({ url, title, summary, imageURL, publishedAt, source, rawCategory = null, author = null }) {
+export function makeArticle({ url, title, summary, imageURL, publishedAt, source, rawCategory = null, author = null, updatedAt = null }) {
   return {
     id: canonical(url),
     source,
@@ -121,6 +121,8 @@ export function makeArticle({ url, title, summary, imageURL, publishedAt, source
     url,
     imageURL: imageURL ?? null,
     publishedAt,
+    /** The outlet's own last edit (ms), never the publication time. */
+    updatedAt,
     category: classify(source, rawCategory, url),
     isNoise: isNoise(title, rawCategory, url),
     author: author ?? null,
@@ -153,7 +155,35 @@ export function articlesFromItems(items, source, now = Date.now()) {
   return out;
 }
 
+/**
+ * Digi24's feed gives the time of the last edit as `pubDate`; its news sitemap has the real
+ * publication times (EditStampedFeed in StiriCore). `dated` is false for a story it does not list.
+ */
+export function withPublicationTimes(articles, sitemapXML, now = Date.now()) {
+  const times = new Map();
+  for (const [, block] of String(sitemapXML ?? '').matchAll(/<url>([\s\S]*?)<\/url>/g)) {
+    const loc = block.match(/<loc>\s*([^<]+?)\s*<\/loc>/)?.[1];
+    const date = parseRomanianDate(block.match(/<news:publication_date>([^<]+)</)?.[1] ?? '')?.date;
+    if (loc && date != null) times.set(canonical(loc), date);
+  }
+  return articles.map((a) => {
+    const published = times.get(a.id);
+    return published == null ? { ...a, updatedAt: a.publishedAt, dated: false }
+      : { ...a, updatedAt: a.publishedAt, publishedAt: Math.min(published, now), dated: true };
+  });
+}
+
 // ---------- Homepages ----------
+
+/** Where the next card starts: its date is not this card's (CardBoundary in StiriCore). */
+const CARD = /<(?:article|li)\b|<div\b[^>]*\bclass="(?:card|col-12|main-article|[^" ]*news-item)[" ]/g;
+const ownText = (text) => { const i = text.search(new RegExp(CARD.source)); return i < 0 ? text : text.slice(0, i); };
+/** The text just before a link, from where its card opens. */
+const leadText = (html, start) => {
+  const before = html.slice(Math.max(0, start - 400), start);
+  const last = [...before.matchAll(CARD)].at(-1);
+  return last ? before.slice(last.index) : before;
+};
 
 /** Splits HTML into spans owned by article links (up to the next link to a different article). */
 export function articleSpans(html, source) {
@@ -309,7 +339,7 @@ export function homepageItems(html, source) {
       guid: a.url,
       description: texts.map(firstParagraph).find(Boolean) ?? '',
       imageURL: images[a.slug] ?? null,
-      pubDate: texts.map(stampDate).find(Boolean) ?? urlDate(a.url) ?? '',
+      pubDate: (owning.length ? owning : a.ranges).map(([s, e]) => stampDate(ownText(html.slice(s, e))) ?? stampDate(leadText(html, s))).find(Boolean) ?? urlDate(a.url) ?? '',
       category: pathSection,
       author: '',
     });
@@ -353,15 +383,18 @@ export function listingItems(html, source) {
     seen.add(id);
     const ranges = a.ranges.slice(0, 2);
     const own = ranges.map(([s, e]) => html.slice(s, e));
-    const wide = ranges.map(([s, e]) => html.slice(Math.max(0, s - 400), Math.min(e, s + 2500)));
+    const dates = own.map(ownText);
+    const wide = ranges.map(([s], i) => leadText(html, s) + dates[i].slice(0, 2500));
     const fromURL = urlDate(a.url);
+    // "15:15 - <a href=…/2026/12/24/…>" (Agerpres lists): the hour before the link, on the URL's day.
+    const clock = fromURL && a.ranges.map(([s]) => html.slice(Math.max(0, s - 40), s).match(/>\s*(\d{2}:\d{2})\s*-\s*<a\s+$/)?.[1]).find(Boolean);
     out.push({
       url: a.url,
       title: t.text,
       summary: own.map(firstParagraph).find(Boolean) ?? '',
       imageURL: images[a.slug] ?? null,
       author: own.map(listingByline).find(Boolean) ?? null,
-      published: own.map(listingDate).find(Boolean) ?? wide.map(listingDate).find(Boolean) ?? (fromURL ? parseRomanianDate(fromURL) : null),
+      published: dates.map(listingDate).find(Boolean) ?? wide.map(listingDate).find(Boolean) ?? (fromURL ? parseRomanianDate(clock ? `${fromURL}T${clock}` : fromURL) : null),
     });
   }
   return out;
@@ -401,6 +434,7 @@ export function wordpressArticles(json, source, now = Date.now()) {
       url: link, title, summary, source, author,
       imageURL: post.jetpack_featured_media_url || null,
       publishedAt: Math.min(published, now),
+      updatedAt: post.modified_gmt ? parseRomanianDate(post.modified_gmt + 'Z')?.date ?? null : null,
     })];
   });
 }

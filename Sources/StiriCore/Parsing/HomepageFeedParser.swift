@@ -26,11 +26,20 @@ public enum HomepageFeedParser {
             item.guid = article.url
             item.description = texts.lazy.compactMap(firstParagraph).first ?? ""
             item.imageURL = images[article.slug]?.absoluteString
-            item.pubDate = texts.lazy.compactMap(stampDate).first ?? urlDate(article.url) ?? ""
+            item.pubDate = stamp(of: ranges.isEmpty ? article.ranges : ranges, in: html) ?? urlDate(article.url) ?? ""
             item.category = section(of: article.url) ?? ""
             items.append(item)
         }
         return items
+    }
+
+    /// The stamp printed in the article's own card, after its link or just before it.
+    private static func stamp(of ranges: [Range<String.Index>], in html: String) -> String? {
+        ranges.lazy.compactMap { range in
+            if let own = stampDate(in: CardBoundary.ownText(html[range])) { return own }
+            let start = html.index(range.lowerBound, offsetBy: -400, limitedBy: html.startIndex) ?? html.startIndex
+            return stampDate(in: html[CardBoundary.start(before: range.lowerBound, in: html[start..<range.lowerBound])..<range.lowerBound])
+        }.first
     }
 
     /// Longest visible text of any `<a href="URL">…</a>` and where it is, keyed by absolute URL.

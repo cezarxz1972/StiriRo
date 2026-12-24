@@ -1,7 +1,9 @@
 // The six outlets, ported from StiriCore/Models/NewsSource.swift (endpoints verified December 2026).
 
 export const SOURCES = {
-  digi24: { name: 'Digi24', rss: 'https://www.digi24.ro/rss', home: 'https://www.digi24.ro' },
+  digi24: { name: 'Digi24', rss: 'https://www.digi24.ro/rss', home: 'https://www.digi24.ro',
+    // The feed's dates are last edits; this sitemap has the publication times.
+    dates: 'https://www.digi24.ro/rss_files/google_news.xml' },
   protv: { name: 'Știrile ProTV', rss: 'https://rss.stirileprotv.ro/', home: 'https://stirileprotv.ro' },
   observator: { name: 'Observator', rss: 'https://observatornews.ro/rss/', home: 'https://observatornews.ro' },
   // agerpres.ro/rss redirects to a third-party proxy, so the article list comes from the homepage.

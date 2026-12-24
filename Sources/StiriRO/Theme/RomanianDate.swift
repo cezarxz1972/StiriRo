@@ -13,12 +13,19 @@ enum RomanianDate {
         return calendar
     }()
     private static let months = ["Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Noi", "Dec"]
-    private static let dayMonthWide = Date.FormatStyle.dateTime.day().month(.wide).locale(locale)
-    private static let dayMonthShort = Date.FormatStyle.dateTime.day().month(.abbreviated).locale(locale)
-    private static let fullStyle = Date.FormatStyle.dateTime.day().month(.wide).year().hour().minute().locale(locale)
-    private static let archiveStyle = Date.FormatStyle.dateTime.day().month(.wide).year().locale(locale)
-    private static let hourMinuteStyle = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale)
-    private static let clockStyle = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale)
+    /// Romanian time everywhere, like the outlets: with the Mac set to another time zone, one row
+    /// showed two different clocks.
+    private static let romania: Date.FormatStyle = {
+        var style = Date.FormatStyle.dateTime.locale(locale)
+        style.timeZone = CalendarDay.timeZone
+        return style
+    }()
+    private static let dayMonthWide = romania.day().month(.wide)
+    private static let dayMonthShort = romania.day().month(.abbreviated)
+    private static let fullStyle = romania.day().month(.wide).year().hour().minute()
+    private static let archiveStyle = romania.day().month(.wide).year()
+    private static let hourMinuteStyle = romania.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+    private static let clockStyle = romania.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)
 
     /// "13 Decembrie" — month capitalized like the Apple News masthead.
     static func masthead(_ date: Date) -> String {
@@ -104,14 +111,28 @@ enum RomanianDate {
         return day + String(format: " · %02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
-    /// "01:44:42"
     /// "14:05" today, "12 dec. 14:05" on an earlier day (revision times).
     static func hourMinute(_ date: Date, now: Date = .now) -> String {
         let time = date.formatted(hourMinuteStyle)
-        guard !Calendar.current.isDate(date, inSameDayAs: now) else { return time }
+        guard !bucharest.isDate(date, inSameDayAs: now) else { return time }
         return "\(date.formatted(dayMonthShort)) \(time)"
     }
 
+    /// "14:09" today, "23 Dec, 14:09" on an earlier day, in Bucharest time.
+    static func stamp(_ date: Date, now: Date = .now) -> String {
+        let c = bucharest.dateComponents([.day, .month, .hour, .minute], from: date)
+        let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        guard !bucharest.isDate(date, inSameDayAs: now) else { return time }
+        return "\(c.day ?? 1) \(months[max(0, min(11, (c.month ?? 1) - 1))]), \(time)"
+    }
+
+    /// Latest: "14:09:31" today, with the day in front on earlier ones ("23 Dec, 14:09"), so
+    /// yesterday's story never reads as today's.
+    static func wireTime(_ date: Date, now: Date = .now) -> String {
+        bucharest.isDate(date, inSameDayAs: now) ? clock(date) : stamp(date, now: now)
+    }
+
+    /// "01:44:42"
     static func clock(_ date: Date) -> String {
         date.formatted(clockStyle)
     }

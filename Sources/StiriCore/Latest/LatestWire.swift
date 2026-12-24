@@ -18,11 +18,18 @@ public struct WireItem: Identifiable, Hashable, Sendable {
 public struct WireCandidate: Sendable {
     public var article: Article
     public var precision: RomanianDateParser.Precision
+    /// Read from an HTML page rather than from a feed, a sitemap or an API. A card's date depends
+    /// on the page layout, so it never overrules the time those give.
+    public var isFromPage: Bool
 
-    public init(article: Article, precision: RomanianDateParser.Precision) {
+    public init(article: Article, precision: RomanianDateParser.Precision, isFromPage: Bool = false) {
         self.article = article
         self.precision = precision
+        self.isFromPage = isFromPage
     }
+
+    /// Order of trust: a real time from a feed, a real time from a page, then a bare day.
+    var trust: Int { precision > .day ? (isFromPage ? 0 : 10) + precision.rawValue : -1 }
 }
 
 /// Pure merge/dedup/sort logic for the Latest wire. No editorial ranking: strictly newest first.
@@ -30,10 +37,10 @@ public enum LatestWire {
     /// - Parameters:
     ///   - candidates: RSS and listing items from all outlets (duplicates allowed).
     ///   - firstSeen: when each URL was first observed by the app; substitutes for a listing
-    ///     time that has no seconds (or no time at all) when it falls inside that window.
-    ///   - discovered: URLs that appeared between two refreshes a few minutes apart. Only for these
-    ///     does the first-seen time stand in for an item that prints a day and no hour; on the
-    ///     first load it would just be the moment the app was opened.
+    ///     time that has no seconds when it falls inside that minute.
+    ///   - discovered: URLs that appeared between two refreshes a few minutes apart. An item that
+    ///     prints a day and no hour is placed by that moment until its page is read, but the
+    ///     moment is never shown as its time: outlets also bring old stories back on the page.
     ///   - previousIDs: ids shown after the previous refresh; anything else is "NOU". Empty
     ///     on the first load, when nothing is marked new.
     public static func merge(
@@ -50,9 +57,14 @@ public enum LatestWire {
                 best[id] = candidate
                 continue
             }
-            // Keep the most precise timestamp; fill author / image / summary from the other copy.
-            var winner = candidate.precision > existing.precision ? candidate : existing
-            let other = candidate.precision > existing.precision ? existing : candidate
+            // Keep the most trustworthy time; fill author / image from the other copy. Between two
+            // equally good times the earlier one is the publication, the later one an edit.
+            let takesNew = candidate.trust != existing.trust ? candidate.trust > existing.trust
+                : candidate.precision > .day && candidate.article.publishedAt < existing.article.publishedAt
+            var winner = takesNew ? candidate : existing
+            let other = takesNew ? existing : candidate
+            winner.article = winner.article.withOutletUpdate(other.article.outletUpdatedAt)
+            if other.trust == winner.trust, other.precision > .day { winner.article = winner.article.withOutletUpdate(other.article.publishedAt) }
             if winner.article.author == nil || AuthorNormalizer.isDesk(winner.article.author ?? "") {
                 winner.article = winner.article.withAuthor(other.article.author)
             }
@@ -61,25 +73,51 @@ public enum LatestWire {
         }
         let items = best.values.map { candidate -> WireItem in
             let published = min(candidate.article.publishedAt, now)
-            var timestamp = published
-            var hasTime = candidate.precision > .day
-            if candidate.precision == .minute || (candidate.precision == .day && discovered.contains(candidate.article.id)), let seen = firstSeen[candidate.article.id], seen <= now {
+            // The outlet's page printed no date at all (its feed and its list failed, and only the
+            // generic parser found something): the row waits at the end until its page is read.
+            // Placed by the moment it was found, a two-day-old story would open the list.
+            let isUndated = !candidate.article.hasVerifiedDate && candidate.article.outletUpdatedAt == nil
+            var timestamp = isUndated ? .distantPast : published
+            let hasTime = candidate.precision > .day
+            if !isUndated, candidate.precision == .minute || (candidate.precision == .day && discovered.contains(candidate.article.id)), let seen = firstSeen[candidate.article.id], seen <= now {
                 let window: TimeInterval = candidate.precision == .minute ? 60 : 24 * 3600
                 let windowStart = candidate.precision == .minute ? published : startOfDay(published)
                 if seen >= windowStart && seen < windowStart.addingTimeInterval(window) {
                     timestamp = seen
-                    hasTime = true
                 }
             }
+            var article = candidate.article
+            // A built-in outlet always prints the hour on the article page: read it there instead
+            // of showing a bare day (or, for a story listed late, the wrong place in the list).
+            if !hasTime, article.source.isBuiltIn { article.datePrecision = .unknown }
             return WireItem(
-                article: candidate.article,
+                article: article,
                 timestamp: timestamp,
                 precision: candidate.precision,
-                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id),
+                // A story brought back on the page after a day is not news.
+                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id) && now.timeIntervalSince(timestamp) < 24 * 3600,
                 hasTime: hasTime
             )
         }
         return sortNewestFirst(items)
+    }
+
+    /// The rows with better copies of their articles (dates known from the store or read from the
+    /// page), each at the place its publication time gives it.
+    public static func applying(_ articles: [String: Article], to items: [WireItem]) -> [WireItem] {
+        sortNewestFirst(items.map { item in
+            guard let article = articles[item.id] else { return item }
+            var copy = item
+            copy.article = article
+            if article.effectiveDatePrecision > .day {
+                // Within the same minute the row keeps its first-seen second.
+                if !item.hasTime || abs(article.publishedAt.timeIntervalSince(item.timestamp)) >= 60 { copy.timestamp = article.publishedAt }
+                copy.hasTime = true
+            } else if article.hasVerifiedDate, item.timestamp == .distantPast {
+                copy.timestamp = article.publishedAt
+            }
+            return copy
+        })
     }
 
     /// Canonical URL, except that a long, specific slug identifies the article across section

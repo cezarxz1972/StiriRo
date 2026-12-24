@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 10
+    static let schemaVersion = 11
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -123,6 +123,10 @@ public actor ArticleStore {
             // Days that were read from a headline ("de la 1 ianuarie 2027") and teasers stored with
             // raw entities ("c&acirc;t").
             try repairListingFacts(db)
+        }
+        if version < 11 {
+            // v11: Digi24 times that were really the last edit.
+            try reopenEditStampedDates(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -328,7 +332,7 @@ public actor ArticleStore {
     }
 
     public func upsert(_ articles: [Article]) {
-        let articles = preferringStoredDates(articles)
+        let articles = settlingDates(articles)
         indexMetadata(articles)
         try? db.transaction {
             for article in articles {
@@ -502,7 +506,7 @@ public actor ArticleStore {
             guard let data = row.blob(0), let article = try? self.decoder.decode(Article.self, from: data) else { return nil }
             return LibraryEntry(article: article, date: Date(timeIntervalSince1970: row.double(1)))
         }) ?? []
-        let revised = Dictionary(applyingRevisions(entries.map(\.article)).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let revised = Dictionary(applyingRevisions(settlingDates(entries.map(\.article))).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return entries.map { LibraryEntry(article: revised[$0.article.id] ?? $0.article, date: $0.date) }
     }
 

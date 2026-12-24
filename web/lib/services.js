@@ -2,7 +2,7 @@
 import { SOURCES, SOURCE_IDS } from './sources.js';
 import {
   parseRSS, articlesFromItems, orderedSlugs, homepageImages, homepageItems, listingItems,
-  articlesFromListing, wordpressArticles, articleSpans,
+  articlesFromListing, wordpressArticles, articleSpans, withPublicationTimes,
 } from './parse.js';
 import { rank } from './ranking.js';
 import { slug, normalize, isDesk } from './text.js';
@@ -11,7 +11,7 @@ import { feedDateHasSeconds, PRECISION, parseFeedDate } from './dates.js';
 import { canonical } from './text.js';
 
 /** Builds one outlet's articles and homepage order from its RSS feed and homepage HTML. */
-export function buildSource(source, rssXML, homeHTML, now = Date.now()) {
+export function buildSource(source, rssXML, homeHTML, now = Date.now(), datesXML = null) {
   const result = { source, articles: [], slugs: [], error: null };
   if (homeHTML) {
     result.slugs = orderedSlugs(homeHTML, source);
@@ -20,6 +20,7 @@ export function buildSource(source, rssXML, homeHTML, now = Date.now()) {
     if (rssXML) {
       const items = parseRSS(rssXML);
       result.articles = articlesFromItems(items, source, now);
+      if (SOURCES[source].dates) result.articles = withPublicationTimes(result.articles, datesXML, now);
       if (homeHTML) {
         const images = homepageImages(homeHTML, source, articleSpans(homeHTML, source));
         for (const a of result.articles) if (!a.imageURL) a.imageURL = images[slug(a.url)] ?? null;
@@ -38,11 +39,12 @@ export async function loadFeed({ force = false, timeout = 8000 } = {}) {
   const now = Date.now();
   const perSource = await Promise.all(SOURCE_IDS.map(async (source) => {
     const s = SOURCES[source];
-    const [rss, home] = await Promise.all([
+    const [rss, home, dates] = await Promise.all([
       s.rss ? tryText(s.rss, { timeout, force }) : null,
       tryText(s.home, { timeout, force }),
+      s.dates ? tryText(s.dates, { timeout, force }) : null,
     ]);
-    return buildSource(source, rss, home, now);
+    return buildSource(source, rss, home, now, dates);
   }));
   const articles = perSource.flatMap((r) => r.articles);
   const homepageSlugs = Object.fromEntries(perSource.filter((r) => r.slugs.length).map((r) => [r.source, r.slugs]));
@@ -64,17 +66,20 @@ export function listingEndpoint(source) {
   switch (source) {
     case 'protv': return { url: 'https://stirileprotv.ro/ultimele-stiri/', format: 'html' };
     case 'hotnews': return {
-      url: 'https://hotnews.ro/wp-json/wp/v2/posts?per_page=30&orderby=date&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json',
+      url: 'https://hotnews.ro/wp-json/wp/v2/posts?per_page=30&orderby=date&_fields=date,date_gmt,modified_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json',
       format: 'json',
     };
     default: return { url: SOURCES[source].home, format: 'html' };
   }
 }
 
-function latestFromRSS(source, xml, now) {
+export function latestFromRSS(source, xml, now, datesXML = null) {
   const items = parseRSS(xml);
   const precision = new Map(items.map((i) => [canonical(i.link || i.guid), feedDateHasSeconds(i.pubDate) ? PRECISION.second : PRECISION.minute]));
-  return articlesFromItems(items, source, now).map((article) => ({ article, precision: precision.get(article.id) ?? PRECISION.minute }));
+  let articles = articlesFromItems(items, source, now);
+  // Nothing here reads article pages, so a story without a known publication time is left out.
+  if (SOURCES[source].dates) articles = withPublicationTimes(articles, datesXML, now).filter((a) => a.dated);
+  return articles.map((article) => ({ article, precision: precision.get(article.id) ?? PRECISION.minute }));
 }
 
 function latestFromListing(source, text, format, now) {
@@ -87,19 +92,24 @@ function latestFromListing(source, text, format, now) {
     // Skip undated items, and "dates" in the future (usually a date quoted in the headline).
     if (!item.published || item.published.date > now + 3600e3) return [];
     const [article] = articlesFromListing([item], source, now);
-    return [{ article, precision: item.published.precision }];
+    return [{ article, precision: item.published.precision, fromPage: true }];
   });
 }
 
-/** Merges candidates by canonical URL (most precise timestamp wins), strictly newest first. */
+/** Feeds and APIs before page cards, then precision, then the earlier time (the later one is an edit). */
+const trust = (c) => (c.precision > PRECISION.day ? (c.fromPage ? 0 : 10) + c.precision : -1);
+
+/** Merges candidates by canonical URL (most trustworthy time wins), strictly newest first. */
 export function mergeWire(candidates, now = Date.now()) {
   const best = new Map();
   for (const c of candidates) {
     const e = best.get(c.article.id);
     if (!e) { best.set(c.article.id, c); continue; }
-    const winner = c.precision > e.precision ? { ...c } : { ...e };
-    const other = c.precision > e.precision ? e : c;
+    const takesNew = trust(c) !== trust(e) ? trust(c) > trust(e) : c.article.publishedAt < e.article.publishedAt;
+    const winner = takesNew ? { ...c } : { ...e };
+    const other = takesNew ? e : c;
     winner.article = { ...winner.article };
+    winner.article.updatedAt = Math.max(winner.article.updatedAt ?? 0, other.article.updatedAt ?? 0) || null;
     if ((!winner.article.author || isDesk(winner.article.author)) && other.article.author) winner.article.author = other.article.author;
     winner.article.imageURL ??= other.article.imageURL;
     best.set(c.article.id, winner);
@@ -119,9 +129,10 @@ export async function loadLatest({ budget = 5000 } = {}) {
     const work = Promise.all([
       s.rss ? tryText(s.rss, { timeout: budget, force: true }) : null,
       tryText(endpoint.url, { timeout: budget, force: true }),
-    ]).then(([rss, listing]) => {
+      s.dates ? tryText(s.dates, { timeout: budget, force: true }) : null,
+    ]).then(([rss, listing, dates]) => {
       const out = [];
-      if (rss) out.push(...latestFromRSS(source, rss, now));
+      if (rss) out.push(...latestFromRSS(source, rss, now, dates));
       if (listing) out.push(...latestFromListing(source, listing, endpoint.format, now));
       return out;
     });
@@ -146,7 +157,7 @@ export function searchEndpoints(source, query, page = 1) {
   switch (source) {
     case 'digi24': return [{ url: `https://www.digi24.ro/cautare?q=${e}${page > 1 ? `&p=${page}` : ''}`, format: 'html' }];
     case 'hotnews': return [{
-      url: `https://hotnews.ro/wp-json/wp/v2/posts?search=${e}&page=${page}&per_page=20&orderby=relevance&_fields=date,date_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json`,
+      url: `https://hotnews.ro/wp-json/wp/v2/posts?search=${e}&page=${page}&per_page=20&orderby=relevance&_fields=date,date_gmt,modified_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json`,
       format: 'json',
     }];
     case 'observator': return [{ url: `https://observatornews.ro/articole-despre/${t}/${page > 1 ? `?p=${page}` : ''}`, format: 'html' }];

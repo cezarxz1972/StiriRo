@@ -1,5 +1,5 @@
 // NewsRo service worker: the app shell works offline, and the last feed is served when there is no connection.
-const VERSION = 'newsro-v1';
+const VERSION = 'newsro-v2';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/app.js', '/manifest.webmanifest',
   '/icons/icon.svg', '/icons/apple-touch-icon.png', '/icons/icon-192.png',
