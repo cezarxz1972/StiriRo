@@ -65,6 +65,8 @@ struct ContentView: View {
                 OpenURLReaderSheet(opensInNewTab: newTab)
             case .siteCheck(let source):
                 SiteCheckSheet(source: source)
+            case .onlineResult(let result):
+                OnlineResultSheet(result: result, page: model.onlineSearch.resolved[result.id])
             }
         }
         .sheet(item: $model.smartFolderDraft) { draft in

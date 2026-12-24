@@ -17,6 +17,8 @@ enum EditorialSheet: Identifiable {
     case openLink(newTab: Bool)
     /// The outlet asks for a check in a browser: its page, for the person to pass it.
     case siteCheck(NewsSource)
+    /// A Google News result on its way to the outlet's page.
+    case onlineResult(NewsSearchResult)
 
     var id: String {
         switch self {
@@ -26,6 +28,7 @@ enum EditorialSheet: Identifiable {
         case .pressroomStats: "stats"
         case .openLink: "openLink"
         case .siteCheck(let source): "siteCheck:\(source.id)"
+        case .onlineResult(let result): "online:\(result.id)"
         }
     }
 }

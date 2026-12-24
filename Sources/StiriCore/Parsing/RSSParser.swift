@@ -80,6 +80,8 @@ public enum RSSParser {
             guard current != nil else { return }
             text = ""
             switch name {
+            case "source":
+                current?.sourceURL = attributeDict["url"] ?? ""
             case "enclosure":
                 let type = attributeDict["type"]?.lowercased() ?? "image/"
                 if type.hasPrefix("image"), let url = attributeDict["url"] { images.append(FeedImage(kind: 2, url: url)) }
@@ -127,6 +129,7 @@ public enum RSSParser {
             case "pubdate", "dc:date": if item.pubDate.isEmpty { item.pubDate = value }
             case "category": if item.category.isEmpty { item.category = value }
             case "dc:creator": item.author = value
+            case "source": item.sourceName = value
             case "author": if item.author.isEmpty { item.author = RSSParser.authorName(fromRSSAuthor: value) }
             default: break
             }

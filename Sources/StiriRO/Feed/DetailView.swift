@@ -16,6 +16,8 @@ struct DetailView: View {
                 BriefingView()
             case .dateEdition:
                 DateEditionView()
+            case .onlineSearch:
+                OnlineSearchView()
             case .latest:
                 LatestView()
             case .top:

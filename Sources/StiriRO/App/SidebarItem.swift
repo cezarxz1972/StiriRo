@@ -6,6 +6,8 @@ enum SidebarItem: Hashable, Identifiable {
     case briefing
     /// "Ediție pe dată": any past day in the Astăzi layout.
     case dateEdition
+    /// "Căutare online": the local archive and Google News, on request only.
+    case onlineSearch
     case latest
     case top
     case saved
@@ -20,6 +22,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .today: "today"
         case .briefing: "briefing"
         case .dateEdition: "dateEdition"
+        case .onlineSearch: "onlineSearch"
         case .latest: "latest"
         case .top: "top"
         case .saved: "saved"
@@ -35,6 +38,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .today: "Astăzi"
         case .briefing: "Briefing"
         case .dateEdition: "Ediție pe dată"
+        case .onlineSearch: "Căutare online"
         case .latest: "Latest"
         case .top: "Cele mai importante"
         case .saved: "Articole salvate"
