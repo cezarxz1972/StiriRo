@@ -72,7 +72,7 @@ public enum SignOff {
     }
 
     /// JSON-LD `articleBody` as plain text, one paragraph per line.
-    private static func articleBody(_ html: String) -> String? {
+    static func articleBody(_ html: String) -> String? {
         for match in MarkupScan.matches(of: /<script[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase(),
                                         startingWith: "<script", in: html) {
             guard match.output.1.contains("articleBody"), let data = String(match.output.1).data(using: .utf8),
