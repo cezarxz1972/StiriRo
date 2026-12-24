@@ -90,6 +90,12 @@ struct SearchResultsView: View {
         }
     }
 
+    /// An empty list proves nothing about an outlet that could not be read.
+    private func unanswered(_ search: SearchModel) -> String {
+        let names = model.allSources.filter { search.sourceProgress[$0]?.state.isFailed == true }.map(\.displayName)
+        return names.isEmpty ? "" : " Nu au putut fi citite acum: \(names.joined(separator: ", "))."
+    }
+
     /// The most useful next step: widen the search, go a day back, or start over.
     @ViewBuilder
     private func emptyState(_ search: SearchModel) -> some View {
@@ -105,16 +111,16 @@ struct SearchResultsView: View {
                 if let text = search.shiftedDayText(by: -1) { model.searchText = text }
             }
         } else if search.query.videoOnly {
-            EmptyState(title: "Niciun videoclip", symbol: "play.rectangle", message: "Nicio știre găsită nu are un videoclip al ei.",
+            EmptyState(title: "Niciun videoclip", symbol: "play.rectangle", message: "Nicio știre găsită nu are un videoclip al ei." + unanswered(search),
                        actionTitle: "Arată toate știrile") { search.setVideoOnly(false) }
         } else if search.query.period != .allTime {
-            EmptyState(title: "Niciun rezultat", symbol: "calendar", message: "Nu am găsit nimic în perioada \(search.query.period.label).",
+            EmptyState(title: "Niciun rezultat", symbol: "calendar", message: "Nu am găsit nimic în perioada \(search.query.period.label)." + unanswered(search),
                        actionTitle: "Caută oricând") { search.setPeriod(.allTime) }
         } else if search.query.mode != .all {
-            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Nicio știre semnată cu acest nume.",
+            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Nicio știre semnată cu acest nume." + unanswered(search),
                        actionTitle: "Caută peste tot") { search.setMode(.all) }
         } else {
-            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Încearcă mai puține cuvinte sau altă formă a lor.",
+            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Încearcă mai puține cuvinte sau altă formă a lor." + unanswered(search),
                        actionTitle: "Șterge căutarea") { model.searchText = "" }
         }
     }

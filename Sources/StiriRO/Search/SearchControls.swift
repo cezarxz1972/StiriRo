@@ -41,11 +41,11 @@ struct SearchFilterBar<Trailing: View>: View {
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         PeriodBar(search: search)
-                        trailing()
+                        HStack(spacing: 8) { trailing() }
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         ScrollView(.horizontal, showsIndicators: false) { PeriodBar(search: search) }
-                        trailing()
+                        HStack(spacing: 8) { trailing() }
                     }
                 }
             } else {
@@ -214,7 +214,7 @@ struct PeriodPopover: View {
             }
         }
         .padding(16)
-        .frame(width: isSingleDay ? 320 : 420)
+        .frame(width: isSingleDay ? 320 : 600)
     }
 
     private var chosen: ArchiveDateFilter {

@@ -310,7 +310,7 @@ final class AppModel {
         // Long readings of an archive keep a modest pace, whatever they read.
         let paced = PacedFetcher()
         search = SearchModel(store: store, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
-                             dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(14)))
+                             dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(24)))
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
         sync = SyncModel(store: store)

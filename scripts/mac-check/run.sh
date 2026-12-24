@@ -154,6 +154,12 @@ if launch; then
   sleep 20
   # Outlets that also answer a data centre are enough here: this checks the app, not the outlets.
   search() { ui key 40 cmd; sleep 1; ui key 0 cmd; ui write "$1"; sleep 1; ui key 36 }
+  search "paula herlo"; sleep 2
+  ui press "Autori"; sleep 45
+  shot 15-autori
+  ui dump > "$REPORT/ui-search-author.txt" 2>&1
+  check "căutarea după autor ajunge la ani trecuți" grep -qE "[0-9]+ (de )?articole · .*20(20|21|22|23|24|25) – " "$REPORT/ui-search-author.txt"
+  ui press "Toate"; sleep 1
   search "klaus iohannis"
   sleep 12
   shot 10-cautare
@@ -174,10 +180,6 @@ if launch; then
   ui press "Pe surse" || ui press "O sursă nu a răspuns" || ui press " surse nu au răspuns"; sleep 2
   shot 14-pe-surse
   ui click 60 92; sleep 1   # closes the popover
-  search "paula herlo"; sleep 3
-  ui press "Oricând"; ui press "Autori"; sleep 40
-  shot 15-autori
-  ui dump > "$REPORT/ui-search-author.txt" 2>&1
   ui press "Oprește" >/dev/null 2>&1; sleep 5
   # Minimised: the reading stops and the app rests.
   search "guvern buget"; sleep 5
