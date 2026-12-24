@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSource, mergeWire, searchEndpoints } from '../lib/services.js';
+import { buildSource, latestFromRSS, mergeWire, searchEndpoints } from '../lib/services.js';
 import { rank } from '../lib/ranking.js';
+import { listingItems } from '../lib/parse.js';
 import { extractArticle, normalizeVideoURL } from '../lib/extract.js';
 import { parseRomanianDate, PRECISION } from '../lib/dates.js';
 import { normalizeAuthor, bestAuthor, canonical, slug } from '../lib/text.js';
@@ -109,4 +110,29 @@ test('an article written in one <p> with double <br> is split into paragraphs (A
   assert.equal(a.method, 'sourceRules');
   assert.equal(a.blocks.length, 3);
   assert.ok(a.blocks[1].text.startsWith('Potrivit DNA, Procurorii'));
+});
+
+test("Digi24's feed date is the last edit: the sitemap gives the publication time", () => {
+  const now = Date.parse('2026-12-24T15:30:00+02:00');
+  const url = 'https://www.digi24.ro/stiri/actualitate/social/imagini-cu-un-tanar-intr-un-tramvai-4093557';
+  const feed = `<rss><channel><item><title>Imagini cu un tânăr într-un tramvai</title><link>${url}</link><pubDate>Thu, 24 Dec 2026 14:09:26 +0200</pubDate></item></channel></rss>`;
+  const dates = `<urlset><url><loc>${url}</loc><news:news><news:publication_date>2026-12-24T13:07:42+02:00</news:publication_date></news:news></url></urlset>`;
+  const [item] = mergeWire(latestFromRSS('digi24', feed, now, dates), now);
+  assert.equal(item.publishedAt, Date.parse('2026-12-24T13:07:42+02:00'));
+  assert.equal(item.updatedAt, Date.parse('2026-12-24T14:09:26+02:00'));
+  // Without the sitemap an edit time never passes for a publication time.
+  assert.equal(latestFromRSS('digi24', feed, now).length, 0);
+});
+
+test("a card without a date never takes its neighbour's, and a feed's time beats a card's", () => {
+  const a = 'https://www.digi24.ro/stiri/actualitate/sanatate/cum-previi-infectiile-urinare-4092685';
+  const b = 'https://www.digi24.ro/stiri/actualitate/social/imagini-cu-un-tanar-intr-un-tramvai-4093557';
+  const html = `<article><h3><a href="${a}">Cum previi infecțiile urinare?</a></h3><time datetime="2026-12-24T11:00:19+02:00">acum 5 ore</time></article>
+    <article><h3><a href="${b}">Imagini cu un tânăr într-un tramvai</a></h3></article>`;
+  const items = listingItems(html, 'digi24');
+  assert.equal(items.find((i) => i.url === a).published.date, Date.parse('2026-12-24T11:00:19+02:00'));
+  assert.equal(items.find((i) => i.url === b).published, null);
+  const copy = (publishedAt) => ({ id: b, publishedAt, title: 't', source: 'digi24' });
+  const merged = mergeWire([{ article: copy(1000), precision: PRECISION.second, fromPage: true }, { article: copy(5000), precision: PRECISION.minute }], 9000);
+  assert.equal(merged[0].publishedAt, 5000);
 });

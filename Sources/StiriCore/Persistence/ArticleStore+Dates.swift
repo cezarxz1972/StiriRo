@@ -3,7 +3,7 @@ import Foundation
 /// Publication-date certainty in the store.
 ///
 /// - A listing copy whose date is unknown never overwrites a verified date already stored for the
-///   same URL (`preferringStoredDates`).
+///   same URL, and the first publication time stays when an outlet re-dates a story (`settlingDates`).
 /// - Page facts (hydration, enrichment, Reader) are written back in one transaction: the index row
 ///   (`catalog` JSON + `published`, and through its triggers `articles_fts`), the feed cache row
 ///   (`articles`) and the byline (`authors`).
@@ -75,15 +75,43 @@ extension ArticleStore {
         }
     }
 
+    // MARK: Schema (v11)
+
+    /// Digi24's feed gives the time of the last edit (see `EditStampedFeed`), and it was stored as
+    /// the publication time. Stories of the last days become unknown again, with the stored time
+    /// kept as the edit, so the next refresh or their page gives the real one. Older ones stay:
+    /// opening them corrects them.
+    static func reopenEditStampedDates(_ db: SQLiteDatabase, now: Date = .now) throws {
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        let cutoff = now.addingTimeInterval(-retention).timeIntervalSince1970
+        try db.transaction {
+            for (table, outlet) in [("catalog", "outlet"), ("articles", "source")] {
+                let rows = try db.query("SELECT json FROM \(table) WHERE \(outlet) = ? AND published >= ?",
+                                        [.text(NewsSource.digi24.rawValue), .double(cutoff)]) { $0.blob(0) }
+                for case let data? in rows {
+                    guard var article = try? decoder.decode(Article.self, from: data), article.effectiveDatePrecision > .day else { continue }
+                    article.outletUpdatedAt = article.publishedAt
+                    article.datePrecision = .unknown
+                    guard let json = try? encoder.encode(article) else { continue }
+                    try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(article.id)])
+                }
+            }
+        }
+    }
+
     // MARK: Reading
 
-    /// Copies whose date is unknown (or only a day estimate) take the more exact date already
-    /// stored for their URL, so re-finding an article in a listing never un-verifies it.
-    func preferringStoredDates(_ articles: [Article]) -> [Article] {
-        let weak = articles.filter { $0.effectiveDatePrecision <= .day }.map(\.id)
-        guard !weak.isEmpty else { return articles }
+    /// Copies of articles with the dates already known for their URLs taken into account:
+    ///
+    /// - an unknown date or a bare day takes the more exact date stored, so finding a story again
+    ///   in a listing never un-verifies it;
+    /// - when an outlet moves the date of a story forward, the first one stays the publication
+    ///   time and the new one is remembered as the edit;
+    /// - the latest edit time known is kept.
+    public func settlingDates(_ articles: [Article]) -> [Article] {
+        guard !articles.isEmpty else { return articles }
         var stored: [String: Article] = [:]
-        for chunk in Self.chunks(Array(Set(weak))) {
+        for chunk in Self.chunks(Array(Set(articles.map(\.id)))) {
             let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
             let rows = (try? db.query("SELECT json FROM catalog WHERE id IN (\(marks))", chunk.map(SQLiteDatabase.Value.text)) { row in
                 row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
@@ -91,10 +119,16 @@ extension ArticleStore {
             for article in rows { stored[article.id] = article }
         }
         guard !stored.isEmpty else { return articles }
-        return articles.map { article in
-            guard let known = stored[article.id], known.effectiveDatePrecision > article.effectiveDatePrecision else { return article }
-            return article.withVerifiedDate(known.publishedAt, precision: known.effectiveDatePrecision)
-        }
+        return articles.map { article in stored[article.id].map { Self.settled(article, known: $0) } ?? article }
+    }
+
+    static func settled(_ article: Article, known: Article) -> Article {
+        let new = article.effectiveDatePrecision, old = known.effectiveDatePrecision
+        let result = article.withOutletUpdate(known.outletUpdatedAt)
+        if old > new { return result.withVerifiedDate(known.publishedAt, precision: old) }
+        // Under a minute apart it is the same time, printed with and without seconds.
+        guard old == new, new > .day, article.publishedAt.timeIntervalSince(known.publishedAt) >= 60 else { return result }
+        return result.withOutletUpdate(article.publishedAt).withVerifiedDate(known.publishedAt, precision: old)
     }
 
     /// The stored copy's date for one URL (tests / diagnostics).
@@ -114,7 +148,7 @@ extension ArticleStore {
     @discardableResult
     public func storeHydrated(_ articles: [Article], pageAuthors: [String: String?] = [:], now: Date = .now) -> [String: String] {
         guard !articles.isEmpty else { return [:] }
-        let articles = preferringStoredDates(articles)
+        let articles = settlingDates(articles)
         let existing = authorLookup(ids: articles.map(\.id))
         var stored: [String: String] = [:]
         try? db.transaction {
@@ -148,8 +182,9 @@ extension ArticleStore {
     public func recordPageFacts(for article: Article, publishedAt: Date?, author: String?, now: Date = .now) -> Article {
         var updated = article
         // A page's own date verifies an unknown one; a known date only takes the page's exact
-        // time on the same day (an "updated" stamp never moves the article to another day).
-        if let publishedAt, !article.hasVerifiedDate || CalendarDay(containing: publishedAt) == CalendarDay(containing: article.publishedAt) {
+        // time on the same day or an earlier one (an "updated" stamp never moves the article to a
+        // later day).
+        if let publishedAt, !article.hasVerifiedDate || CalendarDay(containing: publishedAt) <= CalendarDay(containing: article.publishedAt) {
             updated = article.withVerifiedDate(publishedAt, precision: .second)
         }
         updated = updated.withAuthor(author)

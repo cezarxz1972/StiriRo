@@ -39,13 +39,10 @@ struct LatestView: View {
                     // itself is never diffed or redrawn by the clock.
                     ForEach(items) { item in
                         ArticleRow(article: item.article, isNew: item.isNew) {
-                            if item.hasTime {
-                                LiveAgeLabel(timestamp: item.timestamp, isRunning: clocksRunning)
-                            } else {
-                                Text(RomanianDate.exact(model.publishedDate(for: item.article)) ?? RomanianDate.verifying)
-                            }
+                            WireDates(item: item, isRunning: clocksRunning)
                         }
                         .id(item.article.id)
+                        .onAppear { model.checkEdits([item.article]) }
                     }
                 }
             }
@@ -131,6 +128,41 @@ struct LatestView: View {
     }
 }
 
+/// When a Latest story was published and, if it was revised since, when: "Publicat 13:07 · acum o
+/// oră · Actualizat 14:09". The list is ordered by publication, so an edit never moves an old
+/// story to the top.
+struct WireDates: View {
+    let item: WireItem
+    let isRunning: Bool
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if item.hasTime {
+            if let edited = item.article.lastRevisedAt {
+                HStack(spacing: 4) {
+                    Text("Publicat")
+                    LiveAgeLabel(timestamp: item.timestamp, isRunning: isRunning)
+                }
+                .lineLimit(1)
+                .layoutPriority(1)
+                Text("·")
+                Text("Actualizat \(RomanianDate.stamp(edited))")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(UpdateTint.foreground)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                    .help("Publicat: \(RomanianDate.full(item.timestamp))\nActualizat: \(RomanianDate.full(edited))")
+            } else {
+                LiveAgeLabel(timestamp: item.timestamp, isRunning: isRunning)
+            }
+        } else {
+            Text(RomanianDate.exact(model.publishedDate(for: item.article)) ?? (model.isVerifyingDate(item.article) ? RomanianDate.verifying : "Ora publicării nu este afișată de sursă"))
+        }
+    }
+}
+
 /// "01:44:42 · acum 24 sec". Ticks every second only while the item is under a minute old,
 /// then every 15 s up to an hour, then every minute; stops entirely (static text) while the
 /// window is hidden, minimized, occluded or unfocused.
@@ -152,7 +184,7 @@ struct LiveAgeLabel: View {
     }
 
     private func label(now: Date) -> some View {
-        Text("\(RomanianDate.clock(timestamp)) · \(RomanianDate.live(timestamp, now: now))")
+        Text("\(RomanianDate.wireTime(timestamp, now: now)) · \(RomanianDate.live(timestamp, now: now))")
             .monospacedDigit()
     }
 }

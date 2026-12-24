@@ -17,7 +17,7 @@ public struct WordPressSite: Sendable, Equatable {
 
     /// Light post fields plus the embedded author and featured image (`_embed`).
     static let embed = "_embed=author,wp:featuredmedia"
-    static let fields = "_fields=id,date,date_gmt,link,title,excerpt,author,featured_media,jetpack_featured_media_url,parsely,_links,_embedded"
+    static let fields = "_fields=id,date,date_gmt,modified_gmt,link,title,excerpt,author,featured_media,jetpack_featured_media_url,parsely,_links,_embedded"
 
     private func posts(_ query: String) -> URL? {
         URL(string: base.absoluteString + "/wp-json/wp/v2/posts?" + query + "&" + Self.fields + "&" + Self.embed)

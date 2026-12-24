@@ -459,6 +459,9 @@ final class AppModel {
             // Record headline / summary edits on the same URL ("ACTUALIZAT"), then keep bylines
             // found earlier by enrichment (fresh feed items do not carry them).
             await store.trackRevisions(fresh)
+            // A story keeps its first publication time when the outlet re-dates it.
+            let settled = Dictionary(await store.settlingDates(fresh).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            merged = merged.map { settled[$0.id] ?? $0 }
             merged = await store.applyingRevisions(store.applyingAuthors(merged))
         }
         cachedArticles = merged
@@ -582,14 +585,14 @@ final class AppModel {
         }
         var enriched = snapshot.items.map(\.article)
         if let store {
-            enriched = await store.trackRevisions(store.applyingAuthors(enriched))
+            enriched = await store.trackRevisions(store.settlingDates(store.applyingAuthors(enriched)))
         }
-        let byID = Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        wire = snapshot.items.map { item in
-            var copy = item
-            if let article = byID[item.id] { copy.article = article }
-            return copy
+        // Dates read from article pages this session count too (the store may be unavailable).
+        enriched = enriched.map { article in
+            guard !article.hasVerifiedDate, let date = dateOverrides[article.id] else { return article }
+            return article.withVerifiedDate(date.date, precision: date.precision)
         }
+        wire = LatestWire.applying(Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), to: snapshot.items)
         wireFailed = snapshot.failedSources
         wireRefreshedAt = snapshot.refreshedAt
         // Badge: new items the user would actually see in Latest (enabled outlets, no noise).
@@ -599,8 +602,21 @@ final class AppModel {
             }
         }
         scheduleEnrichment()
+        // Rows that stay on screen through a refresh do not appear again: ask for the first ones here.
+        if selection == .latest { checkEdits(visibleWire.prefix(12).map(\.article)) }
         await evaluateAlerts()
         scheduleMemoryRelief()
+    }
+
+    /// Latest rows on screen: when did the outlet last edit them? Read from the article page for
+    /// the outlets whose feed does not say, at most once in 15 minutes each.
+    func checkEdits(_ articles: [Article]) {
+        guard isBackgroundWorkAllowed else { return }
+        let due = articles.filter { AuthorEnrichmentService.printsEditsOnlyOnPage($0.source) }
+        guard !due.isEmpty else { return }
+        Task { [weak self, enrichment] in
+            if await enrichment.enqueueEditCheck(due) > 0 { self?.runEnrichment() }
+        }
     }
 
     var visibleWire: [WireItem] {
@@ -835,6 +851,12 @@ final class AppModel {
         return article.hasVerifiedDate ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil
     }
 
+    /// When the outlet last edited the article, by the freshest copy known here.
+    func outletEdit(for article: Article) -> Date? {
+        let latest = wire.first { $0.id == article.id }?.article.outletUpdatedAt
+        return article.withOutletUpdate(latest).outletEdit
+    }
+
     /// No journalist named yet for this card (none, desk or initials only), or no real date.
     private func needsAuthor(_ article: Article) -> Bool {
         AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides[article.id])) || isVerifyingDate(article)
@@ -892,6 +914,7 @@ final class AppModel {
                                            await self?.scheduleMemoryRelief()
                                        },
                                        onDates: { [weak self] found in await self?.applyDates(found) },
+                                       onEdits: { [weak self] found in await self?.applyEdits(found) },
                                        onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
                 // or empty service returns at once, so this never spins.
@@ -946,19 +969,31 @@ final class AppModel {
                 found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
             }
         }
-        // A Latest row that only knew its day takes its place at the exact time.
-        if wire.contains(where: { !$0.hasTime && (found[$0.id]?.precision ?? .unknown) > .day }) {
-            wire = LatestWire.sortNewestFirst(wire.map { item in
-                guard !item.hasTime, let date = found[item.id], date.precision > .day else { return item }
-                var copy = item
-                copy.timestamp = date.date
-                copy.hasTime = true
-                return copy
-            })
-        }
+        // A Latest row takes the place its page's own publication time gives it.
+        let dated = Dictionary(wire.compactMap { item -> (String, Article)? in
+            guard let date = found[item.id] else { return nil }
+            let article = item.article.withVerifiedDate(date.date, precision: date.precision)
+            return article == item.article ? nil : (item.id, article)
+        }, uniquingKeysWith: { a, _ in a })
+        if !dated.isEmpty { wire = LatestWire.applying(dated, to: wire) }
         dateEdition.applyDates(found)
         briefing.applyDates(found)
         search.applyDates(found)
+    }
+
+    /// Edit times read from article pages (already persisted): Latest and the feed show them.
+    func applyEdits(_ found: [String: Date]) {
+        guard !found.isEmpty else { return }
+        if wire.contains(where: { found[$0.id] != nil }) {
+            wire = wire.map { item in
+                var copy = item
+                copy.article = item.article.withOutletUpdate(found[item.id])
+                return copy
+            }
+        }
+        if cachedArticles.contains(where: { found[$0.id] != nil }) {
+            cachedArticles = cachedArticles.map { $0.withOutletUpdate(found[$0.id]) }
+        }
     }
 
     /// Thumbnails read from article pages (already persisted) for rows whose feed gave none: the
@@ -982,7 +1017,7 @@ final class AppModel {
     /// `ArticleContentService`): an unknown date becomes verified everywhere at once.
     func notePublished(_ date: Date?, for article: Article) {
         guard let date else { return }
-        if article.hasVerifiedDate, CalendarDay(containing: date) != CalendarDay(containing: article.publishedAt) { return }
+        if article.hasVerifiedDate, CalendarDay(containing: date) > CalendarDay(containing: article.publishedAt) { return }
         applyDates([article.id: VerifiedDate(date: date, precision: .second)])
     }
 

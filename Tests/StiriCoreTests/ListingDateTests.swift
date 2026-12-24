@@ -29,7 +29,7 @@ struct ListingDateTests {
         #expect(HTMLText.plainText("Tech &amp; Știință") == "Tech & Știință")
     }
 
-    @Test("An item with only a day shows no hour on the first load, and its discovery time later")
+    @Test("An item with only a day never shows an hour: its discovery only places it until the page is read")
     func dayOnlyWire() throws {
         let url = try #require(URL(string: "https://agerpres.ro/magyar/2026/12/20/un-titlu-destul-de-lung--1624241"))
         let article = ArticleListingParser.article(url: url, title: "Un titlu destul de lung", summary: "", imageURL: nil,
@@ -38,7 +38,8 @@ struct ListingDateTests {
         let first = try #require(LatestWire.merge([candidate], firstSeen: [article.id: now], previousIDs: [], now: now).first)
         #expect(!first.hasTime && first.timestamp == article.publishedAt)
         let later = try #require(LatestWire.merge([candidate], firstSeen: [article.id: now], discovered: [article.id], previousIDs: ["x"], now: now).first)
-        #expect(later.hasTime && later.timestamp == now)
+        #expect(!later.hasTime && later.timestamp == now)
+        #expect(!later.article.hasVerifiedDate, "its page is read for the hour")
     }
 
     @Test("Schema v8 re-reads guessed days and decodes stored teasers")

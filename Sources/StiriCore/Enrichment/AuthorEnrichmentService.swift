@@ -46,6 +46,8 @@ public actor AuthorEnrichmentService {
     private var queued: Set<String> = []
     /// Fetched (or in flight) this session.
     private var attempted: Set<String> = []
+    /// When each page was last read, for `enqueueEditCheck`.
+    private var lastRead: [String: Date] = [:]
     private var isDraining = false
     private var isPausedFlag = false
     /// Highest epoch passed to `setPaused`, so late pause / resume calls never win over newer ones.
@@ -105,6 +107,33 @@ public actor AuthorEnrichmentService {
         return candidates.count
     }
 
+    /// How long a page's edit time is trusted before it is read again.
+    public static let editCheckInterval: TimeInterval = 15 * 60
+    /// Stories older than this are no longer checked for edits.
+    public static let editCheckAge: TimeInterval = 24 * 3600
+
+    /// Outlets whose feed says nothing about edits; only the article page does.
+    public static func printsEditsOnlyOnPage(_ source: NewsSource) -> Bool {
+        [.protv, .observator, .kanald].contains(source)
+    }
+
+    /// Latest rows on screen: their pages are read for the outlet's own edit time, each at most
+    /// once in `editCheckInterval`. Returns how many were queued.
+    @discardableResult
+    public func enqueueEditCheck(_ articles: [Article], now: Date = .now) -> Int {
+        var seen = Set<String>()
+        let due = articles.filter { article in
+            Self.printsEditsOnlyOnPage(article.source) && now.timeIntervalSince(article.publishedAt) < Self.editCheckAge
+                && !queued.contains(article.id) && seen.insert(article.id).inserted
+                && lastRead[article.id].map { now.timeIntervalSince($0) >= Self.editCheckInterval } ?? !attempted.contains(article.id)
+        }
+        guard !due.isEmpty else { return 0 }
+        queue.insert(contentsOf: due, at: 0)
+        queued.formUnion(due.map(\.id))
+        if lastRead.count > 2000 { lastRead = lastRead.filter { now.timeIntervalSince($0.value) < Self.editCheckAge } }
+        return due.count
+    }
+
     /// Queued ids, next first (tests / diagnostics).
     public var pendingIDs: [String] { queue.map(\.id) }
     public var isRunning: Bool { isDraining }
@@ -134,6 +163,7 @@ public actor AuthorEnrichmentService {
     /// `onBatch` receives id → byline for every batch. Never sleeps or polls.
     public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                       onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void = { _ in },
+                      onEdits: @escaping @Sendable ([String: Date]) async -> Void = { _ in },
                       onImages: @escaping @Sendable ([String: URL]) async -> Void = { _ in }) async {
         if let running = activeDrain {
             await running.value
@@ -141,7 +171,7 @@ public actor AuthorEnrichmentService {
         }
         guard !isPausedFlag, !Task.isCancelled, !queue.isEmpty else { return }
         isDraining = true
-        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates, onImages: onImages) }
+        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages) }
         activeDrain = work
         await withTaskCancellationHandler {
             await work.value
@@ -152,6 +182,7 @@ public actor AuthorEnrichmentService {
 
     private func runDrain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                           onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
+                          onEdits: @escaping @Sendable ([String: Date]) async -> Void,
                           onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
         defer {
             // Cleared on the actor before the work task completes, so a waiting caller always
@@ -160,13 +191,14 @@ public actor AuthorEnrichmentService {
             activeDrain = nil
         }
         repeat {
-            await drainOnce(onBatch: onBatch, onDates: onDates, onImages: onImages)
+            await drainOnce(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
             // Items queued while the last batch was being written are picked up here.
         } while !queue.isEmpty && !Task.isCancelled && !isPausedFlag
     }
 
     private func drainOnce(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                            onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
+                          onEdits: @escaping @Sendable ([String: Date]) async -> Void,
                           onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
         let client = client, timeout = perArticleTimeout
         var pending: [PageFacts] = []
@@ -178,6 +210,7 @@ public actor AuthorEnrichmentService {
                 let article = queue.removeFirst()
                 queued.remove(article.id)
                 attempted.insert(article.id)
+                lastRead[article.id] = .now
                 running += 1
                 group.addTask {
                     guard !Task.isCancelled else { return (article, nil) }
@@ -189,6 +222,7 @@ public actor AuthorEnrichmentService {
                     return (article, PageFacts(article: applied, author: AuthorNormalizer.normalize(metadata.author),
                                                dateChanged: applied.publishedAt != article.publishedAt
                                                    || applied.effectiveDatePrecision != article.effectiveDatePrecision,
+                                               foundEdit: applied.outletUpdatedAt != article.outletUpdatedAt ? applied.outletUpdatedAt : nil,
                                                foundImage: article.imageURL == nil ? applied.imageURL : nil))
                 }
                 return true
@@ -206,7 +240,7 @@ public actor AuthorEnrichmentService {
                 }
                 let due = lastFlush.duration(to: .now) >= flushInterval
                 if pending.count >= batchSize || (running == 0 && queue.isEmpty) || (due && !pending.isEmpty) {
-                    await flush(&pending, onBatch: onBatch, onDates: onDates, onImages: onImages)
+                    await flush(&pending, onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
                     lastFlush = .now
                 }
             }
@@ -215,12 +249,13 @@ public actor AuthorEnrichmentService {
                 if let result { pending.append(result) } else { requeue(article) }
             }
         }
-        await flush(&pending, onBatch: onBatch, onDates: onDates, onImages: onImages)
+        await flush(&pending, onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
     }
 
     /// A read interrupted by a pause goes back to the front of the queue (never lost).
     private func requeue(_ article: Article) {
         attempted.remove(article.id)
+        lastRead[article.id] = nil
         guard !queued.contains(article.id) else { return }
         queue.insert(article, at: 0)
         queued.insert(article.id)
@@ -231,6 +266,8 @@ public actor AuthorEnrichmentService {
         var article: Article
         var author: String?
         var dateChanged = false
+        /// The outlet's own edit time, when the page gave a newer one.
+        var foundEdit: Date?
         /// The page's image, for a row that had none.
         var foundImage: URL?
     }
@@ -239,6 +276,7 @@ public actor AuthorEnrichmentService {
     /// hands what was found to the UI in one update each.
     private func flush(_ pending: inout [PageFacts], onBatch: @Sendable ([String: String]) async -> Void,
                        onDates: @Sendable ([String: VerifiedDate?]) async -> Void,
+                       onEdits: @Sendable ([String: Date]) async -> Void,
                        onImages: @Sendable ([String: URL]) async -> Void) async {
         guard !pending.isEmpty else { return }
         let batch = pending
@@ -258,6 +296,8 @@ public actor AuthorEnrichmentService {
         }, uniquingKeysWith: { a, _ in a })
         if !found.isEmpty { await onBatch(found) }
         if !dates.isEmpty { await onDates(dates) }
+        let edits = Dictionary(batch.compactMap { facts in facts.foundEdit.map { (facts.article.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        if !edits.isEmpty { await onEdits(edits) }
         let images = Dictionary(batch.compactMap { facts in facts.foundImage.map { (facts.article.id, $0) } }, uniquingKeysWith: { a, _ in a })
         if !images.isEmpty { await onImages(images) }
     }
