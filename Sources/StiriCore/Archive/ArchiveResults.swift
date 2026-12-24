@@ -28,7 +28,11 @@ public struct ArchiveResults: Sendable {
         var everyOutlet = query
         everyOutlet.sources = []
         var shown: [Article] = []
+        // A story and the page of its clip ("/video/play/…") share their headline: the story stays.
+        let clips = found.contains { ProTVArchiveService.isVideoPage($0.url) }
+        let stories = clips ? Set(found.lazy.filter { $0.source == .protv && !ProTVArchiveService.isVideoPage($0.url) }.map { URLCanonicalizer.slug(of: $0.url) }) : []
         for article in found {
+            if clips, ProTVArchiveService.isVideoPage(article.url), stories.contains(URLCanonicalizer.slug(of: article.url)) { continue }
             guard query.period == .allTime || !article.hasVerifiedDate || query.period.contains(article.publishedAt) else { continue }
             var isUndecided = !article.hasVerifiedDate && query.period != .allTime
             // Outlets matched "Toate" themselves (often on the body); titles and bylines are ours to check.

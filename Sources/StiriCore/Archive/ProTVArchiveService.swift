@@ -12,6 +12,7 @@ import Foundation
 ///   (2,200–3,500), address and time only. Words are matched in the address, which is the headline
 ///   without diacritics.
 /// - **Author list** `/sitemap-authors.xml` (117 journalists): finds "Saghin" → `sabrina-saghin`.
+/// - **"Arhiva video"** `/video/arhiva/?page=N`: every clip since 2008, headline and picture only.
 /// - `/cautare/…` is off limits to programs in the site's robots.txt, so it is not used.
 ///
 /// Its sister site in the Republic of Moldova (protv.md and everything under it) is another
@@ -55,6 +56,46 @@ public enum ProTVArchiveService {
 
     public static func topicURL(slug: String, page: Int) -> URL? {
         URL(string: "\(base)/stiri-despre/\(slug)/" + (page > 1 ? "?page=\(page)" : ""))
+    }
+
+    /// "Arhiva video": every clip the site ever published, 23 a page, newest first, back to 2008.
+    /// Its period filter is ignored by the server and it has no search, so pages are read and their
+    /// headlines matched.
+    public static func videoArchiveURL(page: Int) -> URL? {
+        URL(string: "\(base)/video/arhiva/" + (page > 1 ? "?page=\(page)" : ""))
+    }
+
+    /// `https://stirileprotv.ro/video/play/<slug>/`
+    static func isVideoPage(_ url: URL) -> Bool {
+        !isForeign(url) && url.host()?.lowercased().hasSuffix("stirileprotv.ro") == true && url.path().hasPrefix("/video/play/")
+    }
+
+    /// Clip pages print "Video - " before the headline.
+    static func headline(_ title: String, of url: URL) -> String {
+        isVideoPage(url) && title.hasPrefix("Video - ") ? String(title.dropFirst(8)) : title
+    }
+
+    /// The cards of an "Arhiva video" page. They print no date; the picture's address holds the day
+    /// it was uploaded (`/img/2018/05/28/…`), trusted to the day until the clip's page is read.
+    static func videoArchiveArticles(html: String, now: Date = .now) -> [Article] {
+        MarkupScan.matches(of: /<div class="video-card">(.*?)<\/h3>/.dotMatchesNewlines(), startingWith: "<div class=\"video-card\">", in: html).compactMap { card in
+            let text = card.output.1
+            guard let link = text.firstMatch(of: /href="(https:\/\/stirileprotv\.ro\/video\/play\/[^"]+)"/), let url = URL(string: String(link.output.1)),
+                  isVideoPage(url), let heading = text.range(of: "<h3>", options: .backwards) else { return nil }
+            let title = HTMLText.plainText(String(text[heading.upperBound...]))
+            // "20fazebeta050908": raw footage, not a story.
+            guard title.count >= 15, title.contains(" ") else { return nil }
+            let picture = text.firstMatch(of: /<img\s[^>]*?src="([^"]+)"/).map { $0.output.1.replacing("&amp;", with: "&") }
+            let day = picture?.firstMatch(of: /\/img\/(\d{4})\/(\d{2})\/(\d{2})\//).flatMap { part -> CalendarDay? in
+                guard let year = Int(part.output.1), let month = Int(part.output.2), let day = Int(part.output.3) else { return nil }
+                return CalendarDay(year: year, month: month, day: day)
+            }
+            var article = ArticleListingParser.article(url: url, title: title, summary: "", imageURL: picture.flatMap { URL(string: String($0)) },
+                                                       published: min(day?.start.addingTimeInterval(12 * 3600) ?? now, now), author: SignOff.journalist(in: title),
+                                                       source: .protv, precision: day == nil ? .unknown : .day)
+            article.hasVideo = true
+            return article
+        }
     }
 
     public static let authorListURL = URL(string: "\(base)/sitemap-authors.xml")!

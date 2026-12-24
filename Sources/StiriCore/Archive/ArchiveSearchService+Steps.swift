@@ -53,6 +53,7 @@ extension ArchiveSearchService {
                 return ArchiveStep(articles: nil, cursor: cursor, state: .failed(reason), note: nil)
             case .success(let result):
                 cursor.positions[index].found += result.articles.count
+                cursor.positions[index].reads += 1
                 // An address that does not exist is no result of its own: the next one is tried.
                 if result.wasMissing { continue }
                 return ArchiveStep(articles: result.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: result.note)
@@ -100,7 +101,7 @@ extension ArchiveSearchService {
     private func readListing(_ listing: ArchiveRoute.Listing, route: ArchiveRoute, source: NewsSource, period: ArchiveDateFilter,
                              position: inout ArchiveCursor.Position, now: Date) async -> ReadingResult {
         // Where the period starts, when the first pages are all newer.
-        if let end = period.end, !position.isSeeked, period.isPast(now: now) {
+        if let end = route.before ?? (period.isPast(now: now) ? period.end : nil), !position.isSeeked {
             let endpoint = position.endpoint
             if !(listing.endpoints(1)[safe: endpoint ?? 0]?.isDateFiltered ?? false) {
                 let estimate = listing.pagesPerDay.map { pace in
@@ -124,25 +125,38 @@ extension ArchiveSearchService {
                 }
             }
         }
-        let page = position.page
-        switch await load(page, of: listing, route: route, source: source, endpoint: position.endpoint) {
-        case .failed(let reason):
-            return .failure(reason)
-        case .missing:
-            position.isDone = true
-            return .success(Reading(articles: [], wasMissing: page == 1))
-        case .page(let loaded):
-            position.endpoint = loaded.endpoint
-            position.page = page + 1
-            // Everything from here on is older than the period.
-            let isPastPeriod = if let start = period.start, let newest = loaded.dates.suffix(3).max() { newest < start } else { false }
-            if !loaded.hasMore || isPastPeriod { position.isDone = true }
-            let kept = loaded.articles.filter { article in
-                guard period != .allTime, article.hasVerifiedDate else { return true }
-                return period.contains(article.publishedAt)
+        var found: [Article] = []
+        let first = position.page
+        for _ in 0..<listing.pagesPerStep {
+            guard !position.isDone, !Task.isCancelled else { break }
+            let page = position.page
+            switch await load(page, of: listing, route: route, source: source, endpoint: position.endpoint) {
+            case .failed(let reason):
+                // What the earlier pages of this step gave is kept; this page is asked for again next time.
+                guard page > first else { return .failure(reason) }
+                return .success(Reading(articles: found, note: note(route, first, page - 1)))
+            case .missing:
+                position.isDone = true
+                return .success(Reading(articles: found, wasMissing: page == 1))
+            case .page(let loaded):
+                position.endpoint = loaded.endpoint
+                position.page = page + 1
+                // Everything from here on is older than the period.
+                let isPastPeriod = if let start = period.start, let newest = loaded.dates.suffix(3).max() { newest < start } else { false }
+                if !loaded.hasMore || isPastPeriod { position.isDone = true }
+                found += loaded.articles.filter { article in
+                    guard period != .allTime, article.hasVerifiedDate else { return true }
+                    return period.contains(article.publishedAt)
+                }
             }
-            return .success(Reading(articles: kept, note: "pagina \(page)"))
         }
+        return .success(Reading(articles: found, note: note(route, first, position.page - 1)))
+    }
+
+    /// "pagina 4", "arhiva video, paginile 4–6"
+    private func note(_ route: ArchiveRoute, _ first: Int, _ last: Int) -> String {
+        guard case .listing(let listing) = route.kind, listing.isVideoArchive else { return "pagina \(last)" }
+        return "\(route.label), " + (first < last ? "paginile \(first)–\(last)" : "pagina \(last)")
     }
 
     /// One page of a listing: the first of its addresses that answers.
@@ -228,6 +242,8 @@ extension ArchiveSearchService {
             }
             if let section = listing.agerpresSection {
                 articles = DateArchiveProvider.agerpresListing(html: html, section: section).map(\.article)
+            } else if listing.isVideoArchive {
+                articles = ProTVArchiveService.videoArchiveArticles(html: html)
             } else {
                 articles = ArchiveSearchProvider.parse(data, format: .html, source: source)
             }
@@ -236,7 +252,7 @@ extension ArchiveSearchService {
                 if listing.checksHeading, heading == nil { return nil }
                 display = heading ?? AuthorQueryResolver.typedName(name)
             }
-            if articles.isEmpty, listing.agerpresSection == nil {
+            if articles.isEmpty, listing.agerpresSection == nil, !listing.isVideoArchive {
                 // The outlet changed its page: read every story link on it instead. Such a page
                 // also holds other lists, so nothing on it is credited to the journalist and only
                 // stories that carry the subject's words are kept.

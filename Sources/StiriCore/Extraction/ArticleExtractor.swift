@@ -16,7 +16,7 @@ public enum ArticleExtractor {
             meta(document, "og:title").map(cleanTitle),
             structured.headline,
             try? document.select("h1").first()?.text(),
-        ]) ?? fallbackTitle
+        ]).map { ProTVArchiveService.headline($0, of: url) } ?? fallbackTitle
 
         let leadImage = (meta(document, "og:image") ?? structured.image).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL }
         // JSON-LD → meta → HTML byline; a named journalist beats a desk byline.
