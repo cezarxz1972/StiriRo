@@ -8,6 +8,7 @@
 //   ui <pid> type <field> <text>         focus the text field labelled <field> and type
 //   ui <pid> key <code> [cmd]            press a virtual key
 //   ui <pid> scroll <lines>              scroll in the middle of the main window
+//   ui <pid> glide <points/s> <seconds>  scroll like two fingers on a trackpad, 60 steps a second
 //   ui <pid> click <x%> <y%>             click at a position inside the main window
 import AppKit
 import ApplicationServices
@@ -154,6 +155,21 @@ case "scroll":
     for _ in 0..<20 {
         CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -lines / 20, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
         usleep(100_000)
+    }
+case "glide":
+    let window = mainWindowFrame()
+    guard let speed = Double(arguments[3]), let seconds = Double(arguments[4]) else { fail("bad speed") }
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: window.midX + 100, y: window.midY), mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(100_000)
+    let steps = Int(seconds * 60), start = Date.now
+    for step in 0...steps {
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: step == steps ? 0 : Int32(-speed / 60), wheel2: 0, wheel3: 0)
+        event?.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        // Began, changed, ended: the phases a trackpad sends.
+        event?.setIntegerValueField(.scrollWheelEventScrollPhase, value: step == 0 ? 1 : step == steps ? 4 : 2)
+        event?.post(tap: .cghidEventTap)
+        let next = start.addingTimeInterval(Double(step + 1) / 60).timeIntervalSinceNow
+        if next > 0 { Thread.sleep(forTimeInterval: next) }
     }
 case "click":
     let window = mainWindowFrame()

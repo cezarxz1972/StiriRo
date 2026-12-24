@@ -12,6 +12,11 @@ public actor ArticleImageResolver {
     private var misses = NegativeCache<URL>()
     private var inFlight: [URL: Task<Result, Never>] = [:]
     private let capacity = 400
+    /// A site that refuses or does not answer is left alone, instead of being asked once per card.
+    private var breaker = ArticleImageResolver.makeBreaker()
+    private static func makeBreaker() -> SourceCircuitBreaker {
+        SourceCircuitBreaker(threshold: 3, baseCooldown: 2 * 60, maxCooldown: 30 * 60)
+    }
 
     private enum Result: Sendable {
         case found(URL)
@@ -33,13 +38,19 @@ public actor ArticleImageResolver {
         if let running = inFlight[articleURL] {
             task = running
         } else {
-            let client = client
+            let client = client, breaker = breaker, host = DownloadQueue.host(articleURL)
             task = Task<Result, Never> {
+                guard await breaker.blockedUntil(host) == nil else { return .failed(permanent: false) }
                 do {
                     let data = try await client.data(from: articleURL)
+                    await breaker.recordSuccess(host)
                     let html = String(decoding: data.prefix(300_000), as: UTF8.self)
                     return ThumbnailExtractor.pageImage(html: html, baseURL: articleURL).map(Result.found) ?? .none
                 } catch {
+                    if HTTPClient.isRefusal(error) {
+                        await breaker.recordFailure(host)
+                        return .failed(permanent: false)
+                    }
                     let kind = FetchFailureKind(error)
                     return kind == .cancelled ? .cancelled : .failed(permanent: kind == .permanent)
                 }
@@ -74,7 +85,10 @@ public actor ArticleImageResolver {
     }
 
     /// ⌘R: pages that failed are read again when their card is on screen.
-    public func retryFailed() { misses.removeAll() }
+    public func retryFailed() {
+        misses.removeAll()
+        breaker = Self.makeBreaker()
+    }
 
     /// `og:image` or `twitter:image` of a page.
     public static func openGraphImage(in html: String, baseURL: URL) -> URL? {

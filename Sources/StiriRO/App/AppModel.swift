@@ -110,13 +110,13 @@ final class AppModel {
     /// Bylines found by background enrichment, hydration or the reader, keyed by article id.
     /// Every card, row and the reader consult it (`author(for:)`), so a byline found anywhere
     /// shows everywhere at once: Astăzi, categories, sources, clusters, Latest, Saved, History,
-    /// search and the date edition.
-    private(set) var authorOverrides: [String: String] = [:]
+    /// search and the date edition. Only the cards of the articles concerned are drawn again.
+    private let authorOverrides = KeyedFacts<String>()
     /// Publication dates read from article pages (enrichment, hydration, Reader), keyed by id.
     /// A listing card that printed no date has an unknown date until one lands here.
-    private(set) var dateOverrides: [String: VerifiedDate] = [:]
+    private let dateOverrides = KeyedFacts<VerifiedDate>()
     /// Pages read that print no publication date at all (the placeholder then gives way).
-    private(set) var undatedIDs: Set<String> = []
+    private let undatedIDs = KeyedFacts<Bool>()
     @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
     @ObservationIgnored private var enrichmentGeneration = 0
     @ObservationIgnored private var visibleAuthorBuffer: [Article] = []
@@ -589,9 +589,10 @@ final class AppModel {
         }
         // Dates read from article pages this session count too (the store may be unavailable).
         enriched = enriched.map { article in
-            guard !article.hasVerifiedDate, let date = dateOverrides[article.id] else { return article }
+            guard !article.hasVerifiedDate, let date = dateOverrides.peek(article.id) else { return article }
             return article.withVerifiedDate(date.date, precision: date.precision)
         }
+        await ScrollActivity.shared.rest()
         wire = LatestWire.applying(Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), to: snapshot.items)
         wireFailed = snapshot.failedSources
         wireRefreshedAt = snapshot.refreshedAt
@@ -828,6 +829,8 @@ final class AppModel {
         guard memoryReliefTask == nil else { return }
         memoryReliefTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4), tolerance: .seconds(1))
+            // Trimming locks the allocator for a moment: never while a page moves.
+            await ScrollActivity.shared.rest()
             await Task.detached(priority: .utility) { _ = MemoryRelief.releaseFreedPages() }.value
             self?.memoryReliefTask = nil
         }
@@ -859,7 +862,8 @@ final class AppModel {
 
     /// No journalist named yet for this card (none, desk or initials only), or no real date.
     private func needsAuthor(_ article: Article) -> Bool {
-        AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides[article.id])) || isVerifyingDate(article)
+        AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides.peek(article.id)))
+            || (!article.hasVerifiedDate && dateOverrides.peek(article.id) == nil && undatedIDs.peek(article.id) == nil)
     }
 
     /// Priority 1: a card without a journalist's name came on screen (any page). Coalesced for a
@@ -867,11 +871,13 @@ final class AppModel {
     func cardAppeared(_ article: Article) {
         guard needsAuthor(article), !dateEdition.isHydrating(article.id), !search.hydratingIDs.contains(article.id) else { return }
         // Facts already known here travel with it, so the page is read only for what is missing.
-        let known = dateOverrides[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
-        visibleAuthorBuffer.append(known.withAuthor(authorOverrides[article.id]))
+        let known = dateOverrides.peek(article.id).map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
+        visibleAuthorBuffer.append(known.withAuthor(authorOverrides.peek(article.id)))
         guard visibleAuthorTask == nil else { return }
         visibleAuthorTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
+            // Cards flying past ask for nothing until the page rests.
+            await ScrollActivity.shared.rest()
             guard let self else { return }
             let batch = self.visibleAuthorBuffer
             self.visibleAuthorBuffer = []
@@ -890,7 +896,7 @@ final class AppModel {
         let ranked: [Article] = visibleStories.flatMap(\.allArticles)
         let recent: [Article] = cachedArticles.filter { $0.publishedAt >= cutoff }.sorted { $0.publishedAt > $1.publishedAt }
         let missing = (latest + ranked + recent).filter { self.needsAuthor($0) }
-            .map { article in self.dateOverrides[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article }
+            .map { article in self.dateOverrides.peek(article.id).map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article }
         guard !missing.isEmpty else { return }
         Task { [weak self, enrichment] in
             await enrichment.enqueue(missing, priority: .background)
@@ -906,15 +912,23 @@ final class AppModel {
         enrichmentPaused = false
         enrichmentGeneration += 1
         let generation = enrichmentGeneration
-        enrichmentTask = Task { [weak self, enrichment] in
+        // Background work: efficiency cores, behind drawing and scrolling.
+        enrichmentTask = Task(priority: .utility) { [weak self, enrichment] in
             await enrichment.setPaused(false, epoch: generation)
             while !Task.isCancelled {
                 await enrichment.drain(onBatch: { [weak self] found in
+                                           await ScrollActivity.shared.rest()
                                            await self?.applyAuthors(found)
                                            await self?.scheduleMemoryRelief()
                                        },
-                                       onDates: { [weak self] found in await self?.applyDates(found) },
-                                       onEdits: { [weak self] found in await self?.applyEdits(found) },
+                                       onDates: { [weak self] found in
+                                           await ScrollActivity.shared.rest()
+                                           await self?.applyDates(found)
+                                       },
+                                       onEdits: { [weak self] found in
+                                           await ScrollActivity.shared.rest()
+                                           await self?.applyEdits(found)
+                                       },
                                        onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
                 // or empty service returns at once, so this never spins.
@@ -943,9 +957,7 @@ final class AppModel {
     /// search fallbacks carry them too.
     func applyAuthors(_ found: [String: String]) {
         guard !found.isEmpty else { return }
-        var overrides = authorOverrides
-        for (id, name) in found { overrides[id] = name }
-        if overrides != authorOverrides { authorOverrides = overrides }
+        authorOverrides.merge(found)
         if cachedArticles.contains(where: { found[$0.id] != nil }) {
             cachedArticles = cachedArticles.map { article in found[article.id].map(article.withAuthor) ?? article }
         }
@@ -957,13 +969,10 @@ final class AppModel {
     /// for ranking carry them too.
     func applyDates(_ results: [String: VerifiedDate?]) {
         guard !results.isEmpty else { return }
-        let undated = Set(results.compactMap { $0.value == nil ? $0.key : nil })
-        if !undated.isSubset(of: undatedIDs) { undatedIDs.formUnion(undated) }
+        undatedIDs.merge(results.filter { $0.value == nil }.mapValues { _ in true })
         let found = results.compactMapValues { $0 }
         guard !found.isEmpty else { return }
-        var overrides = dateOverrides
-        for (id, date) in found { overrides[id] = date }
-        if overrides != dateOverrides { dateOverrides = overrides }
+        dateOverrides.merge(found)
         if cachedArticles.contains(where: { found[$0.id] != nil }) {
             cachedArticles = cachedArticles.map { article in
                 found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
@@ -1023,7 +1032,7 @@ final class AppModel {
 
     /// The date is unknown but a page read is still pending (show "Se verifică data…").
     func isVerifyingDate(_ article: Article) -> Bool {
-        publishedDate(for: article) == nil && !undatedIDs.contains(article.id)
+        publishedDate(for: article) == nil && undatedIDs[article.id] == nil
     }
 
     /// The reader extracted a byline (already persisted and indexed by `ArticleContentService`):
@@ -1038,7 +1047,10 @@ final class AppModel {
         let cutoff = Date.now.addingTimeInterval(-36 * 3600)
         var candidates = cachedArticles.filter { $0.publishedAt >= cutoff }
         if candidates.count < 30 { candidates = cachedArticles }
-        stories = await rankingService.rank(articles: candidates, homepageSlugs: homepageSlugs)
+        let ranked = await rankingService.rank(articles: candidates, homepageSlugs: homepageSlugs)
+        // A page is not rebuilt under a moving finger.
+        await ScrollActivity.shared.rest()
+        stories = ranked
         applyFilters()
         briefing.feedChanged()
         // „Breaking acum" and „Subiectele zilei" from the same local data, once per pass.

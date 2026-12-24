@@ -48,6 +48,7 @@ struct TodayView: View {
         }
         .softTopEdge()
         .background(Theme.canvas)
+        .fetchesImagesAhead(model.selectedTopic.map { model.stories(for: $0).map(\.lead) } ?? layout.shownLeads)
         .refreshable { await model.forceRefresh() }
     }
 }

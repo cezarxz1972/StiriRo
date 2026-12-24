@@ -81,6 +81,7 @@ struct SearchResultsView: View {
         .background(Theme.canvas)
         .pressReviewSelection(model.articleSelection, articles: search.results)
         .quickLook(showsTimeline(search) ? [] : search.results)
+        .fetchesImagesAhead(showsTimeline(search) ? [] : search.results)
         .onChange(of: layoutState.wrappedValue) { _, layout in
             if layout == .timeline { model.articleSelection.end() }
         }
