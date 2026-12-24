@@ -5,8 +5,8 @@ import SwiftUI
 enum TimelineSource: Hashable {
     /// The core topic of an open article ("Evoluția subiectului").
     case article(Article)
-    /// A typed search ("Cronologie" in the results).
-    case search(String)
+    /// A typed search with its filters ("Cronologie" in the results).
+    case search(SearchQuery)
 }
 
 /// Multi-day vertical timeline from the local SQLite FTS5 index: one block per Bucharest day,
@@ -112,7 +112,7 @@ struct StoryTimelineView: View {
         let built: StoryTimeline
         switch source {
         case .article(let article): built = await store.timeline(for: article, order: order)
-        case .search(let text): built = await store.timeline(search: text, order: order)
+        case .search(let query): built = await store.timeline(search: query, order: order)
         }
         guard !Task.isCancelled else { return }
         timeline = built
@@ -163,52 +163,57 @@ private struct TimelineClusterCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(cluster.articles) { article in
-                Button {
-                    model.editorialSheet = nil
-                    model.open(article)
-                } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(EditorialDate.clock(article.publishedAt))
-                            .font(.callout.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(article.id == cluster.lead.id ? Theme.accent : Color.secondary)
-                            .frame(width: 44, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                SourceMark(source: article.source, size: 14)
-                                Text(article.source.displayName).font(.caption.weight(.semibold))
-                                if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
-                                    Text("· \(author)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                if article.id == cluster.lead.id, cluster.sources.count > 1 {
-                                    Text("PRIMUL")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .tracking(0.4)
-                                        .foregroundStyle(Theme.accent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Theme.accent.opacity(0.12), in: .capsule)
-                                }
+                HStack(alignment: .top, spacing: 10) {
+                    Text(EditorialDate.clock(article.publishedAt))
+                        .font(.callout.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(article.id == cluster.lead.id ? Theme.accent : Color.secondary)
+                        .frame(width: 44, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            SourceMark(source: article.source, size: 14)
+                            Text(article.source.displayName).font(.caption.weight(.semibold))
+                            if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
+                                Text("·").font(.caption).foregroundStyle(.secondary)
+                                AuthorLink(name: author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            Text(article.title)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            let summary = HeadlineCleaner.collapse(article.summary)
-                            if !summary.isEmpty, article.id == cluster.lead.id {
-                                Text(summary)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
+                            if article.id == cluster.lead.id, cluster.sources.count > 1 {
+                                Text("PRIMUL")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .tracking(0.4)
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Theme.accent.opacity(0.12), in: .capsule)
                             }
+                            if model.hasVideo(article) { VideoTag(duration: article.videoDuration) }
                         }
-                        Spacer(minLength: 0)
+                        Button {
+                            model.editorialSheet = nil
+                            model.open(article)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(article.title)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                let summary = HeadlineCleaner.collapse(article.summary)
+                                if !summary.isEmpty, article.id == cluster.lead.id {
+                                    Text(summary)
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Deschide articolul")
                     }
-                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .help("Deschide articolul")
             }
         }
         .padding(12)

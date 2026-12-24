@@ -9,6 +9,8 @@ public struct ListingItem: Hashable, Sendable {
     public var author: String?
     /// nil when the listing printed no date for the item.
     public var published: RomanianDateParser.Result?
+    /// Whether the card says the story has a video; nil when the outlet's cards do not tell.
+    public var hasVideo: Bool?
 }
 
 /// Parses an outlet's HTML listing page into items using the outlet's verified article-URL
@@ -22,13 +24,16 @@ public struct ListingItem: Hashable, Sendable {
 public enum ArticleListingParser {
     public static func items(html fullHTML: String, source: NewsSource, mainRegionOnly: Bool = false) -> [ListingItem] {
         let html = mainRegionOnly ? ListingRegion.mainContent(fullHTML) : fullHTML
-        let spans = ArticleSpans(html: html, source: source)
+        let spans = ArticleSpans(html: html, source: source, allSections: mainRegionOnly)
         let titles = HomepageFeedParser.anchorTitles(html: html, source: source)
-        let images = HomepageImageParser.images(html: html, source: source)
+        let images = HomepageImageParser.images(html: html, source: source, allSections: mainRegionOnly)
+        // Știrile ProTV marks every card of an archive page whose story has its own video. A page
+        // without a single mark proves nothing: the design may have changed.
+        let marksVideos = source == .protv && mainRegionOnly && html.contains(ListingRegion.videoIcon)
         var result: [ListingItem] = []
         var seen = Set<String>()
         for article in spans.articles {
-            guard let url = URL(string: article.url),
+            guard let url = URL(string: article.url), !(source == .protv && ProTVArchiveService.isForeign(url)),
                   let title = titles[article.url]?.text, title.count >= 15,
                   seen.insert(URLCanonicalizer.canonical(url)).inserted else { continue }
             // Look a little before the link too: many cards print the date above the headline.
@@ -51,7 +56,8 @@ public enum ArticleListingParser {
                 author: ownTexts.lazy.compactMap(byline).first,
                 published: ownDates.lazy.compactMap(printed).first ?? texts.lazy.compactMap(printed).first
                     ?? article.ranges.lazy.compactMap { range in day.flatMap { clock(before: range.lowerBound, in: html, day: $0) } }.first
-                    ?? day.flatMap(RomanianDateParser.parse)
+                    ?? day.flatMap(RomanianDateParser.parse),
+                hasVideo: marksVideos ? ownTexts.contains { $0.contains(ListingRegion.videoIcon) } : nil
             ))
         }
         return result
@@ -122,9 +128,11 @@ public enum ArticleListingParser {
     /// it was found (a sort key), never presented as its publication time.
     public static func articles(from items: [ListingItem], source: NewsSource, now: Date = .now) -> [Article] {
         items.map { item in
-            article(url: item.url, title: item.title, summary: item.summary, imageURL: item.imageURL,
-                    published: min(item.published?.date ?? now, now), author: item.author, source: source,
-                    precision: item.published.map { DatePrecision($0.precision) } ?? .unknown)
+            var article = article(url: item.url, title: item.title, summary: item.summary, imageURL: item.imageURL,
+                                  published: min(item.published?.date ?? now, now), author: item.author, source: source,
+                                  precision: item.published.map { DatePrecision($0.precision) } ?? .unknown)
+            article.hasVideo = item.hasVideo
+            return article
         }
     }
 

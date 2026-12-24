@@ -301,11 +301,16 @@ final class AppModel {
         contentService = ArticleContentService(store: store)
         feedService = FeedService(validatorCache: HTTPValidatorCache(store: store))
         enrichment = AuthorEnrichmentService(store: store)
-        // One archive reader for both pages, so they share the sitemaps already downloaded.
-        let archive = DateArchiveService()
+        // One archive reader for both pages, and one cache of past months for the search too, so
+        // they share the sitemaps already downloaded.
+        let sitemaps = SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory())
+        let archive = DateArchiveService(sitemaps: sitemaps)
         dateEdition = DateEditionModel(store: store, archive: archive)
         briefing = BriefingModel(store: store, archive: archive)
-        search = SearchModel(store: store)
+        // Long readings of an archive keep a modest pace, whatever they read.
+        let paced = PacedFetcher()
+        search = SearchModel(store: store, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
+                             dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(14)))
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
         sync = SyncModel(store: store)
@@ -320,6 +325,7 @@ final class AppModel {
         quickFilters = QuickFilters(hideClickbait: defaults.bool(forKey: Keys.hideClickbait))
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
+        search.waitForRest = { await ScrollActivity.shared.rest() }
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
         dateEdition.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         dateEdition.onDatesFound = { [weak self] found in self?.applyDates(found) }
@@ -1183,19 +1189,19 @@ final class AppModel {
 
     // MARK: Author filter
 
-    /// Clicking a byline: all-time search in author mode (local cache, library and every
-    /// outlet's archive), shown with a dismissible "Autor: <Nume> ×" chip.
+    /// Clicking a byline: everything that journalist signed, at any time ("Autori" + "Oricând" +
+    /// "Cercetare profundă"), shown with a dismissible "Autor: <Nume> ×" chip.
     func filterByAuthor(_ name: String) {
         guard let name = AuthorNormalizer.normalize(name) else { return }
         path.removeAll()
         isWorkspaceVisible = false
-        search.setMode(.author)
+        editorialSheet = nil
+        search.showAuthor(name)
         searchText = name
     }
 
     func clearAuthorFilter() {
         searchText = ""
-        search.setMode(.all)
     }
 
     var authorFilter: String? {
@@ -1221,11 +1227,14 @@ final class AppModel {
     private(set) var videoArticleIDs: Set<String> = []
 
     func hasVideo(_ article: Article) -> Bool {
-        article.hasVideoHint || videoArticleIDs.contains(article.id)
+        article.showsVideo || videoArticleIDs.contains(article.id)
     }
 
     func noteVideo(in article: Article) {
-        videoArticleIDs.insert(article.id)
+        guard videoArticleIDs.insert(article.id).inserted, article.hasVideo != true else { return }
+        // "Doar video" finds it from now on.
+        let known = article.withVideo(VideoFacts(hasVideo: true))
+        Task { [store] in _ = await store?.storeHydrated([known]) }
     }
 
     /// Reads the disabled-sources list; migrates the older "enabled" list, where a source missing

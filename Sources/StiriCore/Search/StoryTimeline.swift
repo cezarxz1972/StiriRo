@@ -177,6 +177,14 @@ extension ArticleStore {
         return StoryTimelineBuilder.build(articles, query: keywords.joined(separator: " "), order: order)
     }
 
+    /// The timeline of a search with its filters (outlet, period, author, "Doar video").
+    public func timeline(search query: SearchQuery, order: StoryTimeline.Order = .newestFirst,
+                         limit: Int = StoryTimelineBuilder.defaultLimit) -> StoryTimeline {
+        var newest = query
+        newest.sort = .newest
+        return StoryTimelineBuilder.build(searchIndex(newest, limit: max(1, min(limit, 500))).map(\.article), query: query.trimmed, order: order)
+    }
+
     /// The timeline of a typed search.
     public func timeline(search text: String, order: StoryTimeline.Order = .newestFirst,
                          limit: Int = StoryTimelineBuilder.defaultLimit) -> StoryTimeline {

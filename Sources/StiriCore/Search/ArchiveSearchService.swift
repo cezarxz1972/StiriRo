@@ -1,14 +1,14 @@
 import Foundation
 
-/// One page of remote archive results across the selected outlets.
-public struct ArchiveSearchPage: Sendable {
-    public var articles: [Article] = []
-    /// Outlets that returned a full page and probably have more.
-    public var sourcesWithMore: Set<NewsSource> = []
-    /// Outlets that failed, timed out or rate-limited (shown subtly, never blocking).
-    public var failedSources: Set<NewsSource> = []
+/// What the app already knows and the archive reader can use.
+public struct ArchiveHints: Sendable {
+    /// Stories a journalist is known to have signed, per outlet: their pages link to the author
+    /// page of outlets whose author addresses cannot be guessed (Observator).
+    public var signedStories: [NewsSource: [URL]]
 
-    public init() {}
+    public init(signedStories: [NewsSource: [URL]] = [:]) {
+        self.signedStories = signedStories
+    }
 }
 
 /// Runs all outlets' archive searches concurrently off the main actor. Each outlet gets a
@@ -16,57 +16,30 @@ public struct ArchiveSearchPage: Sendable {
 /// Cancelling the calling task (new keystroke, Esc, clear) cancels every request in flight.
 public actor ArchiveSearchService {
     let client: any HTTPFetching
+    let sitemaps: SitemapDiskCache
     let perSourceTimeout: Duration
     let health: SourceHealthTracker
-    /// HotNews `autori` taxonomy ids by folded journalist name.
-    var hotNewsAuthorIDs: [String: Int] = [:]
+    /// Plans of the searches in progress (looking up an author costs a request or two).
+    var plans: [(key: PlanKey, plan: ArchivePlan)] = []
+    /// Pages read while looking for where a period starts, so they are not requested twice.
+    var recentPages: [(url: URL, page: LoadedPage)] = []
+    /// Observator's numbered sitemaps as volumes, newest first.
+    var observatorVolumes: [SitemapVolume]?
+
+    struct PlanKey: Hashable {
+        var source: NewsSource
+        var words: [String]
+        var mode: SearchQuery.MatchMode
+        var period: ArchiveDateFilter
+    }
 
     /// 10 s per request; a page may try a secondary route, so it gets a little more in all.
-    public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(14),
-                health: SourceHealthTracker = .shared) {
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), sitemaps: SitemapDiskCache? = nil,
+                perSourceTimeout: Duration = .seconds(14), health: SourceHealthTracker = .shared) {
         self.client = client
+        self.sitemaps = sitemaps ?? SitemapDiskCache(directory: nil, client: client)
         self.health = health
         self.perSourceTimeout = perSourceTimeout
-    }
-
-    public func search(_ query: SearchQuery, page: Int, sources: [NewsSource]? = nil) async -> ArchiveSearchPage {
-        let text = query.trimmed
-        guard !text.isEmpty else { return ArchiveSearchPage() }
-        let client = client, timeout = perSourceTimeout, health = health
-        let targets = sources ?? query.activeSources
-        let outcomes = await withTaskGroup(of: (NewsSource, [Article]?).self) { group in
-            for source in targets {
-                group.addTask {
-                    let result = await withTimeout(timeout) {
-                        await Self.fetchReporting(source: source, query: text, page: page, client: client)
-                    }
-                    let snapshot = result?.health ?? SourceHealthSnapshot(
-                        source: source, channel: .archive, httpStatus: nil, itemCount: 0, strategy: .primary,
-                        endpoint: "—", error: "Timeout")
-                    await health.record(snapshot)
-                    return (source, result?.articles)
-                }
-            }
-            var outcomes: [(NewsSource, [Article]?)] = []
-            for await outcome in group { outcomes.append(outcome) }
-            return outcomes
-        }
-        var page = ArchiveSearchPage()
-        for (source, articles) in outcomes {
-            guard let articles else {
-                page.failedSources.insert(source)
-                continue
-            }
-            if articles.count >= ArchiveSearchProvider.fullPageThreshold(for: source) { page.sourcesWithMore.insert(source) }
-            page.articles += articles
-        }
-        page.articles = SearchMatcher.merge(local: [], remote: page.articles)
-        return page
-    }
-
-    /// nil = failed; [] = no results.
-    static func fetch(source: NewsSource, query: String, page: Int, client: any HTTPFetching) async -> [Article]? {
-        await fetchReporting(source: source, query: query, page: page, client: client).articles
     }
 
     /// Tries the outlet's routes in order (primary search, then secondary routes). A route that
@@ -110,7 +83,7 @@ public actor ArchiveSearchService {
             return (nil, health)
         }
         // Every route answered but no parser recognised results: generic parser, query-filtered.
-        let html = String(data: firstLoaded.data, encoding: .utf8) ?? String(decoding: firstLoaded.data, as: UTF8.self)
+        let html = String(decoding: firstLoaded.data, as: UTF8.self)
         let generic = firstLoaded.endpoint.format == .html
             ? GenericListingParser.articles(html: html, source: source).filter { SearchMatcher.matches($0, query: searchQuery) }
             : []

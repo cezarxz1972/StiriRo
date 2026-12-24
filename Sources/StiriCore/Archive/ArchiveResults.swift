@@ -1,0 +1,101 @@
+import Foundation
+
+/// What an archive search shows out of everything it found: the filters and the order applied,
+/// the numbers above the list, and which stories only their own page can place.
+public struct ArchiveResults: Sendable {
+    /// Filtered (words, outlet, period, "Doar video") and sorted.
+    public var articles: [Article] = []
+    /// Per outlet, whatever outlet is selected.
+    public var counts: [NewsSource: Int] = [:]
+    public var totalAcrossSources = 0
+    /// Among `articles`.
+    public var videoCount = 0
+    /// Oldest and newest known day among `articles`.
+    public var firstDay: CalendarDay?
+    public var lastDay: CalendarDay?
+    /// Left out only because a fact is missing (date in a period search, video in "Doar video",
+    /// byline in an author search), newest first.
+    public var undecided: [Article] = []
+
+    public init() {}
+
+    /// - Parameters:
+    ///   - local: ids of matches from the local index (their words, also in the body, are known to match).
+    ///   - checksWords: `found` is everything of a day, whatever the words: they are checked here.
+    public static func build(_ found: [Article], local: Set<String>, query: SearchQuery, checksWords: Bool = false) -> ArchiveResults {
+        var results = ArchiveResults()
+        let words = query.wordsOnly
+        var everyOutlet = query
+        everyOutlet.sources = []
+        var shown: [Article] = []
+        for article in found {
+            guard query.period == .allTime || !article.hasVerifiedDate || query.period.contains(article.publishedAt) else { continue }
+            var isUndecided = !article.hasVerifiedDate && query.period != .allTime
+            // Outlets matched "Toate" themselves (often on the body); titles and bylines are ours to check.
+            if query.mode != .all || checksWords, !local.contains(article.id), !SearchMatcher.matchesWords(article, query: words) {
+                guard query.mode != .title, article.author.map(AuthorNormalizer.isDesk) ?? true else { continue }
+                isUndecided = true
+            }
+            if query.videoOnly, !article.showsVideo {
+                guard article.hasVideo == nil else { continue }
+                isUndecided = true
+            }
+            let isInOutlet = query.sources.isEmpty || query.sources.contains(article.source)
+            if isUndecided {
+                if isInOutlet { results.undecided.append(article) }
+                continue
+            }
+            results.counts[article.source, default: 0] += 1
+            results.totalAcrossSources += 1
+            guard isInOutlet else { continue }
+            shown.append(article)
+            if article.showsVideo { results.videoCount += 1 }
+        }
+        results.articles = SearchMatcher.sorted(shown, query: query)
+        results.undecided.sort { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
+        let dates = shown.lazy.filter(\.hasVerifiedDate).map(\.publishedAt)
+        results.firstDay = dates.min().map(CalendarDay.init(containing:))
+        results.lastDay = dates.max().map(CalendarDay.init(containing:))
+        return results
+    }
+
+    /// The same, off the calling actor.
+    @concurrent public static func built(_ found: [Article], local: Set<String>, query: SearchQuery, checksWords: Bool) async -> ArchiveResults {
+        build(found, local: local, query: query, checksWords: checksWords)
+    }
+
+    /// "Apr 2020 – Dec 2026", "Dec 2026"; nil when no date is known.
+    public var spanText: String? {
+        guard let firstDay, let lastDay else { return nil }
+        func month(_ day: CalendarDay) -> String { "\(CalendarDay.shortMonthNames[day.month - 1].capitalized) \(day.year)" }
+        let first = month(firstDay), last = month(lastDay)
+        return first == last ? first : "\(first) – \(last)"
+    }
+
+    /// "96 articole · 34 video · Apr 2020 – Dec 2026".
+    public var summary: String {
+        [RomanianCount.format(articles.count, one: "articol", many: "articole"),
+         videoCount > 0 ? "\(videoCount) video" : nil, spanText].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// "Cercetare profundă Știrile ProTV · pagina 4 + arhiva 2021–2022 · 64 știri (28 video)".
+public enum ArchiveProgress {
+    public static func line(_ statuses: [NewsSource: SourceHarvestStatus], order: [NewsSource], isDeep: Bool, results: ArchiveResults) -> String {
+        let busy = order.filter { statuses[$0]?.state == .loading }
+        func part(_ source: NewsSource) -> String {
+            [source.displayName, statuses[source]?.note].compactMap { $0 }.joined(separator: " ")
+        }
+        var parts = [isDeep ? "Cercetare profundă" : "Se caută în arhive"]
+        if busy.count == 1, let source = busy.first {
+            parts[0] += " " + source.displayName
+            if let note = statuses[source]?.note { parts.append(note) }
+        } else {
+            parts += busy.prefix(2).map(part)
+            if busy.count > 2 { parts.append(busy.count == 3 ? "încă o sursă" : "încă \(busy.count - 2) surse") }
+        }
+        let count = RomanianCount.format(results.articles.count, one: "știre", many: "știri")
+        parts.append(results.videoCount > 0 ? "\(count) (\(results.videoCount) video)" : count)
+        return parts.joined(separator: " · ")
+    }
+}

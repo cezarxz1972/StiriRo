@@ -78,6 +78,12 @@ struct EntityDossierView: View {
                 }
             }
             Spacer(minLength: 0)
+            // Many of the people in the archive are the journalists themselves.
+            if entity.type == .person {
+                Button("Articole semnate", systemImage: "signature") { model.filterByAuthor(entity.display) }
+                    .buttonStyle(.bordered)
+                    .help("Caută în toate arhivele știrile semnate de \(entity.display)")
+            }
             Button("Exportă dosarul (MD)", systemImage: "square.and.arrow.up") {
                 if let dossier { model.exportDossier(dossier) }
             }
@@ -165,26 +171,31 @@ struct EntityDossierView: View {
         LazyVStack(alignment: .leading, spacing: 8) {
             title("Cronologie articole", count: dossier.totalCount)
             ForEach(dossier.articles) { article in
-                Button { open(article) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(RomanianDate.exact(model.publishedDate(for: article)) ?? "dată necunoscută")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(width: 130, alignment: .leading)
-                        SourceMark(source: article.source, size: 14)
-                        Text(article.title)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Button { open(article) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(RomanianDate.exact(model.publishedDate(for: article)) ?? "dată necunoscută")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 130, alignment: .leading)
+                            SourceMark(source: article.source, size: 14)
+                            Text(article.title)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 5)
+                        .contentShape(.rect)
                     }
-                    .padding(.vertical, 5)
-                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .help("Deschide articolul")
+                    if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
+                        AuthorLink(name: author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("Deschide articolul")
             }
             if dossier.totalCount > dossier.articles.count {
                 Text("Sunt afișate cele mai noi \(dossier.articles.count) din \(dossier.totalCount).")

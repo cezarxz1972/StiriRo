@@ -177,7 +177,7 @@ struct ReaderVideoSection: View {
                 .fixedSize()
                 .help("Deschide articolul în Safari (meniul: doar fișierul video)")
             } else {
-                Button("Deschide în Safari", systemImage: "safari") { openInBrowser(targets.primary) }
+                Button(openOnSiteTitle, systemImage: "safari") { openInBrowser(targets.primary) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Dacă sursa blochează redarea în aplicație")
@@ -231,6 +231,9 @@ struct ReaderVideoSection: View {
         }
     }
 
+    /// One click to the outlet's own page, by its address: "Deschide video pe stirileprotv.ro".
+    private var openOnSiteTitle: String { "Deschide video pe \(article.url.host()?.replacing("www.", with: "") ?? "site")" }
+
     private var hasWebPlayer: Bool { observatorGUID != nil || safeVideo?.embedURL != nil }
 
     /// Shown over a stream that stopped advancing and has no other stream to try. The player
@@ -255,7 +258,7 @@ struct ReaderVideoSection: View {
                     onCleanWebMode()
                 }
                 .buttonStyle(.bordered)
-                Button("Deschide în Safari", systemImage: "safari") { openInBrowser(article.url) }
+                Button(openOnSiteTitle, systemImage: "safari") { openInBrowser(article.url) }
                     .buttonStyle(.bordered)
             }
             .font(.callout)
@@ -316,7 +319,7 @@ struct ReaderVideoSection: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
-                Button("Deschide în Safari", systemImage: "safari") { openInBrowser(article.url) }
+                Button(openOnSiteTitle, systemImage: "safari") { openInBrowser(article.url) }
                     .buttonStyle(.bordered)
             }
             Button("Încearcă din nou") { start() }

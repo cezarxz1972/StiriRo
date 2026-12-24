@@ -29,8 +29,29 @@ public struct WordPressSite: Sendable, Equatable {
     }
 
     /// Keyword search, 100 posts per page (the WordPress maximum).
-    public func searchURL(query: String, page: Int, perPage: Int = 100) -> URL? {
-        posts("search=\(ArchiveSearchProvider.encode(query))&per_page=\(perPage)&page=\(max(1, page))&orderby=relevance")
+    public func searchURL(query: String, page: Int, perPage: Int = 100, period: ArchiveDateFilter = .allTime, byDate: Bool = false) -> URL? {
+        posts("search=\(ArchiveSearchProvider.encode(query))&per_page=\(perPage)&page=\(max(1, page))&orderby=\(byDate ? "date" : "relevance")"
+            + Self.window(period))
+    }
+
+    /// Search results as a feed, 10 per page with exact dates and authors: works where the REST
+    /// search is closed (G4Media answers it with 403).
+    public func searchFeedURL(query: String, page: Int) -> URL? {
+        URL(string: base.absoluteString + "/?s=\(ArchiveSearchProvider.encode(query))&feed=rss2" + (page > 1 ? "&paged=\(page)" : ""))
+    }
+
+    /// Everything one author signed, as a feed (`/author/<slug>/feed/`).
+    public func authorFeedURL(slug: String, page: Int) -> URL? {
+        URL(string: base.absoluteString + "/author/\(slug)/feed/" + (page > 1 ? "?paged=\(page)" : ""))
+    }
+
+    /// `&after=…&before=…` for a period, in the site's local time; empty for "Oricând". Padded by
+    /// three hours like the single-day window; results are then cut to the exact days.
+    static func window(_ period: ArchiveDateFilter) -> String {
+        var result = ""
+        if let start = period.start { result += "&after=\(DateArchiveProvider.localStamp(start.addingTimeInterval(-3 * 3600)))" }
+        if let end = period.end { result += "&before=\(DateArchiveProvider.localStamp(end.addingTimeInterval(3 * 3600)))" }
+        return result
     }
 
     /// Authors whose name matches (public `/wp/v2/users`; some sites block it, then search
@@ -39,8 +60,8 @@ public struct WordPressSite: Sendable, Equatable {
         URL(string: base.absoluteString + "/wp-json/wp/v2/users?search=\(ArchiveSearchProvider.encode(name))&per_page=20&_fields=id,name,slug")
     }
 
-    public func postsURL(authorID: Int, page: Int, perPage: Int = 100) -> URL? {
-        posts("author=\(authorID)&per_page=\(perPage)&page=\(max(1, page))&orderby=date&order=desc")
+    public func postsURL(authorID: Int, page: Int, perPage: Int = 100, period: ArchiveDateFilter = .allTime) -> URL? {
+        posts("author=\(authorID)&per_page=\(perPage)&page=\(max(1, page))&orderby=date&order=desc" + Self.window(period))
     }
 
     /// Posts of one Bucharest day (site-local time window, padded by 3 h like HotNews).
@@ -59,7 +80,7 @@ public struct WordPressSite: Sendable, Equatable {
     public static func authorID(in data: Data, name: String) -> Int? {
         guard let users = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
         for user in users {
-            guard let display = user["name"] as? String, AuthorFilter.matches(display, name: name) else { continue }
+            guard let display = user["name"] as? String, AuthorQueryResolver.matches(display, query: name) else { continue }
             if let id = user["id"] as? Int { return id }
             if let id = (user["id"] as? NSNumber)?.intValue { return id }
         }

@@ -63,7 +63,8 @@ extension ArticleStore {
                         id: article.id, source: article.source, title: title, summary: summary, url: article.url, imageURL: article.imageURL,
                         publishedAt: article.publishedAt, category: article.category, rawCategory: article.rawCategory, isNoise: article.isNoise,
                         author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
-                        contentUpdatedAt: article.contentUpdatedAt, datePrecision: isGuess ? .unknown : article.datePrecision)
+                        contentUpdatedAt: article.contentUpdatedAt, datePrecision: isGuess ? .unknown : article.datePrecision,
+                        hasVideo: article.hasVideo, videoDuration: article.videoDuration, videoURL: article.videoURL)
                     guard let json = try? encoder.encode(fixed) else { continue }
                     try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(id)])
                     if table == "catalog" {

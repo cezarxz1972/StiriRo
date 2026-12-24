@@ -404,7 +404,6 @@ struct CustomSourcesTests {
         #expect(rest.format == .wordpressJSON)
         #expect(rest.url.absoluteString.hasPrefix("https://www.economedia.ro/wp-json/wp/v2/posts?search=infla%C8%9Bie&per_page=100&page=2"))
         #expect(rest.url.absoluteString.contains("_embed=author,wp:featuredmedia"))
-        #expect(ArchiveSearchProvider.hasAuthorArchive(source.source))
         #expect(ArchiveSearchProvider.hasRemoteSearch(source.source))
         let plain = Self.register("exemplu-fara-wp.ro")
         #expect(ArchiveSearchProvider.endpoints(for: plain.source, query: "x", page: 1).isEmpty)
@@ -436,9 +435,9 @@ struct CustomSourcesTests {
         let plain = Self.register("local-doar.ro")
         let service = ArchiveSearchService(client: StubClient([]))
         let page = await service.fetchPage(source: plain.source, query: "buget", page: 1)
-        #expect(page.articles == [])
+        #expect(page == [])
         var ledger = ArchiveHarvestLedger(sources: [plain.source])
-        _ = ledger.record(plain.source, page: 1, articles: page.articles)
+        _ = ledger.record(plain.source, page: 1, articles: page)
         #expect(ledger.status(plain.source).state == .complete)
     }
 

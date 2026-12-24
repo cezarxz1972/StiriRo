@@ -17,7 +17,11 @@ public enum ListingRegion {
         "recomandari", "recomandate", "recommended", "sidebar", "side-bar", "trending", "aside-", "related",
         "site-header", "site-footer", "mega-menu", "menu-app-box", "appstores", "app-stores", "store-btn",
         "newsletter",
+        // Știrile ProTV's "VEZI LIVE" strip at the top of every page.
+        "live-text",
     ]
+    /// The drawing Știrile ProTV puts on the card of a story with its own video.
+    static let videoIcon = "class=\"video-icon\""
     /// Elements removed whole, whatever their class.
     static let removedElements = ["script", "style", "noscript", "aside", "nav", "iframe", "svg"]
     static let blockElements = ["div", "section", "ul", "ol", "aside", "nav", "footer", "header", "article"]
@@ -26,7 +30,8 @@ public enum ListingRegion {
     public static func mainContent(_ html: String) -> String {
         var text = html.replacing(/<!--.*?-->/.dotMatchesNewlines(), with: "")
         for name in removedElements {
-            text = removeElements(named: name, in: text) { _ in true }
+            // Știrile ProTV's play icon says which cards have a video.
+            text = removeElements(named: name, in: text) { !$0.contains(videoIcon) }
         }
         // The page footer, not the short `<footer>` of a result card (its date / byline).
         text = removeElements(named: "footer", in: text, tag: { _ in true }, inner: { $0.count > 600 })
@@ -48,7 +53,11 @@ public enum ListingRegion {
     }
 
     /// Removes every `<name …>…</name>` whose opening tag satisfies `predicate`, balancing nested
-    /// elements of the same name. An unclosed element is removed to the end of the page.
+    /// elements of the same name.
+    ///
+    /// An element that never closes loses only its opening tag. Știrile ProTV's December 2026 page
+    /// opens two `<nav>` and closes one; cutting to the end of the page there threw away every
+    /// result of every search, author page and topic.
     static func removeElements(named name: String, in html: String, tag predicate: (Substring) -> Bool,
                                inner innerPredicate: ((Substring) -> Bool)? = nil) -> String {
         guard let open = try? Regex("<\(name)\\b[^>]*>").ignoresCase(),
@@ -81,6 +90,10 @@ public enum ListingRegion {
                     innerEnd = next.range.lowerBound
                     end = next.range.upperBound
                 }
+            }
+            guard depth == 0 else {
+                cursor = match.range.upperBound
+                continue
             }
             if let innerPredicate, !innerPredicate(html[match.range.upperBound..<innerEnd]) {
                 result += tag

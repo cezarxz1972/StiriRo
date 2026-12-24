@@ -6,6 +6,7 @@
 //   ui <pid> press-end <text>            click the right end of that element (the „+" of a section header)
 //   ui <pid> action <name>               perform the first accessibility action with this name
 //   ui <pid> type <field> <text>         focus the text field labelled <field> and type
+//   ui <pid> write <text>                type where the cursor is
 //   ui <pid> key <code> [cmd]            press a virtual key
 //   ui <pid> scroll <lines>              scroll in the middle of the main window
 //   ui <pid> glide <points/s> <seconds>  scroll like two fingers on a trackpad, 60 steps a second
@@ -56,6 +57,18 @@ func click(_ point: CGPoint) {
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(80_000)
+    }
+}
+
+func write(_ text: String) {
+    for character in text {
+        let units = Array(String(character).utf16)
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            event?.post(tap: .cghidEventTap)
+            usleep(20_000)
+        }
     }
 }
 
@@ -131,15 +144,9 @@ case "type":
     guard let (element, _) = find(arguments[3], roles: ["AXTextField", "AXTextArea"]), let rect = frame(element) else { fail("no field: \(arguments[3])") }
     click(CGPoint(x: rect.maxX - 12, y: rect.midY))
     usleep(300_000)
-    for character in arguments[4] {
-        let units = Array(String(character).utf16)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-            event?.post(tap: .cghidEventTap)
-            usleep(20_000)
-        }
-    }
+    write(arguments[4])
+case "write":
+    write(arguments[3])
 case "key":
     guard let code = CGKeyCode(arguments[3]) else { fail("bad key") }
     for down in [true, false] {

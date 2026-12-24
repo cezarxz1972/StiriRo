@@ -211,7 +211,10 @@ public struct NewsSource: RawRepresentable, Hashable, Codable, Sendable, Identif
     /// Detects the source of an article URL from its host (built-in and enabled custom sources).
     public init?(articleURL: URL) {
         guard let host = articleURL.host()?.lowercased() else { return nil }
+        // protv.md is another newsroom, never Știrile ProTV (only a source the user added for it matches).
+        let isForeign = ProTVArchiveService.isForeign(articleURL)
         let match = Self.allCases.first { source in
+            if isForeign, source == .protv { return false }
             guard let sourceHost = source.homepageURL.host()?.lowercased() else { return false }
             let bare = sourceHost.hasPrefix("www.") ? String(sourceHost.dropFirst(4)) : sourceHost
             return host == bare || host.hasSuffix("." + bare)

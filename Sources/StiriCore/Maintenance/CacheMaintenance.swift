@@ -145,7 +145,7 @@ public actor CacheMaintenanceService {
     private var isRunning = false
 
     public init(store: ArticleStore?, images: CacheLayer = .none, http: CacheLayer = .none, web: CacheLayer = .none,
-                cacheRoot: URL? = nil, keepInCacheRoot: Set<String> = ["Images"]) {
+                cacheRoot: URL? = nil, keepInCacheRoot: Set<String> = ["Images", "Sitemaps"]) {
         self.store = store
         self.images = images
         self.http = http
@@ -191,6 +191,10 @@ public actor CacheMaintenanceService {
             await images.clear()
             await http.clear()
             await web.clear()
+            // Past months of the archives: downloaded again when a search needs them.
+            for file in cacheRoot.flatMap({ try? FileManager.default.contentsOfDirectory(at: $0.appending(path: "Sitemaps"), includingPropertiesForKeys: nil) }) ?? [] {
+                try? FileManager.default.removeItem(at: file)
+            }
         } else {
             report.imagesRemoved = await images.trim(budget.imageBytes, now)
             // Transient HTTP / WebKit data is worth nothing between sessions.

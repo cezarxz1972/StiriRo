@@ -195,7 +195,7 @@ struct SourceFallbackTests {
         // The service records archive health passively.
         let tracker = SourceHealthTracker()
         let service = ArchiveSearchService(client: client, health: tracker)
-        _ = await service.search(SearchQuery(text: "buget", sources: [.hotnews]), page: 1)
+        _ = await service.fetchPage(source: .hotnews, query: "buget", page: 1)
         #expect(await tracker.snapshot(.hotnews, .archive)?.strategy != .primary)
     }
 

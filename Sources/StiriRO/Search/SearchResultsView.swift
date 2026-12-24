@@ -1,8 +1,8 @@
 import StiriCore
 import SwiftUI
 
-/// All-time search results: source chips, match mode, sort, then local + archive results with
-/// full publication dates and "Încarcă mai multe rezultate" paging. A query naming one day shows
+/// All-time search results: outlet chips, filters (`SearchFilterBar`), reading progress, then local
+/// and archive results with full publication dates and "Încarcă articole mai vechi". A query naming one day shows
 /// the "Arhiva" pill with previous/next-day buttons and per-outlet archive notes.
 struct SearchResultsView: View {
     /// „Listă" | „Cronologie".
@@ -35,12 +35,12 @@ struct SearchResultsView: View {
                 controls(search)
 
                 if showsTimeline(search) {
-                    StoryTimelineView(source: .search(search.query.trimmed), embedded: true)
+                    StoryTimelineView(source: .search(search.query), embedded: true)
                 } else if search.results.isEmpty {
                     if search.isSearchingRemote {
                         HStack(spacing: 8) {
                             Spinner(.small)
-                            Text(search.dateQuery == nil ? "Se caută în arhivele tuturor surselor…"
+                            Text(search.dateQuery == nil ? "Se caută în arhivele surselor…"
                                  : "Se încarcă arhiva zilei de la toate sursele…")
                                 .foregroundStyle(.secondary)
                         }
@@ -101,8 +101,14 @@ struct SearchResultsView: View {
                        actionTitle: "Ziua anterioară") {
                 if let text = search.shiftedDayText(by: -1) { model.searchText = text }
             }
+        } else if search.query.videoOnly {
+            EmptyState(title: "Niciun videoclip", symbol: "play.rectangle", message: "Nicio știre găsită nu are un videoclip al ei.",
+                       actionTitle: "Arată toate știrile") { search.setVideoOnly(false) }
+        } else if search.query.period != .allTime {
+            EmptyState(title: "Niciun rezultat", symbol: "calendar", message: "Nu am găsit nimic în perioada \(search.query.period.label).",
+                       actionTitle: "Caută oricând") { search.setPeriod(.allTime) }
         } else if search.query.mode != .all {
-            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Căutarea este limitată la \(search.query.mode == .author ? "autor" : "titlu").",
+            EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Nicio știre semnată cu acest nume.",
                        actionTitle: "Caută peste tot") { search.setMode(.all) }
         } else {
             EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Încearcă mai puține cuvinte sau altă formă a lor.",
@@ -162,8 +168,8 @@ struct SearchResultsView: View {
                 if search.isSearchingRemote {
                     Spinner(.mini)
                     Text("arhivele surselor…").font(.caption).foregroundStyle(.secondary)
-                } else if search.totalCount > 0 {
-                    Text(search.totalCount == 1 ? "1 știre" : "\(search.totalCount) știri")
+                } else if !search.outcome.articles.isEmpty {
+                    Text(RomanianCount.format(search.outcome.articles.count, one: "știre", many: "știri"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -183,14 +189,6 @@ struct SearchResultsView: View {
                 } else {
                     Text("„\(search.query.trimmed)”")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                if search.isSearchingRemote {
-                    Spinner(.mini)
-                    Text("arhive…").font(.caption).foregroundStyle(.secondary)
-                } else if !search.results.isEmpty {
-                    Text("\(search.totalAcrossSources) rezultate · toate datele")
-                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -223,82 +221,28 @@ struct SearchResultsView: View {
                     }
                 }
             }
-            HStack(spacing: 14) {
-                Picker("Potrivire", selection: Binding(get: { search.query.mode }, set: { search.setMode($0) })) {
-                    ForEach(SearchQuery.MatchMode.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
-                Picker("Sortare", selection: Binding(get: { search.query.sort }, set: { search.setSort($0) })) {
-                    ForEach(sortOptions(search)) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
+            SearchFilterBar(search: search) {
                 if search.dateQuery == nil && !search.query.isEmpty {
                     Picker("Afișare", selection: layoutState.projectedValue) {
                         ForEach(Layout.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .labelsHidden()
                     .fixedSize()
                     .help("Listă: rezultatele ca rânduri · Cronologie: subiectul zi cu zi, din arhiva locală")
                 }
-                Spacer()
                 if !showsTimeline(search) {
                     SelectToggleButton()
                         .disabled(search.results.isEmpty)
                 }
             }
-            .labelsHidden()
             if search.dateQuery != nil {
                 archiveNotes(search)
             } else if !search.query.isEmpty {
-                coverage(search)
+                SearchProgressBanner(search: search)
             }
         }
         .padding(.bottom, 6)
-    }
-
-    /// Per-outlet coverage: one status per outlet (never a silent drop), "Reîncearcă" on a failure,
-    /// and the deep scan control with its live counter.
-    @ViewBuilder
-    private func coverage(_ search: SearchModel) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(model.allSources) { source in
-                if case .failed(let reason) = search.sourceProgress[source]?.state {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        Text("\(source.displayName): \(reason)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Reîncearcă") { search.retry(source) }
-                            .buttonStyle(.borderless)
-                            .controlSize(.small)
-                    }
-                }
-            }
-            HStack(spacing: 10) {
-                if search.isDeepScanning {
-                    Spinner(.small)
-                    Text("Scanare profundă: \(search.deepScanPages) pagini · \(search.totalAcrossSources) rezultate")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Button("Oprește scanarea", systemImage: "stop.circle", action: search.stopDeepScan)
-                        .controlSize(.small)
-                } else if search.canDeepScan {
-                    Button("Scanează profund arhiva (toate paginile)", systemImage: "square.stack.3d.down.right") {
-                        search.startDeepScan()
-                    }
-                    .controlSize(.small)
-                    .help("Parcurge până la \(SearchModel.deepScanPages) pagini în plus de la fiecare sursă; rezultatele se indexează local (doar titlu, rezumat, autor, dată și link).")
-                }
-            }
-        }
-    }
-
-    /// A day has no relevance order unless keywords were typed.
-    private func sortOptions(_ search: SearchModel) -> [SearchQuery.Sort] {
-        guard let date = search.dateQuery, !date.hasKeywords else { return SearchQuery.Sort.allCases }
-        return search.query.sort == .relevance ? SearchQuery.Sort.allCases : [.newest, .oldest]
     }
 
     /// The chip mark: the archive status of the day, or the keyword search's paging state.
@@ -343,7 +287,7 @@ struct SearchResultsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if canRetry {
-                            Button("Reîncearcă") { search.retryDay(source) }
+                            Button("Reîncearcă") { search.retry(source) }
                                 .buttonStyle(.borderless)
                                 .controlSize(.small)
                         }
@@ -359,8 +303,8 @@ struct SearchResultsView: View {
             Spacer()
             if search.isLoadingMore {
                 Spinner(.small)
-            } else if search.canLoadMore {
-                Button("Încarcă mai multe rezultate", systemImage: "arrow.down.circle") { search.loadMore() }
+            } else if search.canLoadMore, !search.isResearching {
+                Button(search.dateQuery == nil ? "Încarcă articole mai vechi" : "Încarcă mai multe rezultate", systemImage: "arrow.down.circle") { search.loadMore() }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
             } else if search.remoteFinished {

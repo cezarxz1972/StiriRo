@@ -41,14 +41,10 @@ struct ArchiveHarvestTests {
         ArchiveSearchProvider.endpoints(for: .hotnews, query: query, page: page)[0].url.absoluteString
     }
 
-    @Test("HotNews asks for 100 per page; page sizes and diacritic flags follow the audit")
+    @Test("HotNews asks for 100 per page; page sizes follow the audit")
     func providerFacts() {
         #expect(Self.hotnewsURL("buget", page: 2).contains("per_page=100"))
         #expect(ArchiveSearchProvider.fullPageThreshold(for: .hotnews) == 100)
-        #expect(!ArchiveSearchProvider.mayBeDiacriticSensitive(.digi24))
-        #expect(ArchiveSearchProvider.mayBeDiacriticSensitive(.protv))
-        #expect(ArchiveSearchProvider.asciiVariant(of: "Ședința Guvernului") == "sedinta guvernului")
-        #expect(ArchiveSearchProvider.asciiVariant(of: "buget 2027") == nil)
     }
 
     @Test("Ledger: dedup by canonical URL, short page or repeated page means complete, failure is retryable")
@@ -124,30 +120,6 @@ struct ArchiveHarvestTests {
         ledger = await service.harvest(query, sources: [.digi24], ledger: ledger, maxPages: 1) { _ in }
         #expect(ledger.status(.digi24).state != .failed("Sursa nu a răspuns (timp depășit sau limită de cereri)"))
         #expect(ledger.status(.hotnews).resultCount == 410)
-    }
-
-    @Test("Sparse answers to a query with diacritics are retried without them and merged by URL")
-    func diacriticFallback() async throws {
-        let stub = PagedStub()
-        let withDiacritics = ArchiveSearchProvider.endpoints(for: .kanald, query: "ședința", page: 1)[0].url.absoluteString
-        let ascii = ArchiveSearchProvider.endpoints(for: .kanald, query: "sedinta", page: 1)[0].url.absoluteString
-        let card = { (slug: String, title: String) in
-            "<article><a href=\"https://www.kanald.ro/\(slug)\"><h3>\(title)</h3></a><time datetime=\"2026-12-12T10:00:00+02:00\"></time></article>"
-        }
-        stub.set(withDiacritics, "<html><body>" + card("sedinta-de-guvern-de-vineri-a-durat-patru-ore-20552031", "Ședința de guvern de vineri a durat patru ore") + "</body></html>")
-        stub.set(ascii, "<html><body>" + card("sedinta-de-guvern-de-vineri-a-durat-patru-ore-20552031", "Ședința de guvern de vineri a durat patru ore")
-                 + card("sedinta-consiliului-local-din-bucuresti-amanata-20552032", "Sedinta consiliului local din Bucuresti amanata") + "</body></html>")
-        let service = ArchiveSearchService(client: stub, perSourceTimeout: .seconds(5), health: SourceHealthTracker())
-        let (articles, usedFallback) = await service.fetchPage(source: .kanald, query: "ședința", page: 1)
-        let found = try #require(articles)
-        #expect(stub.requested.contains(ascii))
-        #expect(Set(found.map(\.id)).count == found.count)
-        #expect(found.count == 2)
-        #expect(usedFallback)
-        // Digi24 is diacritic-insensitive (verified): never doubled.
-        let before = stub.requestCount
-        _ = await service.fetchPage(source: .digi24, query: "ședința", page: 1)
-        #expect(stub.requestCount == before + 1)
     }
 }
 

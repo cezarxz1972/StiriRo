@@ -60,14 +60,17 @@ public struct DateArchiveUpdate: Sendable {
 public actor DateArchiveService {
     private let client: any HTTPFetching
     private let perSourceTimeout: Duration
+    /// Closed months and years kept on disk (shared with the archive search); nil in tests.
+    private let sitemaps: SitemapDiskCache?
     private var sitemapCache: [(url: URL, loaded: Date, entries: [SitemapEntry], validators: HTTPValidators)] = []
     private var observatorFiles: [(number: Int, url: URL)] = []
     private var observatorStarts: [URL: Date] = [:]
     /// Agerpres listing pages seen: section → [(page, median day)].
     private var agerpresAnchors: [String: [(page: Int, day: CalendarDay)]] = [:]
 
-    public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(12)) {
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(12), sitemaps: SitemapDiskCache? = nil) {
         self.client = client
+        self.sitemaps = sitemaps
         self.perSourceTimeout = perSourceTimeout
     }
 
@@ -124,6 +127,14 @@ public actor DateArchiveService {
             return await sitemapDay(urls, day: day, source: .digi24, into: box)
         case .protv:
             guard day >= CalendarDay.literal(2017, 1, 1) else { return .unavailable("arhiva publică începe în 2017") }
+            // A past month is on disk after its first use (headlines are not in it, so nothing is lost).
+            let month = day.lastOfMonth
+            if let sitemaps, month.nextStart <= now, let url = DateArchiveProvider.proTVSitemapURL(for: day) {
+                guard let entries = await sitemaps.entries(url, closedSince: month.nextStart, now: now, where: { $0.date.map(day.contains) ?? false })
+                else { return .failed }
+                await box.add(DateArchiveProvider.articles(from: entries, day: day, source: .protv))
+                return nil
+            }
             return await sitemapDay([DateArchiveProvider.proTVSitemapURL(for: day)].compactMap { $0 }, day: day, source: .protv,
                                     into: box, bracket: false)
         case .kanald:
