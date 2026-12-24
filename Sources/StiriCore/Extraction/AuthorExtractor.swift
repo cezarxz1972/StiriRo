@@ -51,7 +51,8 @@ public enum AuthorExtractor {
 
     static func jsonLDAuthors(html: String) -> [String?] {
         var names: [String?] = []
-        for match in html.matches(of: /<script[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase()) {
+        for match in MarkupScan.matches(of: /<script[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase(),
+                                        startingWith: "<script", in: html) {
             guard let data = String(match.output.1).data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
                   let article = StructuredData.findArticle(in: json) else { continue }
@@ -75,7 +76,7 @@ public enum AuthorExtractor {
     static func metaAuthors(html: String) -> [String?] {
         var names: [String?] = []
         let wanted = metaNames.map { "\"\($0.lowercased())\"" }
-        for match in html.matches(of: /<meta\b[^>]*>/.ignoresCase()) {
+        for match in MarkupScan.matches(of: /<meta\b[^>]*>/.ignoresCase(), startingWith: "<meta", in: html) {
             let tag = match.output
             let lower = tag.lowercased()
             guard wanted.contains(where: lower.contains) else { continue }
@@ -89,9 +90,10 @@ public enum AuthorExtractor {
     /// Names from author-archive links: `title` attribute, link text, or the slug when the text
     /// is only initials.
     static func linkAuthors(html: String) -> [String?] {
+        guard MarkupScan.contains("/autor", in: html) || MarkupScan.contains("/author/", in: html) else { return [] }
         var names: [String?] = []
         let pattern = /<a\b([^>]*?href="[^"]*\/(?:autor|autori|author)\/([^"?#]+)[^"]*"[^>]*)>(.*?)<\/a>/.dotMatchesNewlines().ignoresCase()
-        for match in html.matches(of: pattern).prefix(6) {
+        for match in MarkupScan.matches(of: pattern, startingWith: "<a", in: html, limit: 6) {
             let attributes = String(match.output.1)
             let slug = String(match.output.2)
             let text = HTMLText.plainText(String(match.output.3))
@@ -109,7 +111,8 @@ public enum AuthorExtractor {
 
     /// Agerpres credit line: the reporter ("autor:") first, else the editor.
     static func agerpresCredit(html: String) -> String? {
-        guard let match = html.firstMatch(of: /AGERPRES\s*\/\s*\(([^)]{3,200})\)/) else { return nil }
+        guard let match = MarkupScan.matches(of: /AGERPRES\s*\/\s*\(([^)]{3,200})\)/, startingWith: "AGERPRES", in: html,
+                                             ignoringCase: false, limit: 1).first else { return nil }
         let credit = HTMLText.plainText(String(match.output.1))
         let parts = credit.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         func value(_ label: String) -> String? {

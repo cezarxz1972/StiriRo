@@ -38,12 +38,13 @@ glide astazi 1500 6; sleep 1
 ui click 10.5 31; sleep 3
 glide importante 1500 8; sleep 1
 [[ $MODE == measure ]] && { glide importante-inapoi -1500 8; sleep 1 }
-ui click 5 92; sleep 6
+ui click 12 92; sleep 6
 glide latest 1500 8; sleep 1
 if [[ $MODE == measure ]]; then
   glide latest-inapoi -1500 8
   shot capat
-  start=$(now); sleep 30; echo "repaus $start $(now)" >> "$MARKS"
+  # What was put off while scrolling is caught up first; then the app should be quiet.
+  for rest in repaus repaus-2 repaus-3; do start=$(now); sleep 25; echo "$rest $start $(now)" >> "$MARKS"; done
 fi
 kill -0 "$PID" || { echo "app died"; exit 1 }
 kill -9 "$PID"

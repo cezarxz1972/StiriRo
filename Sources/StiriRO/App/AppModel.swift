@@ -616,6 +616,8 @@ final class AppModel {
         let due = articles.filter { AuthorEnrichmentService.printsEditsOnlyOnPage($0.source) }
         guard !due.isEmpty else { return }
         Task { [weak self, enrichment] in
+            // Reading pages again can wait until the list stands still.
+            await ScrollActivity.shared.rest()
             if await enrichment.enqueueEditCheck(due) > 0 { self?.runEnrichment() }
         }
     }

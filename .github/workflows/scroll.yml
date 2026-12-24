@@ -51,10 +51,8 @@ jobs:
           for round in 1 2; do
             for which in base here; do scripts/mac-check/scroll.sh app-$which/*.app "$report" $which-$round; done
           done
-          for which in base here; do
-            scripts/mac-check/scroll.sh app-$which/*.app "$report" $which look
-            scripts/mac-check/scroll.sh app-$which/*.app "$report" $which sample
-          done
+          for which in base here; do scripts/mac-check/scroll.sh app-$which/*.app "$report" $which look; done
+          scripts/mac-check/scroll.sh app-here/*.app "$report" here sample
       # Artifacts cannot be downloaded everywhere, so the evidence is in the log too.
       - name: Evidence
         if: ${{ !cancelled() }}
