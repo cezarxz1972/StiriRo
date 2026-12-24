@@ -48,6 +48,8 @@ final class AppModel {
     var editorialSheet: EditorialSheet?
     /// All-time archive search (local instantly, then all six outlets' archives).
     let search: SearchModel
+    /// "Căutare online": the local index and Google News (see AppModel+OnlineSearch).
+    let onlineSearch: OnlineSearchModel
     /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
     private(set) var findRequest = 0
     /// ⌘F: in the open article, or the app's search when no article is open.
@@ -311,6 +313,9 @@ final class AppModel {
         let paced = PacedFetcher()
         search = SearchModel(store: store, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
                              dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(24)))
+        onlineSearch = OnlineSearchModel { query in
+            await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
+        }
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
         sync = SyncModel(store: store)
@@ -1122,7 +1127,7 @@ final class AppModel {
         switch item {
         case .today, .top:
             Array(visibleStories.prefix(60))
-        case .briefing, .dateEdition, .smartFolder:
+        case .briefing, .dateEdition, .onlineSearch, .smartFolder:
             []
         case .latest:
             visibleWire.map { RankedStory(article: $0.article) }

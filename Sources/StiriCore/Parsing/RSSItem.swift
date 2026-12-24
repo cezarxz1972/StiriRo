@@ -16,6 +16,9 @@ public struct RSSItem: Hashable, Sendable {
     public var imageURL: String?
     /// `<dc:creator>` or `<author>` (RSS 2.0 puts an e-mail there; normalized later).
     public var author = ""
+    /// `<source url="https://site.ro">Site</source>`: who published an item of an aggregated feed.
+    public var sourceName = ""
+    public var sourceURL = ""
 
     public init() {}
 }

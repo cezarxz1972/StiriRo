@@ -60,6 +60,8 @@ struct AppCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Button("Caută știri…", action: model.requestSearch)
                 .keyboardShortcut("k")
+            Button("Căutare online…", action: model.showOnlineSearch)
+                .keyboardShortcut("f", modifiers: [.command, .shift])
             Button(model.currentArticle == nil ? "Caută…" : "Caută în articol…", action: model.requestFind)
                 .keyboardShortcut("f")
         }

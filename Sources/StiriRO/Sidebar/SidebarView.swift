@@ -50,6 +50,8 @@ struct SidebarView: View {
                     .tag(SidebarItem.dateEdition)
                 SidebarRow(title: "Cele mai importante", symbol: "flame.fill", tint: Theme.accent)
                     .tag(SidebarItem.top)
+                SidebarRow(title: "Căutare online", symbol: "magnifyingglass", tint: Theme.accent)
+                    .tag(SidebarItem.onlineSearch)
             }
 
             Section("Bibliotecă", isExpanded: libraryExpandedState.projectedValue) {
