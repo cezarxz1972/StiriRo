@@ -3,9 +3,6 @@ name: Scroll
 # Compares how smoothly the pages scroll on this branch and on main: frames, main thread, processor
 # and memory, on the same Mac in turns, because the runners differ from one another.
 on:
-  push:
-    branches: [claude/project-thread-8mo00s]
-    paths: ["Sources/**", "Package.*", "scripts/mac-check/**", ".github/workflows/scroll.yml"]
   workflow_dispatch:
 
 permissions:
