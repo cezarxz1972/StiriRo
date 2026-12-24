@@ -81,7 +81,15 @@ struct OnlineSearchTests {
         #expect(results.first?.source == .protv)
         #expect(results.last?.sourceName == "G4Media.ro")
         #expect(results.first?.summary == nil)
-        #expect(results.first?.publishedAt == Date(timeIntervalSince1970: 1_798_099_673))
+        #expect(results.first?.published == VerifiedDate(date: Date(timeIntervalSince1970: 1_798_099_673), precision: .second))
+    }
+
+    @Test("Midnight in California, summer or winter, stands for a day without an hour", arguments: [
+        ("Sun, 18 Jul 2021 07:00:00 GMT", DatePrecision.day), ("Thu, 31 Dec 2025 08:00:00 GMT", .day), ("Sun, 18 Jul 2021 08:00:00 GMT", .second),
+    ])
+    func dayOnly(text: String, precision: DatePrecision) throws {
+        let feed = String(decoding: Self.sample, as: UTF8.self).replacing("Thu, 24 Dec 2026 08:07:53 GMT", with: text)
+        #expect(try NewsSearchParser.results(from: Data(feed.utf8)).first?.published?.precision == precision)
     }
 
     @Test("Online results already saved are left out, by headline of the same outlet or by address")

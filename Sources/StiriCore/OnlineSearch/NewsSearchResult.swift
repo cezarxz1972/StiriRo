@@ -10,20 +10,21 @@ public struct NewsSearchResult: Identifiable, Hashable, Sendable {
     public let domain: String
     /// The outlet in NewsRo, or its site as an external source.
     public let source: NewsSource
-    public let publishedAt: Date?
+    /// Exact, or only the day for most older stories.
+    public let published: VerifiedDate?
     public let summary: String?
     public let imageURL: URL?
     /// Google News' own link; it leads to the outlet's page only inside a browser.
     public let link: URL
 
-    public init(id: String, title: String, sourceName: String, domain: String, source: NewsSource, publishedAt: Date?,
+    public init(id: String, title: String, sourceName: String, domain: String, source: NewsSource, published: VerifiedDate?,
                 summary: String? = nil, imageURL: URL? = nil, link: URL) {
         self.id = id
         self.title = title
         self.sourceName = sourceName
         self.domain = domain
         self.source = source
-        self.publishedAt = publishedAt
+        self.published = published
         self.summary = summary
         self.imageURL = imageURL
         self.link = link
@@ -52,12 +53,25 @@ enum NewsSearchParser {
             sourceName: name.isEmpty ? domain : name,
             domain: domain,
             source: site.flatMap { NewsSource(articleURL: $0) } ?? .external(domain: domain),
-            publishedAt: dates.date(from: item.pubDate),
+            published: dates.date(from: item.pubDate).map(verified),
             summary: summary(item.description, title: title, sourceName: name),
             imageURL: item.imageURL.flatMap(URL.init(string:)),
             link: link
         )
     }
+
+    /// Where Google News knows only the day it gives midnight in California (10:00 in Bucharest),
+    /// which must not be shown as an hour.
+    private static func verified(_ date: Date) -> VerifiedDate {
+        let time = california.dateComponents([.hour, .minute, .second], from: date)
+        return VerifiedDate(date: date, precision: time.hour == 0 && time.minute == 0 && time.second == 0 ? .day : .second)
+    }
+
+    private static let california: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .gmt
+        return calendar
+    }()
 
     /// Google News mostly repeats the headline and the outlet (or lists related headlines) where the
     /// summary would be: that says nothing new and is left out.

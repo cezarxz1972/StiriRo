@@ -230,7 +230,7 @@ private struct OnlineResultRow: View {
                     if let summary = result.summary {
                         Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
                     }
-                    if let date = RomanianDate.exact(result.publishedAt.map { VerifiedDate(date: $0, precision: .minute) }) {
+                    if let date = RomanianDate.exact(result.published) {
                         Text(date).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
