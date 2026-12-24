@@ -21,6 +21,8 @@ struct ArchiveRoute: Sendable {
         var fullPage: Int
         /// Pages per day, for a first guess on listings that do not say how long they are.
         var pagesPerDay: Double?
+        /// A closer first guess of the page where a day is, for listings measured beforehand.
+        var estimate: (@Sendable (_ day: Date, _ now: Date) -> Int)?
         /// Agerpres section, read by its own parser.
         var agerpresSection: String?
         /// The page is only right when its heading names the journalist (sites that answer an
@@ -54,6 +56,8 @@ struct ArchiveRoute: Sendable {
     var before: Date?
     /// Steps this route gets for every one of the others, when routes take turns.
     var turns = 1
+    /// The route is this person's topic page (see `Article.taggedPerson`).
+    var taggedPerson: String?
 }
 
 /// Every route of one outlet for one search.
@@ -130,6 +134,8 @@ enum ArchivePlanner {
         var observatorAuthorPage: URL?
         /// Author slugs of the outlet's own list that fit the name.
         var knownSlugs: [String] = []
+        /// Știrile ProTV topics that answer the words; nil when the list could not be read.
+        var topics: ProTVArchiveService.Topics?
     }
 
     static func plan(source: NewsSource, query: SearchQuery, lookups: Lookups = Lookups(), now: Date = .now) -> ArchivePlan {
@@ -150,10 +156,45 @@ enum ArchivePlanner {
         case .protv:
             plan.isInterleaved = true
             for index in plan.routes.indices { plan.routes[index].turns = 3 }
-            let slug = words.joined(separator: "-")
-            plan.routes.append(ArchiveRoute(label: "subiect", kind: .listing(.init(
-                endpoints: { page in ProTVArchiveService.topicURL(slug: slug, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (.page, slug), fullPage: 40, subject: isAuthor ? "" : text)), isDeep: isAuthor, turns: isAuthor ? 1 : 3))
+            let typed = words.joined(separator: "-")
+            // The slug as typed stays when the topic list could not be read.
+            let topics = lookups.topics ?? .init(whole: [typed])
+            func topic(_ slug: String, pagesPerStep: Int = 1) -> ArchiveRoute {
+                ArchiveRoute(label: "subiect", kind: .listing(.init(
+                    endpoints: { page in ProTVArchiveService.topicURL(slug: slug, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+                    pager: (.page, slug), fullPage: 40, pagesPerStep: pagesPerStep)))
+            }
+            for (index, slug) in topics.whole.enumerated() {
+                var route = topic(slug)
+                route.isDeep = isAuthor || index > 0
+                route.turns = index == 0 ? 3 : 1
+                // Stories from before the author pages, filed by the site under the reporter's name.
+                if isAuthor { route.taggedPerson = AuthorNormalizer.name(fromAuthorSlug: slug) }
+                plan.routes.append(route)
+            }
+            if !isAuthor {
+                for slug in topics.partial {
+                    var route = topic(slug, pagesPerStep: 2)
+                    route.words = words
+                    route.isDeep = topics.isListed
+                    route.turns = 3
+                    plan.routes.append(route)
+                }
+                // The sitemaps begin in 2017; before that the sections hold every headline. They are
+                // long (100 pages a year) and the site asks for a browser check after too many
+                // pages, so they are read only for words that no topic covers.
+                let beforeSitemaps = ProTVArchiveService.firstSitemapMonth.start
+                let isOldPeriod = period.start.map { $0 < beforeSitemaps } ?? false
+                if !topics.isListed, topics.partial.isEmpty, isOldPeriod || period == .allTime {
+                    for (section, pages) in ProTVArchiveService.sections {
+                        plan.routes.append(ArchiveRoute(label: section, kind: .listing(.init(
+                            endpoints: { page in ProTVArchiveService.sectionURL(section, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+                            pager: (.page, section), fullPage: 40,
+                            estimate: { ProTVArchiveService.sectionPage(of: $0, pages: pages, now: $1) }, pagesPerStep: 4)), words: words, isDeep: true,
+                            before: isOldPeriod ? nil : beforeSitemaps))
+                    }
+                }
+            }
             // Headlines never carry the reporter's name, so sitemaps only serve subjects.
             if !isAuthor {
                 plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(ProTVArchiveService.sitemapVolumes(for: period, now: now), perPage: 4),
@@ -163,7 +204,8 @@ enum ArchivePlanner {
             // both ends of what the sitemaps cover: today's clips, and those from before 2017.
             let videos = ArchiveRoute(label: "arhiva video", kind: .listing(.init(
                 endpoints: { page in ProTVArchiveService.videoArchiveURL(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (.page, "arhiva"), fullPage: 20, isVideoArchive: true, pagesPerStep: 3)), words: words)
+                pager: (.page, "arhiva"), fullPage: 20,
+                estimate: { ProTVArchiveService.videoArchivePage(of: $0, now: $1) }, isVideoArchive: true, pagesPerStep: 3)), words: words)
             plan.routes.append(videos)
             if period == .allTime {
                 var older = videos

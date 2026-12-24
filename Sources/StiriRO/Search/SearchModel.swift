@@ -698,7 +698,7 @@ final class SearchModel {
     /// search and never stored for it. Local matches stay.
     private func evict(_ id: String, generation: Int) -> Bool {
         guard generation == self.generation else { return true }
-        guard !localIDs.contains(id) else { return false }
+        guard !localIDs.contains(id), query.mode != .author || pool[id]?.taggedPerson == nil else { return false }
         evictedIDs.insert(id)
         pool[id] = nil
         readIDs.insert(id)
