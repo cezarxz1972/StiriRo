@@ -6,7 +6,8 @@ import SwiftSoup
 /// - Digi24 also has a player config whose transcoded 720p MP4 is preferred (see `Digi24Video`).
 /// - Digi24, Știrile ProTV and Kanal D publish a JSON-LD `VideoObject` whose `contentUrl` is an MP4.
 /// - Știrile ProTV and Kanal D also give an `embedUrl` (`/video/play/.../EMBED/`, `/video-embed/<id>`).
-/// - Observator gives only an `embedUrl` (`guid.php?guid=...`) plus an `.ivmWrapper[data-guid]` slot;
+/// - Observator gives only an `embedUrl` (`guid.php?guid=...`) plus an `.ivmWrapper[data-guid]` slot
+///   (the `.videoofday` box uses the same slot for an unrelated clip and is skipped);
 ///   the reader resolves its signed HLS stream on play (see `ObservatorVideo`).
 /// - Agerpres and HotNews embed Facebook / YouTube iframes in the body.
 ///
@@ -132,10 +133,19 @@ public enum VideoDetector {
     // MARK: Observator player placeholder
 
     /// `<div class="ivmWrapper" data-guid="…">`: Observator's player slot when JSON-LD is missing.
+    /// Every Observator page without its own video still carries the site-wide „Videoclipul zilei"
+    /// box in the same markup; that clip belongs to another story and is never the article's.
     static func fromObservatorWrapper(_ document: Document) -> ArticleVideo? {
-        guard let wrapper = try? document.select(".ivmWrapper[data-guid]").first(),
-              let guid = try? wrapper.attr("data-guid"), let embed = ObservatorVideo.embedPageURL(guid: guid) else { return nil }
-        return ArticleVideo(kind: .embed, url: embed)
+        guard let wrappers = try? document.select(".ivmWrapper[data-guid]") else { return nil }
+        for wrapper in wrappers where !isVideoOfTheDay(wrapper) {
+            guard let guid = try? wrapper.attr("data-guid"), let embed = ObservatorVideo.embedPageURL(guid: guid) else { continue }
+            return ArticleVideo(kind: .embed, url: embed)
+        }
+        return nil
+    }
+
+    private static func isVideoOfTheDay(_ wrapper: Element) -> Bool {
+        wrapper.id() == "videoofday-vid" || wrapper.parents().contains { $0.hasClass("videoofday") }
     }
 
     // MARK: Helpers

@@ -93,4 +93,15 @@ struct VideoDetectionTests {
         let decoded = try JSONDecoder().decode(ExtractedArticle.self, from: Data(legacy.utf8))
         #expect(decoded.video == nil)
     }
+
+    @Test("A re-checked page counts as changed when the newsroom attached the video later")
+    func videoAttachedLater() throws {
+        let clip = try #require(URL(string: "https://mn1.protv.ro/stirileprotvvideo/2026/12/22/172612/19_reportaj.mp4"))
+        let text = ExtractedArticle(title: "T", blocks: [.paragraph("Același text.")], method: .sourceRules)
+        var withVideo = text
+        withVideo.video = ArticleVideo(kind: .stream, url: clip)
+        #expect(ArticleContentService.isWorthShowing(withVideo, over: text))
+        #expect(!ArticleContentService.isWorthShowing(text, over: text))
+        #expect(!ArticleContentService.isWorthShowing(withVideo, over: withVideo))
+    }
 }

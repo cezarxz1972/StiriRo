@@ -80,4 +80,22 @@ struct ObservatorVideoTests {
         let slot = try #require(VideoDetector.detect(in: bare, baseURL: base))
         #expect(slot.url.absoluteString == "https://observatornews.ro/guid.php?guid=Mk5IrJdtzgk&width=660&height=369")
     }
+
+    private static let videoOfTheDay = #"<div class="videoofday"><span class="title">Videoclipul zilei</span><div id="observator-live-player-wrapper"><div class="thumb ivmWrapper" id="videoofday-vid" data-guid="oppvNSpvW33" data-autoplay="0" data-muted="1"></div></div></div>"#
+
+    @Test("„Videoclipul zilei” is never taken for the article's own video")
+    func videoOfTheDayIsIgnored() throws {
+        let base = URL(string: "https://observatornews.ro/social/o-stire-fara-video-676553.html")!
+        let page = try SwiftSoup.parse(Self.videoOfTheDay, base.absoluteString)
+        #expect(VideoDetector.detect(in: page, baseURL: base) == nil)
+    }
+
+    @Test("The article's own player wins even when „Videoclipul zilei” comes first in the page")
+    func ownPlayerBesideVideoOfTheDay() throws {
+        let base = URL(string: "https://observatornews.ro/politic/live-text-676532.html")!
+        let own = #"<div class="thumb video"><div class="ivmWrapper" data-guid="Mk5IrJdtzgk" data-autoplay="0"></div></div>"#
+        let page = try SwiftSoup.parse(Self.videoOfTheDay + own, base.absoluteString)
+        let video = try #require(VideoDetector.detect(in: page, baseURL: base))
+        #expect(ObservatorVideo.guid(from: video.url) == "Mk5IrJdtzgk")
+    }
 }
