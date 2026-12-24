@@ -104,7 +104,7 @@ extension ArchiveSearchService {
         if let end = route.before ?? (period.isPast(now: now) ? period.end : nil), !position.isSeeked {
             let endpoint = position.endpoint
             if !(listing.endpoints(1)[safe: endpoint ?? 0]?.isDateFiltered ?? false) {
-                let estimate = listing.pagesPerDay.map { pace in
+                let estimate = listing.estimate?(end, now) ?? listing.pagesPerDay.map { pace in
                     1 + Int(Double(DateArchiveProvider.daysBetween(CalendarDay(containing: end), CalendarDay(containing: now))) * pace)
                 }
                 let result = await ArchivePageSeeker.seek(before: end, estimate: estimate) { page in
@@ -271,6 +271,13 @@ extension ArchiveSearchService {
             articles = articles.filter { SearchMatcher.matchesWords($0, query: query) }
         }
         if let display { articles = AuthorQueryResolver.attribute(articles, to: display) }
+        if let person = route.taggedPerson {
+            articles = articles.map { article in
+                var copy = article
+                copy.taggedPerson = person
+                return copy
+            }
+        }
         let fullPage = endpoint.format == .rss ? 8 : listing.fullPage
         return LoadedPage(articles: articles, hasMore: hasMore ?? (onPage >= fullPage), lastPage: lastPage, endpoint: 0, dates: dates)
     }
@@ -374,8 +381,8 @@ extension ArchiveSearchService {
         let key = PlanKey(source: source, words: SearchMatcher.terms(query.text), mode: query.mode, period: query.period)
         if let known = plans.first(where: { $0.key == key }) { return known.plan }
         var lookups = ArchivePlanner.Lookups()
-        if query.mode == .author {
-            guard let found = await lookUp(source: source, name: query.trimmed, hints: hints, now: now) else { return nil }
+        if query.mode == .author || source == .protv {
+            guard let found = await lookUp(source: source, name: query.trimmed, isAuthor: query.mode == .author, hints: hints, now: now) else { return nil }
             lookups = found
         }
         let plan = ArchivePlanner.plan(source: source, query: query, lookups: lookups, now: now)
@@ -384,7 +391,7 @@ extension ArchiveSearchService {
         return plan
     }
 
-    private func lookUp(source: NewsSource, name: String, hints: ArchiveHints, now: Date) async -> ArchivePlanner.Lookups? {
+    private func lookUp(source: NewsSource, name: String, isAuthor: Bool, hints: ArchiveHints, now: Date) async -> ArchivePlanner.Lookups? {
         var lookups = ArchivePlanner.Lookups()
         let client = client
         switch source {
@@ -393,6 +400,16 @@ extension ArchiveSearchService {
             guard let data = await withTimeout(perSourceTimeout, { try? await client.data(from: url) }) ?? nil else { return nil }
             lookups.hotNewsAuthor = ArchiveSearchProvider.hotNewsAuthorTerm(in: data, name: name)
         case .protv:
+            // The topic list changes little: read once a month. Without it the words typed are tried as they are.
+            if let list = await sitemaps.entries(ProTVArchiveService.topicListURL, closedSince: ProTVArchiveService.firstSitemapMonth.start, now: now) {
+                let words = SearchMatcher.terms(name)
+                var topics = ProTVArchiveService.topics(in: ProTVArchiveService.topicSlugs(in: list), words: words)
+                // Not every topic is on the list.
+                let typed = words.joined(separator: "-")
+                if !topics.whole.contains(typed) { topics.whole.insert(typed, at: 0) }
+                lookups.topics = topics
+            }
+            guard isAuthor else { return lookups }
             // Finds people by surname alone; full names work without it, so a failure is no obstacle.
             let entries = await sitemaps.entries(ProTVArchiveService.authorListURL, closedSince: nil, now: now) ?? []
             lookups.knownSlugs = AuthorQueryResolver.slugs(in: ProTVArchiveService.authorSlugs(in: entries), matching: name)

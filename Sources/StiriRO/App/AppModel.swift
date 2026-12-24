@@ -295,6 +295,17 @@ final class AppModel {
         static let keepRunningForAlerts = "keepRunningForAlerts"
     }
 
+    let nameIndex: NameIndex?
+    var nameIndexStatus = NameIndexStatus()
+    @ObservationIgnored var indexTask: Task<Void, Never>?
+    var isNameIndexOn = false {
+        didSet {
+            guard isNameIndexOn != oldValue else { return }
+            defaults.set(isNameIndexOn, forKey: "nameIndexOn")
+            updateNameIndexing()
+        }
+    }
+
     init() {
         let store = try? ArticleStore(fileURL: ArticleStore.defaultURL())
         self.store = store
@@ -309,7 +320,9 @@ final class AppModel {
         briefing = BriefingModel(store: store, archive: archive)
         // Long readings of an archive keep a modest pace, whatever they read.
         let paced = PacedFetcher()
-        search = SearchModel(store: store, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
+        let namesFile = ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "names.sqlite")
+        nameIndex = try? NameIndex(fileURL: namesFile, client: paced)
+        search = SearchModel(store: store, names: nameIndex, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
                              dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(24)))
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
@@ -322,6 +335,7 @@ final class AppModel {
         ])
         refreshInterval = RefreshInterval(rawValue: defaults.integer(forKey: Keys.refreshInterval)) ?? .thirty
         hideNoise = defaults.bool(forKey: Keys.hideNoise)
+        isNameIndexOn = defaults.bool(forKey: "nameIndexOn")
         quickFilters = QuickFilters(hideClickbait: defaults.bool(forKey: Keys.hideClickbait))
         readerFontScale = min(max(defaults.double(forKey: Keys.readerFontScale), 0.8), 1.6)
         enabledSources = Self.loadEnabledSources(from: defaults)
@@ -341,6 +355,7 @@ final class AppModel {
         customSources.onChange = { [weak self] added, articles in self?.customSourcesChanged(added: added, articles: articles) }
         // A due cleanup runs (at most 3 s) before NewsRo quits.
         AppDelegate.beforeTerminate = { [weak self] in await self?.finishBeforeTermination() }
+        updateNameIndexing()
     }
 
     // MARK: Lifecycle

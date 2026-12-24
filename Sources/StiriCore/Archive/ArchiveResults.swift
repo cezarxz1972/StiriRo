@@ -36,7 +36,8 @@ public struct ArchiveResults: Sendable {
             guard query.period == .allTime || !article.hasVerifiedDate || query.period.contains(article.publishedAt) else { continue }
             var isUndecided = !article.hasVerifiedDate && query.period != .allTime
             // Outlets matched "Toate" themselves (often on the body); titles and bylines are ours to check.
-            if query.mode != .all || checksWords, !local.contains(article.id), !SearchMatcher.matchesWords(article, query: words) {
+            if query.mode != .all || checksWords, !local.contains(article.id), !SearchMatcher.matchesWords(article, query: words),
+               !(query.mode == .author && AuthorQueryResolver.matches(article.taggedPerson, query: query.trimmed)) {
                 guard query.mode != .title, article.author.map(AuthorNormalizer.isDesk) ?? true else { continue }
                 isUndecided = true
             }

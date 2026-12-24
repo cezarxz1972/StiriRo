@@ -29,6 +29,10 @@ public enum SignOff {
             "(?:Corespondent|Corespondentă|Corespondenta|Reporter|Reporteri)\(outlet)\\s*:\\s*(\(name))\(end)",
             "(?:[Rr]eportaj|[Mm]aterial)(?:ul)?(?:\\s+(?:realizat|semnat|făcut|video))*\\s+de\\s+(\(name))\\b",
             "^\\s*[Dd]e\\s+(\(name))\\s*$",
+            "(\(name)),\\s+(?:prezentator|prezentatoare|prezentatorul|prezentatoarea|moderator|moderatoarea)\(outlet)\\b",
+            "(?:Prezentator|Prezentatoare|Prezentatori|Moderator)\(outlet)\\s*:\\s*(\(name))\(end)",
+            "(?:[Pp]rezentator(?:ul)?|[Pp]rezentatoare|[Pp]rezentatoarea|[Cc]olegul nostru|[Cc]olega noastră),?\\s+(\(name))\\b",
+            "[Pp]rezentat(?:ă)?\\s+de\\s+(\(name))\\b",
         ]
     }
 
@@ -52,7 +56,8 @@ public enum SignOff {
     /// listed on the page may name other journalists.
     static func journalist(html: String) -> String? {
         guard MarkupScan.contains("orespondent", in: html) || MarkupScan.contains("reporter", in: html)
-                || MarkupScan.contains("reportaj", in: html) || MarkupScan.contains("material", in: html)
+                || MarkupScan.contains("reportaj", in: html) || MarkupScan.contains("rezentat", in: html)
+                || MarkupScan.contains("oderator", in: html) || MarkupScan.contains("oleg", in: html) || MarkupScan.contains("material", in: html)
                 || MarkupScan.contains(">de ", in: html) else { return nil }
         let tags = MetaTags(String(html.prefix(250_000)))
         var parts = [tags.value("og:title"), tags.value("og:description")].compactMap { $0 }
@@ -67,7 +72,7 @@ public enum SignOff {
     }
 
     /// JSON-LD `articleBody` as plain text, one paragraph per line.
-    private static func articleBody(_ html: String) -> String? {
+    static func articleBody(_ html: String) -> String? {
         for match in MarkupScan.matches(of: /<script[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase(),
                                         startingWith: "<script", in: html) {
             guard match.output.1.contains("articleBody"), let data = String(match.output.1).data(using: .utf8),

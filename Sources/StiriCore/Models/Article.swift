@@ -72,6 +72,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     public var videoDuration: TimeInterval?
     /// Direct stream or embeddable player of that video.
     public var videoURL: URL?
+    /// The person whose topic page on the outlet's site lists this story. Not a byline: before
+    /// November 2020 Știrile ProTV signed everything "Redacția" and filed a reporter's stories there.
+    public var taggedPerson: String?
 
     public init(
         id: String,
@@ -211,6 +214,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         result.hasVideo = withVideo?.hasVideo
         result.videoDuration = primary.videoDuration ?? secondary.videoDuration
         result.videoURL = primary.videoURL ?? secondary.videoURL
+        result.taggedPerson = primary.taggedPerson ?? secondary.taggedPerson
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
         if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
             if secondary.hasVerifiedDate {

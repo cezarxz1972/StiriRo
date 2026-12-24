@@ -41,6 +41,13 @@ struct SettingsView: View {
         .scenePadding()
     }
 
+    private var indexSummary: String {
+        let status = model.nameIndexStatus
+        let size = status.bytes.formatted(.byteCount(style: .file))
+        let since = status.oldest.map { ", din \($0.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "ro_RO"))))" } ?? ""
+        return "\(status.stories.formatted()) știri, \(size)\(since)"
+    }
+
     private var generalForm: some View {
         @Bindable var model = model
         return Form {
@@ -65,6 +72,23 @@ struct SettingsView: View {
                             .frame(width: 44)
                         Button("A+", action: model.increaseFont)
                     }
+                }
+            }
+
+            Section("Arhivă după nume") {
+                Toggle("Indexează arhiva Știrile ProTV", isOn: $model.isNameIndexOn)
+                LabeledContent("Indexate", value: indexSummary)
+                if model.nameIndexStatus.stories > 0 {
+                    Button("Șterge indexul", role: .destructive, action: model.deleteNameIndex)
+                }
+                Text("Citește încet, doar la priză, câtă vreme aplicația e deschisă. Ține numai titlul, linkul și numele din fiecare știre, nu textul. Un an de știri durează cam 20 de ore.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .task {
+                while !Task.isCancelled {
+                    await model.refreshNameIndexStatus()
+                    try? await Task.sleep(for: .seconds(10))
                 }
             }
 

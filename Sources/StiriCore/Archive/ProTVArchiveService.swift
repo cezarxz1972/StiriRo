@@ -6,7 +6,7 @@ import Foundation
 /// - **Author pages** `/autor/<nume-prenume>/?page=N`: 48 stories per page, newest first, exact
 ///   `<time datetime>`, back to November 2020. Older stories are signed only "Redacția Știrile
 ///   ProTV". Past the last page the site answers 404.
-/// - **Topic pages** `/stiri-despre/<subiect>/?page=N`: same layout, back to 2014. A topic the site
+/// - **Topic pages** `/stiri-despre/<subiect>/?page=N`: same layout, back to 2008. A topic the site
 ///   does not have answers 404. Reporters often have one too, from before their author page starts.
 /// - **Monthly sitemaps** `/sitemap/YYYY.MM.xml`, January 2017 to today: every story of the month
 ///   (2,200–3,500), address and time only. Words are matched in the address, which is the headline
@@ -95,6 +95,78 @@ public enum ProTVArchiveService {
                                                        source: .protv, precision: day == nil ? .unknown : .day)
             article.hasVideo = true
             return article
+        }
+    }
+
+    /// `/stiri/politic/?page=N`: every story of a section, 48 a page, exact times, back to 2008.
+    public static func sectionURL(_ section: String, page: Int) -> URL? {
+        URL(string: "\(base)/stiri/\(section)/" + (page > 1 ? "?page=\(page)" : ""))
+    }
+
+    /// The sections that hold most of the stories from before the sitemaps, with their length in
+    /// December 2026.
+    static let sections = [("actualitate", 3050), ("international", 2805), ("politic", 653)]
+
+    /// Every section, for reading a whole month from before the sitemaps.
+    static let allSections = sections + [("social", 664), ("financiar", 494), ("sport", 206)]
+
+    /// About where a day is in a section, so that finding it takes a few pages, not ten. Measured
+    /// on "actualitate": December 2014 is on page 2400 of 3050, summer 2008 on the last one.
+    static func sectionPage(of day: Date, pages: Int, now: Date) -> Int {
+        let measured = CalendarDay.literal(2026, 12, 24).start, middle = CalendarDay.literal(2014, 12, 9).start, first = CalendarDay.literal(2008, 7, 1).start
+        let share = day >= middle ? 0.787 * measured.timeIntervalSince(day) / measured.timeIntervalSince(middle)
+            : 0.787 + 0.213 * middle.timeIntervalSince(day) / middle.timeIntervalSince(first)
+        // New stories push every page further back.
+        let newPages = Double(pages) * 0.787 * now.timeIntervalSince(measured) / measured.timeIntervalSince(middle)
+        return max(1, Int(Double(pages) * min(1, max(0, share)) + max(0, newPages)))
+    }
+
+    /// The same for the video archive: 2017 begins about page 7020, and every earlier year takes 754.
+    static func videoArchivePage(of day: Date, now: Date) -> Int {
+        let turn = firstSitemapMonth.start, year = 365.25 * 24 * 3600
+        let measured = CalendarDay.literal(2026, 12, 24).start
+        let pace = 7020 / measured.timeIntervalSince(turn)
+        let recent = pace * now.timeIntervalSince(max(day, turn))
+        return max(1, Int(recent + 754 * max(0, turn.timeIntervalSince(day)) / year))
+    }
+
+    /// The site's 20,000 topics.
+    public static let topicListURL = URL(string: "\(base)/sitemap-tags.xml")!
+
+    /// Topics that answer a search, best first.
+    struct Topics: Sendable, Equatable {
+        /// Topics that carry every word, whatever the order ("basescu" → `traian-basescu`).
+        var whole: [String] = []
+        /// false when the site lists no topic with every word, and `whole` is only a guess.
+        var isListed = true
+        /// Topics made only of some of the words ("accident brasov" → `accident`, `brasov`): their
+        /// stories still have to carry all of them in the headline.
+        var partial: [String] = []
+    }
+
+    static func topics(in known: [String], words: [String]) -> Topics {
+        guard !words.isEmpty else { return Topics() }
+        let wanted = Set(words)
+        var whole: [(slug: String, parts: Int)] = [], partial: [(slug: String, parts: Int)] = []
+        for slug in known {
+            let parts = slug.split(separator: "-").map(String.init)
+            if words.allSatisfy({ word in parts.contains { $0 == word || (word.count >= 5 && $0.hasPrefix(word)) } }) {
+                whole.append((slug, parts.count))
+            } else if parts.allSatisfy({ $0.count >= 3 && wanted.contains($0) }) {
+                partial.append((slug, parts.count))
+            }
+        }
+        let typed = words.joined(separator: "-")
+        whole.sort { ($0.slug == typed ? 0 : 1, $0.parts, $0.slug) < ($1.slug == typed ? 0 : 1, $1.parts, $1.slug) }
+        partial.sort { (-$0.parts, $0.slug) < (-$1.parts, $1.slug) }
+        return Topics(whole: whole.prefix(3).map(\.slug), isListed: !whole.isEmpty, partial: partial.prefix(2).map(\.slug))
+    }
+
+    /// Slugs of `/stiri-despre/<slug>/` addresses in the topic list.
+    static func topicSlugs(in entries: [SitemapEntry]) -> [String] {
+        entries.compactMap { entry in
+            let parts = entry.url.path().split(separator: "/")
+            return !isForeign(entry.url) && parts.count == 2 && parts[0] == "stiri-despre" ? String(parts[1]) : nil
         }
     }
 
