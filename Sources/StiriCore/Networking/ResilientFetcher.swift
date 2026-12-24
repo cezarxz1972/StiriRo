@@ -62,12 +62,18 @@ public enum FetchFailureKind: Sendable, Equatable {
     case offline
     /// Worth one retry: 5xx, 408, 429, timeout, dropped connection.
     case transient
+    /// The site asks for a check in a browser: not retried here, tried again after `SiteGate`'s pause.
+    case browserCheck
     /// A definite answer (403, 404, bad TLS…).
     case permanent
 
     public init(_ error: any Error) {
         if error is CancellationError {
             self = .cancelled
+            return
+        }
+        if case HTTPClient.HTTPError.browserCheck = error {
+            self = .browserCheck
             return
         }
         if case HTTPClient.HTTPError.status(let code) = error {

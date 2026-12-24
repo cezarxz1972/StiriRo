@@ -1,0 +1,98 @@
+import Foundation
+
+/// Keeps NewsRo polite towards each site, for every request in the process.
+///
+/// - **Browser check:** when a site answers with a check meant for a person (Cloudflare's
+///   `cf-mitigated: challenge`), NewsRo does not try to get past it. All requests to that site stop
+///   for a cooldown that doubles with every further refusal, then a single one is let through to see
+///   whether the site answers normally again. The person can open the site and pass the check there.
+/// - **Crawl delay:** pages of sites whose robots.txt asks for a pause are requested that far apart.
+///
+/// Uses no timer: the clock is only read when a request is about to start.
+public actor SiteGate {
+    public static let shared = SiteGate()
+
+    /// `Crawl-delay` in robots.txt (agerpres.ro: 1 s, checked Dec 2026).
+    static let crawlDelays: [String: TimeInterval] = ["agerpres.ro": 1]
+
+    /// Whether the site asks crawlers to go slowly, so optional background reads skip it.
+    public nonisolated static func asksForCrawlDelay(_ url: URL) -> Bool { crawlDelays[site(of: url)] != nil }
+
+    private struct Block {
+        var refusals: Int
+        var until: Date
+        var lastForced: Date?
+        /// Start of the current trial: the feed and Latest ask together, so both belong to it.
+        var trialStart: Date?
+    }
+
+    private let baseCooldown: TimeInterval
+    private let maxCooldown: TimeInterval
+    /// How long one trial request may take before another is allowed, and the pause between ⌘R trials.
+    private let trialWindow: TimeInterval = 60
+    private let trialBurst: TimeInterval = 3
+    private var blocks: [String: Block] = [:]
+    private var nextSlot: [String: Date] = [:]
+
+    public init(baseCooldown: TimeInterval = 30 * 60, maxCooldown: TimeInterval = 6 * 3600) {
+        self.baseCooldown = baseCooldown
+        self.maxCooldown = maxCooldown
+    }
+
+    /// "foto.agerpres.ro" → "agerpres.ro": a site's subdomains share one block.
+    static func site(of url: URL) -> String {
+        (url.host()?.lowercased() ?? "").split(separator: ".").suffix(2).joined(separator: ".")
+    }
+
+    /// Whether the answer is a check for a person instead of the page.
+    public static func isBrowserCheck(_ response: HTTPURLResponse) -> Bool {
+        response.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
+    }
+
+    /// Whether a page request may start now. While a site is blocked only a trial may start: one after
+    /// the cooldown, or one per minute when the person asks for a refresh.
+    func admits(_ url: URL, forced: Bool = false, now: Date = .now) -> Bool {
+        let site = Self.site(of: url)
+        guard var block = blocks[site] else { return true }
+        if let start = block.trialStart, (0..<trialBurst).contains(now.timeIntervalSince(start)) { return true }
+        if block.until <= now {
+            block.until = now.addingTimeInterval(trialWindow)
+        } else if forced, block.lastForced.map({ now.timeIntervalSince($0) >= trialWindow }) ?? true {
+            block.lastForced = now
+        } else {
+            return false
+        }
+        block.trialStart = now
+        blocks[site] = block
+        return true
+    }
+
+    /// Pictures wait for the site's pages to work again; they are never the trial.
+    public func isBlocked(_ url: URL) -> Bool { blocks[Self.site(of: url)] != nil }
+
+    func recordBrowserCheck(_ url: URL, now: Date = .now) {
+        let site = Self.site(of: url)
+        let previous = blocks[site]
+        // Requests that were already on their way count as one refusal with the first.
+        if let previous, previous.until.timeIntervalSince(now) > trialWindow { return }
+        let refusals = (previous?.refusals ?? 0) + 1
+        let cooldown = min(maxCooldown, baseCooldown * pow(2, Double(min(refusals - 1, 10))))
+        blocks[site] = Block(refusals: refusals, until: now.addingTimeInterval(cooldown), lastForced: previous?.lastForced,
+                             trialStart: previous?.trialStart)
+    }
+
+    /// The Mac joined another network. Sites judge the connection, so what one network was refused
+    /// says nothing about the next: every site may be asked again at once.
+    public func networkChanged() { blocks = [:] }
+
+    func recordAnswer(_ url: URL) { blocks[Self.site(of: url)] = nil }
+
+    /// Reserves the next free moment for a page of this site; returns how long to wait for it.
+    func reserveSlot(_ url: URL, now: Date = .now) -> TimeInterval {
+        let site = Self.site(of: url)
+        guard let delay = Self.crawlDelays[site] else { return 0 }
+        let start = max(now, nextSlot[site] ?? now)
+        nextSlot[site] = start.addingTimeInterval(delay)
+        return start.timeIntervalSince(now)
+    }
+}

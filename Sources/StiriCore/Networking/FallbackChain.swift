@@ -39,6 +39,8 @@ public enum FetchOutcome: Sendable {
             }
         } catch HTTPClient.HTTPError.status(let code) {
             return .failed(status: code, reason: "HTTP \(code)")
+        } catch HTTPClient.HTTPError.browserCheck {
+            return .failed(status: 403, reason: HTTPClient.HTTPError.browserCheckReason)
         } catch {
             if FetchFailureKind(error) == .cancelled { return .failed(status: nil, reason: cancelledReason) }
             return .failed(status: nil, reason: FetchOutcome.describe(error))

@@ -1,4 +1,5 @@
 import Foundation
+import StiriCore
 
 /// Health of one outlet after the last refresh.
 enum SourceStatus: Equatable {
@@ -6,4 +7,9 @@ enum SourceStatus: Equatable {
     case ok(articleCount: Int)
     /// Fetch failed; cached articles are shown instead.
     case offline(message: String, cachedCount: Int)
+
+    /// The site refuses automatic requests until a person passes a check in a browser.
+    var needsBrowserCheck: Bool {
+        if case .offline(let message, _) = self { message.contains(HTTPClient.HTTPError.browserCheckReason) } else { false }
+    }
 }

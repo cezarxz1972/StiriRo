@@ -81,7 +81,8 @@ public actor AuthorEnrichmentService {
     public func enqueue(_ articles: [Article], priority: Priority) async -> Int {
         var seen = Set<String>()
         var candidates = articles.filter { Self.needsEnrichment($0) && !attempted.contains($0.id) && seen.insert($0.id).inserted }
-        if priority == .background { candidates.removeAll { queued.contains($0.id) } }
+        // A site that asks for slow reading gives bylines only for the cards on screen.
+        if priority == .background { candidates.removeAll { queued.contains($0.id) || SiteGate.asksForCrawlDelay($0.url) } }
         guard !candidates.isEmpty else { return 0 }
         let checked = await store?.checkedAuthorIDs(among: candidates.map(\.id)) ?? []
         // State may have moved on during the lookup. A page already read for its byline is read

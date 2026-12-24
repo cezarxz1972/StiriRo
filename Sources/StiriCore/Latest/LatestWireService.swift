@@ -162,7 +162,9 @@ public actor LatestWireService {
         var status = (working.first ?? failures.first)?.status
         // Stopped by its caller: says nothing about the outlet.
         if Task.isCancelled { return candidates.isEmpty ? nil : candidates }
-        if candidates.isEmpty {
+        // A site asking for a browser check would only refuse the same page again.
+        let isRefused = failures.contains { $0.reason == HTTPClient.HTTPError.browserCheckReason }
+        if candidates.isEmpty, !isRefused {
             // Last resort: the generic `<article>` / JSON-LD / link parser on the homepage.
             let generic = await fetchGeneric(source: source, request: request)
             candidates = generic.candidates ?? []

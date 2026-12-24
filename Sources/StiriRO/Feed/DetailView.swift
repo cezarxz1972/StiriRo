@@ -29,7 +29,7 @@ struct DetailView: View {
             case .history:
                 LibraryView(kind: .history)
             case .source(let source):
-                StoryGridView(title: source.displayName, subtitle: RomanianDate.masthead(.now),
+                StoryGridView(title: source.displayName, subtitle: RomanianDate.masthead(.now), source: source,
                               stories: model.stories(for: .source(source)))
             case .category(let category):
                 StoryGridView(title: category.displayName, subtitle: RomanianDate.masthead(.now),

@@ -63,6 +63,8 @@ struct ContentView: View {
                 PressroomStatsView()
             case .openLink(let newTab):
                 OpenURLReaderSheet(opensInNewTab: newTab)
+            case .siteCheck(let source):
+                SiteCheckSheet(source: source)
             }
         }
         .sheet(item: $model.smartFolderDraft) { draft in

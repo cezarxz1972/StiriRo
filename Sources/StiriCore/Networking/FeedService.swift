@@ -160,6 +160,11 @@ public actor FeedService {
         return steps
     }
 
+    /// Articles of a homepage the person has open in NewsRo (`SiteCheckSheet`), read like a download.
+    public static func articles(homepage html: String, source: NewsSource) -> [Article] {
+        FeedItemMapper.articles(from: HomepageFeedParser.items(html: html, source: source), source: source)
+    }
+
     static func decode(_ data: Data) -> String {
         String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
     }

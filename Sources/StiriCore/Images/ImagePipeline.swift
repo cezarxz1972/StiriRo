@@ -118,7 +118,9 @@ public actor ImagePipeline {
         let session = session, disk = disk
         let task = Task<Data?, Never> { [weak self] in
             do {
+                if await SiteGate.shared.isBlocked(url) { throw HTTPClient.HTTPError.browserCheck }
                 let (data, response) = try await session.data(for: ImageRequest.make(url))
+                if let http = response as? HTTPURLResponse, SiteGate.isBrowserCheck(http) { throw HTTPClient.HTTPError.browserCheck }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard (200..<300).contains(status) else { throw HTTPClient.HTTPError.status(status) }
                 guard !data.isEmpty, response.mimeType?.hasPrefix("text/") != true else { throw HTTPClient.HTTPError.status(404) }
@@ -139,7 +141,7 @@ public actor ImagePipeline {
         switch failure {
         case nil: failures.remove(url)
         case .permanent?: failures.insert(url, permanent: true)
-        case .transient?: failures.insert(url, permanent: false)
+        case .transient?, .browserCheck?: failures.insert(url, permanent: false)
         case .cancelled?, .offline?: break
         }
     }
