@@ -478,6 +478,25 @@ final class AppModel {
         scheduleMemoryRelief()
     }
 
+    /// Headlines of the outlet's homepage the person has open in `SiteCheckSheet`. Returns how many.
+    func importHomepage(_ html: String, source: NewsSource) async -> Int {
+        // Never lands in the middle of a refresh, which would write back the older list.
+        await refreshTask?.value
+        var articles = await Task.detached { FeedService.articles(homepage: html, source: source) }.value
+        guard !articles.isEmpty else { return 0 }
+        if let store {
+            await store.trackRevisions(articles)
+            articles = await store.applyingRevisions(store.applyingAuthors(articles))
+        }
+        let ids = Set(articles.map(\.id))
+        cachedArticles = articles + cachedArticles.filter { !ids.contains($0.id) }
+        sourceStatus[source] = .ok(articleCount: articles.count)
+        await store?.upsert(articles)
+        await rerank()
+        refreshSmartFolderCounts()
+        return articles.count
+    }
+
     /// Reads the passive health snapshots (no network).
     func reloadSourceHealth() async {
         sourceHealth = await SourceHealthTracker.shared.reports()

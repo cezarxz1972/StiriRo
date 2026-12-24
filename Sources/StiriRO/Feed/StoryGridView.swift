@@ -5,6 +5,8 @@ import SwiftUI
 struct StoryGridView: View {
     let title: String
     var subtitle: String?
+    /// Set on an outlet's own page.
+    var source: NewsSource?
     let stories: [RankedStory]
 
     @Environment(AppModel.self) private var model
@@ -30,6 +32,10 @@ struct StoryGridView: View {
                     }
                 }
                 .padding(.top, 22)
+
+                if let source, model.sourceStatus[source]?.needsBrowserCheck == true {
+                    SiteCheckNotice(source: source)
+                }
 
                 if stories.isEmpty {
                     if model.isRefreshing {

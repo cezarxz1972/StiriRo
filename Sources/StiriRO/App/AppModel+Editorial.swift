@@ -15,6 +15,8 @@ enum EditorialSheet: Identifiable {
     case pressroomStats
     /// „Deschide link în Reader…" (⇧⌘O), or ⌘T with `newTab`.
     case openLink(newTab: Bool)
+    /// The outlet asks for a check in a browser: its page, for the person to pass it.
+    case siteCheck(NewsSource)
 
     var id: String {
         switch self {
@@ -23,6 +25,7 @@ enum EditorialSheet: Identifiable {
         case .dossier(let entity): "dossier:\(entity.norm)"
         case .pressroomStats: "stats"
         case .openLink: "openLink"
+        case .siteCheck(let source): "siteCheck:\(source.id)"
         }
     }
 }
@@ -32,6 +35,7 @@ extension AppModel {
 
     func showRevision(_ article: Article) { editorialSheet = .revision(article) }
     func showTimeline(for article: Article) { editorialSheet = .timeline(article) }
+    func showSiteCheck(_ source: NewsSource) { editorialSheet = .siteCheck(source) }
     func showPressroomStats() { editorialSheet = .pressroomStats }
 
     /// One article's edits, read on demand from SQLite.

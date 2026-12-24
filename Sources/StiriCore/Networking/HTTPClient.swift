@@ -13,11 +13,17 @@ public struct HTTPClient: Sendable {
     public enum HTTPError: Error, Sendable, LocalizedError {
         case status(Int)
         case notHTTP
+        /// The site wants a person to pass a check in a browser first (see `SiteGate`).
+        case browserCheck
+
+        /// Short reason shown next to the outlet.
+        public static let browserCheckReason = "site-ul cere o verificare în browser"
 
         public var errorDescription: String? {
             switch self {
             case .status(let code): "Serverul a răspuns cu codul \(code)."
             case .notHTTP: "Răspuns invalid de la server."
+            case .browserCheck: "Site-ul cere o verificare în browser."
             }
         }
     }
@@ -27,7 +33,10 @@ public struct HTTPClient: Sendable {
 
     private let session: URLSession
 
-    public init(timeout: TimeInterval = 15) {
+    private let gate: SiteGate
+
+    public init(timeout: TimeInterval = 15, gate: SiteGate = .shared) {
+        self.gate = gate
         session = SessionPool.shared.session(timeout: timeout)
     }
 
@@ -120,10 +129,32 @@ public struct HTTPClient: Sendable {
         return request
     }
 
+    /// Every page request goes through the site's gate: none while the site asks for a browser check.
+    private func send(_ request: URLRequest, to url: URL, forced: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        try await waitForTurn(url, forced: forced)
+        let (data, response) = try await session.data(for: request)
+        return (data, try await checked(response, from: url))
+    }
+
+    private func waitForTurn(_ url: URL, forced: Bool = false) async throws {
+        guard await gate.admits(url, forced: forced) else { throw HTTPError.browserCheck }
+        let pause = await gate.reserveSlot(url)
+        if pause > 0 { try await Task.sleep(for: .seconds(pause)) }
+    }
+
+    private func checked(_ response: URLResponse, from url: URL) async throws -> HTTPURLResponse {
+        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        if SiteGate.isBrowserCheck(http) {
+            await gate.recordBrowserCheck(url)
+            throw HTTPError.browserCheck
+        }
+        if http.statusCode < 400 { await gate.recordAnswer(url) }
+        return http
+    }
+
     public func get(_ url: URL, validators: HTTPValidators? = nil, policy: FetchPolicy = .standard) async throws -> Response {
         let request = Self.request(for: url, validators: validators, policy: policy)
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        let (data, http) = try await send(request, to: url, forced: policy == .forceRefresh)
         if http.statusCode == 304 { return .notModified }
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         let newValidators = HTTPValidators(
@@ -145,8 +176,7 @@ public struct HTTPClient: Sendable {
     public func getData(_ url: URL, headers: [String: String]) async throws -> Data {
         var request = Self.request(for: url)
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        let (data, http) = try await send(request, to: url)
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         return data
     }
@@ -158,8 +188,9 @@ public struct HTTPClient: Sendable {
         var request = Self.request(for: url)
         request.setValue("bytes=0-\(max(0, maxBytes - 1))", forHTTPHeaderField: "Range")
         #if canImport(Darwin)
+        try await waitForTurn(url)
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        let http = try await checked(response, from: url)
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         var data = Data()
         data.reserveCapacity(maxBytes)
@@ -170,8 +201,7 @@ public struct HTTPClient: Sendable {
         bytes.task.cancel()
         return data
         #else
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
+        let (data, http) = try await send(request, to: url)
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         return data.prefix(maxBytes)
         #endif
