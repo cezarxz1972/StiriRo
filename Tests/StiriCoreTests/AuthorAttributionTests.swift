@@ -121,13 +121,18 @@ struct AuthorAttributionTests {
 
     @Test("Author archive URLs (verified: Digi24 /autor/<slug>?p=N, ProTV /autor/<slug>/?page=N)")
     func archiveURLs() {
-        #expect(ArchiveSearchProvider.authorArchiveURL(source: .digi24, name: "Maria Isopescu", page: 2)?.absoluteString
-                == "https://www.digi24.ro/autor/maria-isopescu?p=2")
-        #expect(ArchiveSearchProvider.authorArchiveURL(source: .protv, name: "Alexandru Toader", page: 1)?.absoluteString
-                == "https://stirileprotv.ro/autor/alexandru-toader/")
-        #expect(ArchiveSearchProvider.authorArchiveURL(source: .digi24, name: "Ștefan Țăranu", page: 1)?.absoluteString
-                == "https://www.digi24.ro/autor/stefan-taranu")
-        #expect(ArchiveSearchProvider.authorArchiveURL(source: .digi24, name: "Popescu", page: 1) == nil)
+        func url(_ source: NewsSource, _ name: String, page: Int) -> String? {
+            let plan = ArchivePlanner.plan(source: source, query: SearchQuery(text: name, mode: .author))
+            guard let route = plan.routes.first(where: { $0.author != nil }), case .listing(let listing) = route.kind else { return nil }
+            return listing.endpoints(page).first?.url.absoluteString
+        }
+        #expect(url(.digi24, "Maria Isopescu", page: 2) == "https://www.digi24.ro/autor/maria-isopescu?p=2")
+        #expect(url(.protv, "Alexandru Toader", page: 1) == "https://stirileprotv.ro/autor/alexandru-toader/")
+        #expect(url(.protv, "Alexandru Toader", page: 2) == "https://stirileprotv.ro/autor/alexandru-toader/?page=2")
+        #expect(url(.digi24, "Ștefan Țăranu", page: 1) == "https://www.digi24.ro/autor/stefan-taranu")
+        #expect(url(.kanald, "Laura Macovei", page: 3) == "https://www.kanald.ro/autor/laura-macovei/?page=3")
+        // A surname alone names nobody's page.
+        #expect(url(.digi24, "Popescu", page: 1) == nil)
     }
 
     @Test("HotNews author search: the autori term from a matching Parse.ly byline, then that journalist's posts")
@@ -148,7 +153,7 @@ struct AuthorAttributionTests {
             return nil
         }
         let service = ArchiveSearchService(client: stub, perSourceTimeout: .seconds(2), health: SourceHealthTracker())
-        let (articles, _) = await service.fetchPage(source: .hotnews, query: "Adrian Ilie", page: 1, mode: .author)
+        let articles = await service.fetchPage(source: .hotnews, query: "Adrian Ilie", page: 1, mode: .author)
         #expect(articles?.map(\.author) == ["Adrian Ilie"])
         // The term id is cached: page 2 needs no second lookup.
         _ = await service.fetchPage(source: .hotnews, query: "Adrian Ilie", page: 2, mode: .author)
@@ -165,7 +170,7 @@ struct AuthorAttributionTests {
         """
         let stub = RouteStub { url in url == "https://www.digi24.ro/autor/maria-isopescu" ? (200, Data(page.utf8)) : nil }
         let service = ArchiveSearchService(client: stub, perSourceTimeout: .seconds(2), health: SourceHealthTracker())
-        let (articles, _) = await service.fetchPage(source: .digi24, query: "Maria Isopescu", page: 1, mode: .author)
+        let articles = await service.fetchPage(source: .digi24, query: "Maria Isopescu", page: 1, mode: .author)
         let found = try #require(articles)
         #expect(!found.isEmpty)
         #expect(found.allSatisfy { $0.author == "Maria Isopescu" })

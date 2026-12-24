@@ -156,7 +156,7 @@ struct PublicationTimeTests {
         do { await (try ArticleStore(fileURL: file)).upsert([edited, other]) }
         try SQLiteDatabase(path: file.path(percentEncoded: false)).execute("PRAGMA user_version = 10")
         let store = try ArticleStore(fileURL: file)
-        #expect(await store.userVersion() == 11)
+        #expect(await store.userVersion() == ArticleStore.schemaVersion)
         #expect(await store.storedDate(id: edited.id)?.precision == .unknown)
         #expect(await store.storedDate(id: other.id)?.precision == .second)
         let real = article(tram, source: .digi24, at: edited.publishedAt.addingTimeInterval(-7200))

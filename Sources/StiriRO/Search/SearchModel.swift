@@ -2,128 +2,145 @@ import Foundation
 import Observation
 import StiriCore
 
-/// All-time search: instant local matches from the FTS5 index (feed cache, library, earlier
-/// archive hits, cached bodies; prefix and mid-word) followed, after a 400 ms debounce, by pages
-/// 1–3 of every outlet's remote archive search, fetched concurrently and stopping early per
-/// outlet. "Scanează profund arhiva" pages on (up to 15 pages per outlet) until stopped or
-/// exhausted. Every remote hit is indexed locally (metadata only). Typing, Esc or clearing
-/// cancels whatever is in flight. Each outlet shows its own count and status; a failing one
-/// gets "Reîncearcă" instead of disappearing.
+/// All-time search. Local matches from the FTS5 index show at once (feed cache, library, earlier
+/// archive hits, cached bodies); after a 400 ms debounce every outlet's archive is read page by
+/// page (`ArchiveSearchService`), each outlet with its own count, status and "Reîncearcă".
 ///
-/// A query naming one calendar day ("5 dec 2023", "05.12.2023", "ieri", optionally with
-/// keywords) switches to the date archive: cached articles of that day at once, then every
-/// outlet's real day archive (sitemaps / WordPress date window / Agerpres digest), strictly
-/// filtered to the Bucharest calendar day and paged locally.
+/// "Cercetare profundă" reads further into the archives (more pages, sitemaps of past years). It
+/// turns itself on for journalists and past periods and is one click away for any other search.
+/// "Încarcă articole mai vechi" goes on from where each outlet stopped.
 ///
-/// Every row shown is then hydrated from its own page (4 at once, 6 s each, cancelled with the
-/// query): real headline, exact publication date (a card that printed none is never shown as
-/// "chiar acum"), byline and thumbnail, written back to SQLite and to every card. Keyword hits
-/// the outlet returned but whose own text never mentions the query (site-wide widgets on the
-/// results page) are evicted once their page is read, and never stored.
+/// A query naming one calendar day ("5 dec 2023", "ieri", optionally with keywords) switches to
+/// the date archive: cached articles of that day at once, then every outlet's archive for it.
+///
+/// Rows are then hydrated from their own pages (6 at once, 6 s each): real headline, exact date (a
+/// card that printed none is never shown as "chiar acum"), byline, thumbnail and video, written
+/// back to SQLite and to every card. Stories only their page can place (no date in a period, no
+/// byline, "Doar video") stay hidden until it is read. Hits whose page never mentions the query are
+/// dropped and never stored.
+///
+/// Every task carries the search it belongs to (`generation`), so nothing of an earlier search
+/// lands in a later one. When the app goes idle everything in flight stops, and continues from the
+/// same place once a window is visible again.
 @Observable
 @MainActor
 final class SearchModel {
     private(set) var query = SearchQuery(text: "")
     private(set) var results: [Article] = []
+    /// Counts, span and video share of `results`.
+    private(set) var outcome = ArchiveResults()
+    /// Archives are being read, at whatever depth.
     private(set) var isSearchingRemote = false
     private(set) var isLoadingMore = false
-    private(set) var failedSources: Set<NewsSource> = []
+    private(set) var isResearching = false
     private(set) var canLoadMore = false
     private(set) var remoteFinished = false
     /// Set when the text names one calendar day.
     private(set) var dateQuery: DateQuery?
     /// Per-outlet outcome of the date archive (subtle notes under the controls).
     private(set) var sourceStatuses: [NewsSource: SourceArchiveStatus] = [:]
-    /// Date-archive matches before local paging.
-    private(set) var totalCount = 0
-    /// Per-outlet paging state of the keyword search (chips and status row).
+    /// Per-outlet paging state of the search (chips, breakdown and progress line).
     private(set) var sourceProgress: [NewsSource: SourceHarvestStatus] = [:]
-    /// Results per outlet across every outlet (chip counts), independent of the outlet filter.
-    private(set) var countsBySource: [NewsSource: Int] = [:]
-    private(set) var totalAcrossSources = 0
     /// Body-only local matches: one highlighted context line per article id.
     private(set) var snippets: [String: IndexedSearchHit.BodySnippet] = [:]
-    private(set) var isDeepScanning = false
-    /// Pages fetched during the running deep scan (live counter).
-    private(set) var deepScanPages = 0
+    /// Rows whose page is being read right now (real headline / byline on the way).
+    private(set) var hydratingIDs: Set<String> = []
+    /// What the user chose for "Cercetare profundă"; nil = automatic.
+    private(set) var researchChoice: Bool?
 
-    @ObservationIgnored private var local: [Article] = []
-    @ObservationIgnored private var remote: [Article] = []
-    @ObservationIgnored private var sourcesWithMore: Set<NewsSource> = []
-    @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var moreTask: Task<Void, Never>?
-    @ObservationIgnored private var visibleLimit = SearchModel.datePageSize
+    /// Pages per outlet: a normal search, a deep one, one "Încarcă articole mai vechi".
+    private static let quickPages = 3
+    private static let deepPages = 12
+    private static let olderPages = 3
+    /// Date-archive rows shown at once.
     private static let datePageSize = 40
     /// Local index page size (LIMIT/OFFSET in SQLite; never the whole index in memory).
     private static let localPageSize = 200
-    /// Pages per outlet on a normal search, and per deep-scan run.
-    static let initialPages = 3
-    static let deepScanPages = 15
-    @ObservationIgnored private var ledger = ArchiveHarvestLedger()
+    /// Rows hydrated as soon as results land; the rest follow as they scroll into view.
+    private static let hydrationDepth = 50
+    /// Pages read per search only to find out whether a hidden story belongs in it, and how many
+    /// more each "Încarcă articole mai vechi" allows.
+    private static let undecidedBudget = 120
+    private static let undecidedStep = 60
+
+    /// Everything found for this search, by id.
+    @ObservationIgnored private var pool: [String: Article] = [:]
+    @ObservationIgnored private var localIDs: Set<String> = []
     @ObservationIgnored private var localOffset = 0
     @ObservationIgnored private var localHasMore = false
+    @ObservationIgnored private var visibleLimit = SearchModel.datePageSize
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var deepTask: Task<Void, Never>?
-    @ObservationIgnored private var retryTasks: [NewsSource: Task<Void, Never>] = [:]
-    @ObservationIgnored private var hydrationTasks: [Task<Void, Never>] = []
-    /// Remote hits whose page proved they do not mention the query (this query only).
-    @ObservationIgnored private var evictedIDs: Set<String> = []
-    /// Remote hits whose page confirmed the query (or that match it on their own fields).
-    @ObservationIgnored private var confirmedIDs: Set<String> = []
-    /// Rows already sent to the hydrator for this query.
+    @ObservationIgnored private var ledger = ArchiveHarvestLedger()
+
+    /// Local lookup, debounce, and the date archive.
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var isStarting = false
+    @ObservationIgnored private var runs: [Int: Run] = [:]
+    @ObservationIgnored private var lastRunID = 0
+    /// Cancelled runs that still have to hand back how far they got.
+    @ObservationIgnored private var stopping: [Task<Void, Never>] = []
+    /// Outlets this search already read in depth.
+    @ObservationIgnored private var researched: Set<NewsSource> = []
+    @ObservationIgnored private var dayRetries: [NewsSource: Task<Void, Never>] = [:]
+    @ObservationIgnored private var recomputeTask: Task<Void, Never>?
+    @ObservationIgnored private var recomputeCount = 0
+    @ObservationIgnored private var hydrationTask: Task<Void, Never>?
+    /// Rows already sent to the hydrator, read but not yet shown as such, and just scrolled to.
     @ObservationIgnored private var queuedIDs: Set<String> = []
-    @ObservationIgnored private var appearedBuffer: [Article] = []
-    @ObservationIgnored private var appearedTask: Task<Void, Never>?
-    /// Rows hydrated at once when results land; the rest follow as they scroll into view.
-    static let hydrationBatch = 50
+    @ObservationIgnored private var readIDs: Set<String> = []
+    @ObservationIgnored private var appeared: [Article] = []
+    @ObservationIgnored private var undecidedLeft = SearchModel.undecidedBudget
+    /// Hits whose page proved they do not mention the query, and those it confirmed.
+    @ObservationIgnored private var evictedIDs: Set<String> = []
+    @ObservationIgnored private var confirmedIDs: Set<String> = []
+    /// The app is idle: nothing starts, and what was running waits here.
+    @ObservationIgnored private var isSuspended = false
+    @ObservationIgnored private var pausedRuns: [Run] = []
+    @ObservationIgnored private var mustStartAgain = false
+
+    private enum Purpose { case search, research, older }
+
+    private struct Run {
+        var sources: [NewsSource]
+        var pages: Int
+        var isDeep: Bool
+        var purpose: Purpose
+        var task: Task<Void, Never>?
+    }
+
     /// Dates (nil = the page prints none) and bylines found while hydrating, for every card.
     @ObservationIgnored var onDatesFound: (([String: VerifiedDate?]) -> Void)?
     @ObservationIgnored var onAuthorsFound: (([String: String]) -> Void)?
-    /// Rows whose page is being read right now (real headline / byline on the way).
-    private(set) var hydratingIDs: Set<String> = []
-
-    private let store: ArticleStore?
-    private let service = ArchiveSearchService()
-    private let dateService = DateArchiveService()
-    /// Reads the pages of the rows on screen: real headlines for sitemap entries, exact times,
-    /// thumbnails and bylines (max 4 at once, 6 s each, cancelled with the query).
-    private let hydrator = ArticleHydrator()
     /// In-memory articles to search when no database is available.
     @ObservationIgnored var fallbackArticles: () -> [Article] = { [] }
+    /// Returns once the page is not being scrolled (changes to the list wait for it).
+    @ObservationIgnored var waitForRest: () async -> Void = {}
 
-    init(store: ArticleStore?) {
+    private let store: ArticleStore?
+    private let service: ArchiveSearchService
+    private let dateService: DateArchiveService
+    private let hydrator: ArticleHydrator
+
+    init(store: ArticleStore?, service: ArchiveSearchService, dateService: DateArchiveService,
+         hydrator: ArticleHydrator = ArticleHydrator(maxConcurrent: 6)) {
         self.store = store
+        self.service = service
+        self.dateService = dateService
+        self.hydrator = hydrator
     }
 
     var isActive: Bool { !query.isEmpty }
+    var totalAcrossSources: Int { outcome.totalAcrossSources }
+    var countsBySource: [NewsSource: Int] { outcome.counts }
+    /// Hidden stories whose own page is still being read ("se verifică").
+    var undecidedCount: Int { undecidedLeft > 0 || !hydratingIDs.isEmpty ? outcome.undecided.count { !readIDs.contains($0.id) } : 0 }
 
-    // MARK: App idle
+    /// "Cercetare profundă": what the user chose, else on for journalists and past periods.
+    var isResearchOn: Bool { researchChoice ?? (query.mode == .author || query.period.isPast()) }
 
-    /// No row hydration, deep scan or debounced hydration starts while the app is idle.
-    @ObservationIgnored private var isSuspended = false
-
-    /// App went idle: the deep scan stops (pages already fetched are kept and it can be resumed)
-    /// and row hydration is cancelled; rows not read yet are read again on restore. Results
-    /// already shown stay exactly as they are.
-    func suspendForIdle() {
-        guard !isSuspended else { return }
-        isSuspended = true
-        if isDeepScanning { stopDeepScan() }
-        appearedTask?.cancel()
-        appearedTask = nil
-        appearedBuffer = []
-        for task in hydrationTasks { task.cancel() }
-        hydrationTasks = []
-        // Unfinished rows become eligible again (finished ones already left `hydratingIDs`).
-        queuedIDs.subtract(hydratingIDs)
-        if !hydratingIDs.isEmpty { hydratingIDs = [] }
-    }
-
-    /// Back on screen: hydrate the rows that still need their page.
-    func resumeAfterIdle() {
-        guard isSuspended else { return }
-        isSuspended = false
-        if !query.isEmpty { scheduleHydration() }
+    /// "Cercetare profundă Știrile ProTV · pagina 4 · 64 știri (28 video)"
+    var progressLine: String {
+        ArchiveProgress.line(sourceProgress, order: targets + NewsSource.allCases.filter { !targets.contains($0) }, isDeep: isResearching, results: outcome)
     }
 
     // MARK: Input
@@ -131,22 +148,60 @@ final class SearchModel {
     func update(text: String) {
         guard text != query.text else { return }
         query.text = text
-        // A cleared search starts over in "Toate" (e.g. after an author filter).
-        if query.isEmpty { query.mode = .all }
+        // A cleared search starts over with every filter open.
+        if query.isEmpty { resetFilters() }
         restart()
+    }
+
+    /// Everything a journalist signed, at any time: "Autori" + "Oricând" + "Cercetare profundă".
+    func showAuthor(_ name: String) {
+        resetFilters()
+        query.text = name
+        query.mode = .author
+        query.sort = .newest
+        restart()
+    }
+
+    private func resetFilters() {
+        query = SearchQuery(text: query.text)
+        researchChoice = nil
     }
 
     func setMode(_ mode: SearchQuery.MatchMode) {
         guard mode != query.mode else { return }
         query.mode = mode
         // A date archive is already loaded: the mode only changes how keywords match.
-        if dateQuery != nil { recompute() } else { restart() }
+        if dateQuery != nil { recompute(now: true) } else { restart() }
     }
 
     func setSort(_ sort: SearchQuery.Sort) {
         guard sort != query.sort else { return }
         query.sort = sort
-        recompute()
+        recompute(now: true)
+    }
+
+    func setPeriod(_ period: ArchiveDateFilter) {
+        guard period != query.period else { return }
+        query.period = period
+        // A typed day is a period of its own.
+        if dateQuery == nil { restart() }
+    }
+
+    /// "Doar video": what is already found is filtered, and stories not judged yet are read.
+    func setVideoOnly(_ isOn: Bool) {
+        guard isOn != query.videoOnly else { return }
+        query.videoOnly = isOn
+        recompute(now: true)
+        guard dateQuery == nil, let store else { return }
+        // The local index is asked again: its next matches are others under the new filter.
+        localOffset = 0
+        let query = everyOutlet, generation = generation
+        Task { [weak self] in
+            let hits = await store.searchIndex(query, limit: Self.localPageSize)
+            guard let self, generation == self.generation, query.videoOnly == self.query.videoOnly else { return }
+            self.add(hits)
+            self.recompute(now: true)
+        }
     }
 
     /// nil selects "Toate sursele".
@@ -154,9 +209,11 @@ final class SearchModel {
         let sources: Set<NewsSource> = source.map { [$0] } ?? []
         guard sources != query.sources else { return }
         query.sources = sources
-        // Every outlet is searched (and the whole day loaded) regardless of the chip: filter locally.
         visibleLimit = Self.datePageSize
-        recompute()
+        recompute(now: true)
+        // Every outlet was searched already; the ones in front are also read in depth.
+        continueResearch()
+        updateActivity()
     }
 
     /// Search text for the same keywords `offset` days away, or nil past today.
@@ -167,243 +224,311 @@ final class SearchModel {
         return dateQuery.text(for: target)
     }
 
-    func cancel() {
-        task?.cancel()
-        moreTask?.cancel()
-        cancelBackgroundWork()
-        task = nil
-        moreTask = nil
-        sourceProgress = [:]
-        countsBySource = [:]
-        totalAcrossSources = 0
-        snippets = [:]
-        query.text = ""
-        local = []
-        remote = []
-        results = []
-        isSearchingRemote = false
-        isLoadingMore = false
-        canLoadMore = false
-        failedSources = []
-        dateQuery = nil
-        sourceStatuses = [:]
-        totalCount = 0
-        visibleLimit = Self.datePageSize
+    // MARK: Starting over
+
+    private var everyOutlet: SearchQuery {
+        var query = query
+        query.sources = []
+        return query
     }
 
-    // MARK: Searching
-
-    private func cancelBackgroundWork() {
-        generation += 1
-        for task in hydrationTasks { task.cancel() }
-        hydrationTasks = []
-        hydratingIDs = []
-        evictedIDs = []
-        confirmedIDs = []
-        queuedIDs = []
-        appearedBuffer = []
-        appearedTask?.cancel()
-        appearedTask = nil
-        deepTask?.cancel()
-        deepTask = nil
-        for task in retryTasks.values { task.cancel() }
-        retryTasks = [:]
-        isDeepScanning = false
-        deepScanPages = 0
-    }
+    /// The outlets research and "mai vechi" read: the selected ones, or all.
+    private var targets: [NewsSource] { query.activeSources }
 
     private func restart() {
+        generation += 1
         task?.cancel()
-        moreTask?.cancel()
-        cancelBackgroundWork()
-        isLoadingMore = false
-        sourceProgress = [:]
-        snippets = [:]
+        task = nil
+        isStarting = false
+        for run in runs.values { run.task?.cancel() }
+        runs = [:]
+        stopping = []
+        pausedRuns = []
+        mustStartAgain = false
+        researched = []
+        for task in dayRetries.values { task.cancel() }
+        dayRetries = [:]
+        recomputeTask?.cancel()
+        recomputeTask = nil
+        recomputeCount += 1
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        queuedIDs = []
+        readIDs = []
+        appeared = []
+        undecidedLeft = Self.undecidedBudget
+        evictedIDs = []
+        confirmedIDs = []
+        pool = [:]
+        localIDs = []
         localOffset = 0
         localHasMore = false
-        remote = []
-        sourcesWithMore = []
-        failedSources = []
-        canLoadMore = false
-        remoteFinished = false
-        sourceStatuses = [:]
-        countsBySource = [:]
-        totalAcrossSources = 0
         visibleLimit = Self.datePageSize
-        guard !query.isEmpty else {
-            cancel()
+        ledger = ArchiveHarvestLedger(sources: NewsSource.allCases)
+        hydratingIDs = []
+        snippets = [:]
+        sourceStatuses = [:]
+        remoteFinished = false
+        dateQuery = query.isEmpty ? nil : DateQueryParser.parse(query.text)
+        sourceProgress = query.isEmpty || dateQuery != nil ? [:] : ledger.statuses
+        if query.isEmpty {
+            results = []
+            outcome = ArchiveResults()
+        } else if let date = dateQuery {
+            results = []
+            outcome = ArchiveResults()
+            // Newest first by default for a day; relevance only means something with keywords.
+            if !date.hasKeywords && query.sort == .relevance { query.sort = .newest }
+            startDay(date)
+        } else {
+            startSearch()
+        }
+        updateActivity()
+    }
+
+    private func startSearch() {
+        guard !isSuspended else {
+            mustStartAgain = true
             return
         }
-        if let date = DateQueryParser.parse(query.text) {
-            restartDateArchive(date)
-            return
-        }
-        dateQuery = nil
-        totalCount = 0
-        // Every outlet is searched; the chips filter locally.
-        var allSources = query
-        allSources.sources = []
-        let query = allSources
-        let sources = NewsSource.allCases
-        ledger = ArchiveHarvestLedger(sources: sources)
-        sourceProgress = ledger.statuses
-        let generation = generation
-        isSearchingRemote = true
-        task = Task { [weak self, store, service] in
-            // 1. Local index, no date cutoff, after a tiny debounce: the store is an actor, so
-            // without it fast typing would queue one query per keystroke behind each other.
+        isStarting = true
+        let query = everyOutlet, generation = generation
+        task = Task { [weak self, store] in
+            // 1. Local index after a tiny debounce: the store is an actor, so without it fast
+            // typing would queue one query per keystroke behind each other.
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled else { return }
             if let store {
                 let hits = await store.searchIndex(query, limit: Self.localPageSize)
-                guard !Task.isCancelled else { return }
-                self.applyLocal(hits, append: false)
-            } else {
-                self.local = self.searchFallback(query)
+                guard let self, !Task.isCancelled, generation == self.generation else { return }
+                self.add(hits)
+            } else if let self {
+                for article in self.fallbackArticles() where SearchMatcher.matches(article, query: query) {
+                    self.pool[article.id] = article
+                    self.localIDs.insert(article.id)
+                }
             }
-            self.recompute()
+            self?.recompute(now: true)
 
-            // 2. Remote archives after the debounce (400 ms from the keystroke in all):
-            // pages 1–3 per outlet, concurrently, each outlet stopping once it runs out.
+            // 2. The outlets' archives, 400 ms from the keystroke in all.
             try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
-            for source in sources { self.sourceProgress[source]?.state = .loading }
-            let ledger = await service.harvest(query, sources: sources, maxPages: Self.initialPages) { [weak self] update in
-                await self?.ingest(update, generation: generation)
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            self.isStarting = false
+            self.task = nil
+            if self.isResearchOn {
+                self.continueResearch()
+                self.run(NewsSource.allCases.filter { !self.targets.contains($0) }, pages: Self.quickPages, isDeep: false, purpose: .search)
+            } else {
+                self.run(NewsSource.allCases, pages: Self.quickPages, isDeep: false, purpose: .search)
             }
-            guard !Task.isCancelled, generation == self.generation else { return }
-            self.finishHarvest(ledger)
-            self.isSearchingRemote = false
-            self.remoteFinished = true
         }
     }
 
-    private func applyLocal(_ hits: [IndexedSearchHit], append: Bool) {
-        let articles = hits.map(\.article)
-        local = append ? SearchMatcher.merge(local: local, remote: articles) : articles
-        for hit in hits { if let snippet = hit.bodySnippet { snippets[hit.article.id] = snippet } }
+    private func add(_ hits: [IndexedSearchHit]) {
+        for hit in hits {
+            merge(hit.article)
+            localIDs.insert(hit.article.id)
+            if let snippet = hit.bodySnippet { snippets[hit.article.id] = snippet }
+        }
         localOffset += hits.count
         localHasMore = hits.count >= Self.localPageSize
     }
 
-    /// One outlet's page landed: merge, index locally (metadata only), update its chip.
+    private func merge(_ article: Article) {
+        pool[article.id] = pool[article.id].map { $0.merged(with: article) } ?? article
+    }
+
+    // MARK: Reading the archives
+
+    /// Reads up to `pages` more pages of each outlet from where it stopped.
+    private func run(_ wanted: [NewsSource], pages: Int, isDeep: Bool, purpose: Purpose) {
+        guard dateQuery == nil, !query.isEmpty else { return }
+        let busy = Set(runs.values.flatMap(\.sources))
+        let sources = wanted.filter { !busy.contains($0) && ledger.status($0).canContinue }
+        guard !sources.isEmpty else {
+            updateActivity()
+            return
+        }
+        guard !isSuspended else {
+            pausedRuns.append(Run(sources: sources, pages: pages, isDeep: isDeep, purpose: purpose))
+            return
+        }
+        if purpose == .research { researched.formUnion(sources) }
+        for source in sources {
+            ledger.resetFailure(source)
+            sourceProgress[source]?.state = .loading
+        }
+        lastRunID += 1
+        let id = lastRunID, generation = generation, query = everyOutlet, earlier = stopping
+        stopping = []
+        var run = Run(sources: sources, pages: pages, isDeep: isDeep, purpose: purpose)
+        run.task = Task { [weak self, service, store] in
+            // A run that was stopped on these outlets first hands back how far it got.
+            for task in earlier { await task.value }
+            guard let start = self?.ledger, !Task.isCancelled, generation == self?.generation else { return }
+            // Observator's author pages can only be reached from a story they signed.
+            var hints = ArchiveHints()
+            if query.mode == .author, let store {
+                var signed = query
+                signed.sources = [.observator]
+                signed.period = .allTime
+                signed.videoOnly = false
+                signed.sort = .newest
+                let stories = await store.searchIndex(signed, limit: 3).map(\.article.url)
+                if !stories.isEmpty { hints.signedStories[.observator] = stories }
+            }
+            let result = await service.harvest(query, sources: sources, ledger: start, maxPages: pages, deep: isDeep, hints: hints) { [weak self] update in
+                await self?.ingest(update, generation: generation)
+            }
+            self?.finish(id, result, sources: sources, generation: generation)
+        }
+        runs[id] = run
+        updateActivity()
+    }
+
+    /// One outlet's page landed: merged, indexed locally (metadata only), its chip updated.
     private func ingest(_ update: ArchiveHarvestUpdate, generation: Int) {
-        guard generation == self.generation, dateQuery == nil else { return }
+        guard generation == self.generation, runs.values.contains(where: { $0.sources.contains(update.source) }) else { return }
         sourceProgress[update.source] = update.status
-        if isDeepScanning { deepScanPages += 1 }
         let fresh = update.articles.filter { !evictedIDs.contains($0.id) }
         guard !fresh.isEmpty else { return }
-        remote = SearchMatcher.merge(local: remote, remote: fresh)
+        fresh.forEach(merge)
         recompute()
         // Hits that name the query in their own headline / summary / byline are indexed at once;
         // the rest only once their page confirms them (never a sidebar story under this query).
-        let matching = fresh.filter { Self.matchesOwnFields($0, query: query) }
+        let words = query.wordsOnly
+        let matching = fresh.filter { SearchMatcher.matchesWords($0, query: words) }
         confirmedIDs.formUnion(matching.map(\.id))
-        Task { [store] in await store?.storeArchive(matching) }
+        if let store, !matching.isEmpty { Task { await store.storeArchive(matching) } }
     }
 
-    /// The hit itself (headline, summary, byline) names the query.
-    private static func matchesOwnFields(_ article: Article, query: SearchQuery) -> Bool {
-        var unfiltered = query
-        unfiltered.sources = []
-        return SearchMatcher.matches(article, query: unfiltered)
-    }
-
-    private func finishHarvest(_ ledger: ArchiveHarvestLedger) {
-        self.ledger = ledger
-        sourceProgress = ledger.statuses
-        failedSources = Set(ledger.statuses.filter { $0.value.state.isFailed }.map(\.key))
-        sourcesWithMore = Set(ledger.statuses.compactMap { $0.value.state == .hasMore ? $0.key : nil })
-        canLoadMore = !sourcesWithMore.isEmpty || localHasMore
-    }
-
-    // MARK: Deep scan and retry
-
-    /// "Scanează profund arhiva (toate paginile)": pages every outlet that still has more (or
-    /// failed) up to 15 more pages, with a live counter; "Oprește scanarea" cancels.
-    func startDeepScan() {
-        guard !isSuspended, dateQuery == nil, !query.isEmpty, !isDeepScanning else { return }
-        let sources = NewsSource.allCases.filter { ledger.status($0).canContinue }
-        guard !sources.isEmpty else { return }
-        var allSources = query
-        allSources.sources = []
-        let query = allSources, generation = generation, start = ledger
-        isDeepScanning = true
-        deepScanPages = 0
-        for source in sources { sourceProgress[source]?.state = .loading }
-        deepTask = Task { [weak self, service] in
-            var ledger = start
-            for source in sources { ledger.resetFailure(source) }
-            let result = await service.harvest(query, sources: sources, ledger: ledger, maxPages: Self.deepScanPages) { [weak self] update in
-                await self?.ingest(update, generation: generation)
-            }
-            guard let self, generation == self.generation else { return }
-            self.finishHarvest(result)
-            self.isDeepScanning = false
+    private func finish(_ id: Int, _ result: ArchiveHarvestLedger, sources: [NewsSource], generation: Int) {
+        guard generation == self.generation else { return }
+        for source in sources {
+            ledger.adopt(result, for: source)
+            sourceProgress[source] = ledger.status(source)
         }
-    }
-
-    func stopDeepScan() {
-        deepTask?.cancel()
-        deepTask = nil
-        isDeepScanning = false
-        // Outlets cut off mid-page show as resumable at once; the cancelled scan then hands
-        // back its ledger (pages already fetched are kept).
-        for (source, status) in sourceProgress where status.state == .loading {
-            sourceProgress[source]?.state = status.pagesFetched > 0 ? .hasMore : .idle
+        // A stopped run only leaves its place in the archives behind.
+        guard runs.removeValue(forKey: id) != nil else {
+            updateActivity()
+            return
         }
-    }
-
-    var canDeepScan: Bool {
-        dateQuery == nil && !query.isEmpty && remoteFinished
-            && NewsSource.allCases.contains { ledger.status($0).canContinue }
-    }
-
-    /// "Reîncearcă" on one outlet's chip: the page that failed, then onwards (3 pages).
-    func retry(_ source: NewsSource) {
-        guard dateQuery == nil, !query.isEmpty else { return }
-        var allSources = query
-        allSources.sources = []
-        let query = allSources, generation = generation
-        var start = ledger
-        start.resetFailure(source)
-        sourceProgress[source]?.state = .loading
-        failedSources.remove(source)
-        retryTasks[source]?.cancel()
-        retryTasks[source] = Task { [weak self, service] in
-            let result = await service.harvest(query, sources: [source], ledger: start, maxPages: Self.initialPages) { [weak self] update in
-                await self?.ingest(update, generation: generation)
-            }
-            guard let self, generation == self.generation else { return }
-            self.ledger.adopt(result, for: source)
-            self.finishHarvest(self.ledger)
-            self.retryTasks[source] = nil
-        }
-    }
-
-    /// Date archive: the day's cached articles at once, then every outlet's archive for that day,
-    /// streamed outlet by outlet (each chip shows its live count and status), then the rows on
-    /// screen are hydrated (real headlines, bylines). Everything found is indexed locally.
-    private func restartDateArchive(_ date: DateQuery) {
-        dateQuery = date
-        local = []
-        // Newest first by default for a day; relevance only means something with keywords.
-        if !date.hasKeywords && query.sort == .relevance { query.sort = .newest }
-        isSearchingRemote = true
-        for source in NewsSource.allCases { sourceStatuses[source] = .loading }
+        continueResearch()
         recompute()
+        updateActivity()
+    }
+
+    /// Reads in depth every wanted outlet that was not yet.
+    private func continueResearch() {
+        guard isResearchOn, !isStarting, dateQuery == nil else { return }
+        run(targets.filter { !researched.contains($0) }, pages: Self.deepPages, isDeep: true, purpose: .research)
+    }
+
+    private func stopRuns(where matches: (Run) -> Bool = { _ in true }) {
+        for (id, run) in runs where matches(run) {
+            run.task?.cancel()
+            if let task = run.task { stopping.append(task) }
+            runs[id] = nil
+            for source in run.sources {
+                guard var status = sourceProgress[source], status.state == .loading else { continue }
+                status.state = status.pagesFetched > 0 ? .hasMore : .idle
+                sourceProgress[source] = status
+            }
+        }
+    }
+
+    /// The "Cercetare profundă" switch.
+    func setResearch(_ isOn: Bool) {
+        guard isOn != isResearchOn else { return }
+        researchChoice = isOn
+        if isOn {
+            researched = []
+            continueResearch()
+        } else {
+            stopRuns { $0.isDeep }
+        }
+        updateActivity()
+    }
+
+    /// "Oprește" on the progress line. What was found stays, and every outlet can go on later.
+    func stopReading() {
+        task?.cancel()
+        task = nil
+        isStarting = false
+        stopRuns()
+        if isResearchOn { researchChoice = false }
+        for source in NewsSource.allCases where sourceStatuses[source] == .loading { sourceStatuses[source] = nil }
+        updateActivity()
+    }
+
+    /// "Reîncearcă" on one outlet: the page that failed, then onwards.
+    func retry(_ source: NewsSource) {
+        if dateQuery != nil {
+            retryDay(source)
+        } else {
+            run([source], pages: isResearchOn ? Self.deepPages : Self.quickPages, isDeep: isResearchOn, purpose: isResearchOn ? .research : .search)
+        }
+    }
+
+    /// "Încarcă articole mai vechi": the next local matches plus the next pages of every wanted
+    /// outlet, from exactly where each one stopped.
+    func loadMore() {
+        guard canLoadMore, !isLoadingMore else { return }
+        guard dateQuery == nil else {
+            visibleLimit += Self.datePageSize
+            recompute(now: true)
+            return
+        }
+        undecidedLeft += Self.undecidedStep
+        if localHasMore, let store {
+            localHasMore = false
+            let query = everyOutlet, generation = generation, offset = localOffset
+            Task { [weak self] in
+                let hits = await store.searchIndex(query, limit: Self.localPageSize, offset: offset)
+                guard let self, generation == self.generation, query.videoOnly == self.query.videoOnly else { return }
+                self.add(hits)
+                self.recompute(now: true)
+            }
+        }
+        run(targets, pages: Self.olderPages, isDeep: true, purpose: .older)
+        hydrate()
+    }
+
+    private func updateActivity() {
+        let isDayLoading = dateQuery != nil && task != nil
+        isSearchingRemote = isStarting || !runs.isEmpty || isDayLoading
+        isResearching = runs.values.contains { $0.isDeep }
+        isLoadingMore = runs.values.contains { $0.purpose == .older }
+        guard dateQuery == nil else {
+            remoteFinished = !isSearchingRemote
+            return
+        }
+        remoteFinished = !query.isEmpty && !isSearchingRemote
+        canLoadMore = !query.isEmpty && (localHasMore || targets.contains { ledger.status($0).state == .hasMore }
+            || outcome.undecided.contains { !readIDs.contains($0.id) })
+    }
+
+    // MARK: Date archive
+
+    /// The day's cached articles at once, then every outlet's archive for that day, streamed outlet
+    /// by outlet. Everything found is indexed locally.
+    private func startDay(_ date: DateQuery) {
+        guard !isSuspended else {
+            mustStartAgain = true
+            return
+        }
+        for source in NewsSource.allCases { sourceStatuses[source] = .loading }
         let generation = generation
         task = Task { [weak self, store, dateService] in
-            guard let self else { return }
-            let local: [Article]
+            let known: [Article]
             if let store {
-                local = await store.articles(on: date.day)
+                known = await store.articles(on: date.day)
             } else {
-                local = DateArchiveProvider.filter(self.fallbackArticles(), to: date.day)
+                known = DateArchiveProvider.filter(self?.fallbackArticles() ?? [], to: date.day)
             }
-            guard !Task.isCancelled else { return }
-            self.local = local
-            self.recompute()
+            guard !Task.isCancelled, generation == self?.generation else { return }
+            for article in known { self?.merge(article) }
+            self?.recompute(now: true)
 
             // Short debounce so stepping or typing through dates does not fire every request.
             try? await Task.sleep(for: .milliseconds(300))
@@ -411,15 +536,13 @@ final class SearchModel {
             let result = await dateService.articles(on: date.day) { [weak self] update in
                 await self?.ingestDay(update, generation: generation)
             }
-            guard !Task.isCancelled, generation == self.generation else { return }
-            self.remote = SearchMatcher.merge(local: self.remote, remote: result.articles)
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
+            result.articles.forEach(self.merge)
             self.sourceStatuses = result.statuses
-            self.failedSources = Set(result.statuses.compactMap { $0.value.isFailure ? $0.key : nil })
-            self.isSearchingRemote = false
-            self.remoteFinished = true
-            self.recompute()
-            let found = result.articles
-            Task { [store] in await store?.storeDayArchive(found) }
+            self.task = nil
+            self.updateActivity()
+            self.recompute(now: true)
+            await store?.storeDayArchive(result.articles)
         }
     }
 
@@ -427,244 +550,216 @@ final class SearchModel {
     private func ingestDay(_ update: DateArchiveUpdate, generation: Int) {
         guard generation == self.generation, dateQuery != nil else { return }
         sourceStatuses[update.source] = update.status
-        if update.status.isFailure { failedSources.insert(update.source) } else { failedSources.remove(update.source) }
         guard !update.articles.isEmpty else { return }
-        remote = SearchMatcher.merge(local: remote, remote: update.articles)
+        update.articles.forEach(merge)
         recompute()
     }
 
-    /// "Reîncearcă" for one outlet of the date archive.
-    func retryDay(_ source: NewsSource) {
+    private func retryDay(_ source: NewsSource) {
         guard let date = dateQuery else { return }
         let generation = generation
         sourceStatuses[source] = .loading
-        failedSources.remove(source)
-        retryTasks[source]?.cancel()
-        retryTasks[source] = Task { [weak self, store, dateService, hydrator] in
+        dayRetries[source]?.cancel()
+        dayRetries[source] = Task { [weak self, store, dateService, hydrator] in
             await hydrator.reset()
             let result = await dateService.articles(on: date.day, sources: [source]) { [weak self] update in
                 await self?.ingestDay(update, generation: generation)
             }
-            guard let self, generation == self.generation else { return }
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
             if let status = result.statuses[source] { self.sourceStatuses[source] = status }
-            self.retryTasks[source] = nil
-            let found = result.articles
-            Task { [store] in await store?.storeDayArchive(found) }
+            self.dayRetries[source] = nil
+            await store?.storeDayArchive(result.articles)
         }
     }
 
-    // MARK: Hydration (real headlines and bylines for the rows on screen)
+    // MARK: App idle
 
-    /// Bylines are always hydrated for visible rows; Low Power Mode never changes that.
-    private var wantsAuthors: Bool { true }
-
-    /// Whether a row still needs its page read: missing headline, date, byline or thumbnail, or
-    /// (keyword search) a remote hit whose relevance is not confirmed yet.
-    private func needsPage(_ article: Article, authors: Bool) -> Bool {
-        if ArticleHydrator.needsHydration(article, authors: authors) { return true }
-        return dateQuery == nil && !confirmedIDs.contains(article.id) && !Self.matchesOwnFields(article, query: query)
-    }
-
-    /// A row scrolled into view: hydrate it too (coalesced), so every displayed row gets its
-    /// exact date and byline before it is clicked.
-    func rowAppeared(_ article: Article) {
-        guard !isSuspended, !queuedIDs.contains(article.id), needsPage(article, authors: wantsAuthors) else { return }
-        appearedBuffer.append(article)
-        guard appearedTask == nil else { return }
-        appearedTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard let self, !Task.isCancelled else { return }
-            let batch = self.appearedBuffer
-            self.appearedBuffer = []
-            self.appearedTask = nil
-            self.scheduleHydration(extra: batch)
-        }
-    }
-
-    /// Debounced: hydrates the first rows of the results (and rows that scrolled into view);
-    /// for "date + reporter" or author searches also the day's / results' authorless rows so a
-    /// byline match is never missed.
-    private func scheduleHydration(extra: [Article] = []) {
+    /// No window is visible: every request in flight stops at once. What is shown stays, and each
+    /// outlet remembers where it was.
+    func suspendForIdle() {
         guard !isSuspended else { return }
-        let authors = wantsAuthors
-        let shown = dateQuery == nil ? results.prefix(Self.hydrationBatch) : results.prefix(visibleLimit)
-        var candidates = (Array(shown) + extra).filter { needsPage($0, authors: authors) && !queuedIDs.contains($0.id) }
-        if let date = dateQuery, date.hasKeywords || query.mode == .author {
-            // The keyword may be a reporter's name that only the page knows.
-            let day = SearchMatcher.merge(local: local, remote: remote)
-                .filter { $0.author == nil && (query.sources.isEmpty || query.sources.contains($0.source)) }
-                .sorted { $0.publishedAt > $1.publishedAt }
-            candidates += day.prefix(150).filter { !hydratingIDs.contains($0.id) }
-        } else if dateQuery == nil, query.mode == .author {
-            candidates += remote.filter { $0.author == nil && !hydratingIDs.contains($0.id) }.prefix(60)
+        isSuspended = true
+        if isStarting || (dateQuery != nil && task != nil) || !dayRetries.isEmpty { mustStartAgain = true }
+        task?.cancel()
+        task = nil
+        isStarting = false
+        for task in dayRetries.values { task.cancel() }
+        dayRetries = [:]
+        pausedRuns += runs.values.map { Run(sources: $0.sources, pages: $0.pages, isDeep: $0.isDeep, purpose: $0.purpose) }
+        stopRuns()
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        appeared = []
+        // Unfinished rows become eligible again.
+        queuedIDs.subtract(hydratingIDs.subtracting(readIDs))
+        if !hydratingIDs.isEmpty { hydratingIDs = [] }
+        updateActivity()
+    }
+
+    /// A window is visible again: every outlet goes on from where it was.
+    func resumeAfterIdle() {
+        guard isSuspended else { return }
+        isSuspended = false
+        guard !query.isEmpty else { return }
+        let paused = pausedRuns
+        pausedRuns = []
+        if mustStartAgain {
+            mustStartAgain = false
+            if let dateQuery { startDay(dateQuery) } else { startSearch() }
+        } else {
+            for run in paused { self.run(run.sources, pages: run.pages, isDeep: run.isDeep, purpose: run.purpose) }
         }
-        var seen = Set<String>()
-        candidates = candidates.filter { seen.insert($0.id).inserted && !queuedIDs.contains($0.id) }
-        guard !candidates.isEmpty else { return }
-        queuedIDs.formUnion(candidates.map(\.id))
-        hydratingIDs.formUnion(candidates.map(\.id))
+        updateActivity()
+        hydrate()
+    }
+
+    // MARK: Hydration (real headlines, dates, bylines and videos)
+
+    /// Whether a shown row still needs its page read: a missing fact, or an outlet's hit whose
+    /// relevance is not confirmed yet.
+    private func needsPage(_ article: Article) -> Bool {
+        guard !queuedIDs.contains(article.id) else { return false }
+        if ArticleHydrator.needsHydration(article, authors: true) { return true }
+        return dateQuery == nil && !localIDs.contains(article.id) && !confirmedIDs.contains(article.id)
+            && !SearchMatcher.matchesWords(article, query: query.wordsOnly)
+    }
+
+    /// A row scrolled into view: hydrate it too, so every displayed row gets its exact date and
+    /// byline before it is clicked.
+    func rowAppeared(_ article: Article) {
+        guard !isSuspended, needsPage(article) else { return }
+        appeared.append(article)
+        hydrate()
+    }
+
+    /// Rows just scrolled to, then the first rows, then hidden stories only their page can place.
+    private func nextHydrationBatch() -> [Article] {
+        let shown = results.prefix(Self.hydrationDepth).filter(needsPage)
+        var batch: [Article] = [], ids = Set<String>()
+        for article in appeared + shown where needsPage(article) && ids.insert(article.id).inserted { batch.append(article) }
+        appeared = []
+        batch = Array(batch.prefix(Self.hydrationDepth))
+        for article in outcome.undecided where batch.count < 24 && undecidedLeft > 0 {
+            guard !queuedIDs.contains(article.id), ids.insert(article.id).inserted else { continue }
+            batch.append(article)
+            undecidedLeft -= 1
+        }
+        queuedIDs.formUnion(ids)
+        return batch
+    }
+
+    private func hydrate() {
+        guard !isSuspended, !query.isEmpty, hydrationTask == nil else { return }
         let generation = generation
-        let previous = hydrationTasks.last
-        // Keyword searches check each hit against the query once its page is read.
-        var relevance: SearchQuery? = nil
-        if dateQuery == nil {
-            var unfiltered = query
-            unfiltered.sources = []
-            relevance = unfiltered
-        }
-        let localIDs = Set(local.map(\.id))
-        let task = Task { [weak self, hydrator, store] in
-            // Let the previous batch finish its in-flight pages instead of restarting them.
-            await previous?.value
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            await hydrator.hydrate(candidates, authors: authors, relevance: relevance) { [weak self] result in
-                // Remote-only hits whose own page never mentions the query are sidebar junk.
-                if result.mentionsQuery == false, !localIDs.contains(result.article.id) {
-                    await self?.evict(result.article.id, generation: generation)
+        hydrationTask = Task { [weak self, hydrator, store] in
+            // Rows that scroll by together are read together.
+            try? await Task.sleep(for: .milliseconds(200))
+            while !Task.isCancelled, let self, generation == self.generation {
+                let batch = self.nextHydrationBatch()
+                guard !batch.isEmpty else {
+                    self.hydrationTask = nil
+                    // Stories whose page was not read yet wait for "Încarcă articole mai vechi".
+                    self.updateActivity()
                     return
                 }
-                // Date, byline, headline and thumbnail persisted together (index, feed cache, bylines).
-                let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
-                await self?.applyHydrated(result.article, authors: stored, generation: generation)
+                self.hydratingIDs.formUnion(batch.map(\.id))
+                // Keyword searches check each hit against the query once its page is read.
+                let relevance = self.dateQuery == nil ? self.query.wordsOnly : nil
+                let unread = await hydrator.hydrate(batch, authors: true, images: self.query.videoOnly || self.query.period != .allTime,
+                                       relevance: relevance) { [weak self] result in
+                    if result.mentionsQuery == false, await self?.evict(result.article.id, generation: generation) == true { return }
+                    // Date, byline, headline, thumbnail and video persisted together.
+                    let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
+                    await self?.applyHydrated(result.article, authors: stored, generation: generation)
+                }
+                guard !Task.isCancelled, generation == self.generation else { return }
+                self.readIDs.formUnion(batch.map(\.id))
+                self.recompute()
+                // Nothing loads any more (offline, or the site wants a pause): no point in going on.
+                if unread.count == batch.count { self.undecidedLeft = 0 }
             }
-            // A pause (app idle) already made unfinished rows eligible again.
-            guard !Task.isCancelled else { return }
-            self?.finishHydration(candidates.map(\.id), generation: generation)
         }
-        hydrationTasks.append(task)
     }
 
     private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {
         guard generation == self.generation else { return }
         confirmedIDs.insert(article.id)
-        remote = SearchMatcher.merge(local: [article], remote: remote)
-        local = local.map { $0.id == article.id ? $0.merged(with: article) : $0 }
-        hydratingIDs.remove(article.id)
-        recompute(hydrate: false)
-        let date: VerifiedDate? = article.hasVerifiedDate
-            ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil
-        onDatesFound?([article.id: date])
+        pool[article.id] = pool[article.id].map { article.merged(with: $0) } ?? article
+        readIDs.insert(article.id)
+        recompute()
+        onDatesFound?([article.id: article.hasVerifiedDate
+            ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil])
         var bylines = authors
         if bylines.isEmpty, let author = article.author { bylines[article.id] = author }
         if !bylines.isEmpty { onAuthorsFound?(bylines) }
     }
 
-    /// A false positive: dropped from this query's results and never stored for it.
-    private func evict(_ id: String, generation: Int) {
-        guard generation == self.generation else { return }
+    /// An outlet's hit whose own page never mentions the query (sidebar junk): dropped from this
+    /// search and never stored for it. Local matches stay.
+    private func evict(_ id: String, generation: Int) -> Bool {
+        guard generation == self.generation else { return true }
+        guard !localIDs.contains(id) else { return false }
         evictedIDs.insert(id)
-        remote.removeAll { $0.id == id }
-        hydratingIDs.remove(id)
-        recompute(hydrate: false)
+        pool[id] = nil
+        readIDs.insert(id)
+        recompute()
+        return true
     }
 
     /// Dates verified elsewhere (feed enrichment, Reader): rows here show them at once.
     func applyDates(_ found: [String: VerifiedDate]) {
-        guard !found.isEmpty, !query.isEmpty else { return }
-        let touches = remote.contains { found[$0.id] != nil } || local.contains { found[$0.id] != nil }
-        guard touches else { return }
-        let update: (Article) -> Article = { article in
-            found[article.id].map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
-        }
-        remote = remote.map(update)
-        local = local.map(update)
-        recompute(hydrate: false)
-    }
-
-    private func finishHydration(_ ids: [String], generation: Int) {
-        guard generation == self.generation else { return }
-        hydratingIDs.subtract(ids)
-    }
-
-    /// "Încarcă mai multe rezultate": the next local index page plus one more page from every
-    /// outlet that still has more.
-    func loadMore() {
-        if dateQuery != nil {
-            guard canLoadMore else { return }
-            visibleLimit += Self.datePageSize
-            recompute()
-            return
-        }
-        guard canLoadMore, !isLoadingMore, !isDeepScanning else { return }
-        isLoadingMore = true
-        var allSources = query
-        allSources.sources = []
-        let query = allSources, generation = generation, offset = localOffset, start = ledger
-        let wantsLocal = localHasMore
-        let sources = NewsSource.allCases.filter(sourcesWithMore.contains)
-        moreTask = Task { [weak self, store, service] in
-            if wantsLocal, let store {
-                let hits = await store.searchIndex(query, limit: Self.localPageSize, offset: offset)
-                guard !Task.isCancelled, let self, generation == self.generation else { return }
-                self.applyLocal(hits, append: true)
-                self.recompute()
-            }
-            var ledger = start
-            if !sources.isEmpty {
-                ledger = await service.harvest(query, sources: sources, ledger: start, maxPages: 1) { [weak self] update in
-                    await self?.ingest(update, generation: generation)
-                }
-            }
-            // A newer query (restart) bumps the generation and cancels this task.
-            guard !Task.isCancelled, let self, generation == self.generation, self.dateQuery == nil else { return }
-            self.finishHarvest(ledger)
-            self.isLoadingMore = false
-        }
-    }
-
-    private func recompute(hydrate: Bool = true) {
-        defer { if hydrate { scheduleHydrationIfIdle() } }
-        if let dateQuery {
-            recomputeDateArchive(dateQuery)
-            return
-        }
-        // Outlets matched "Toate" server-side (often on body text); title/author modes are strict.
-        let modeRemote = query.mode == .all ? remote : remote.filter { article in
-            var unfiltered = query
-            unfiltered.sources = []
-            return SearchMatcher.matches(article, query: unfiltered)
-        }
-        let everything = SearchMatcher.merge(local: local, remote: modeRemote)
-        var counts: [NewsSource: Int] = [:]
-        for article in everything { counts[article.source, default: 0] += 1 }
-        countsBySource = counts
-        totalAcrossSources = everything.count
-        let filtered = query.sources.isEmpty ? everything : everything.filter { query.sources.contains($0.source) }
-        results = SearchMatcher.sorted(filtered, query: query)
-    }
-
-    /// Starts hydration for rows that need it unless a batch is already queued for them.
-    private func scheduleHydrationIfIdle() {
         guard !query.isEmpty else { return }
-        scheduleHydration()
+        var isChanged = false
+        for (id, date) in found {
+            guard let article = pool[id], article.publishedAt != date.date || article.datePrecision != date.precision else { continue }
+            pool[id] = article.withVerifiedDate(date.date, precision: date.precision)
+            isChanged = true
+        }
+        if isChanged { recompute() }
     }
 
-    private func recomputeDateArchive(_ date: DateQuery) {
-        let keywordQuery = SearchQuery(text: date.keywords, mode: query.mode, sort: query.sort, sources: [])
-        let day = SearchMatcher.merge(local: local, remote: remote).filter { article in
-            !date.hasKeywords || SearchMatcher.matches(article, query: keywordQuery)
+    // MARK: Results
+
+    /// Filters, counts and sorts everything found, off the main actor. Arriving pages are gathered
+    /// for a moment, and wait for the end of a scroll; what the user clicked is applied at once.
+    private func recompute(now: Bool = false) {
+        guard !query.isEmpty else { return }
+        if now {
+            recomputeTask?.cancel()
+            recomputeTask = nil
         }
-        // Chip counts: every outlet, independent of the selected chip.
-        var counts: [NewsSource: Int] = [:]
-        for article in day { counts[article.source, default: 0] += 1 }
-        countsBySource = counts
-        totalAcrossSources = day.count
-        let merged = day.filter { query.sources.isEmpty || query.sources.contains($0.source) }
-        let sorted: [Article]
-        switch query.sort {
-        case .oldest: sorted = merged.sorted { ($0.publishedAt, $0.id) < ($1.publishedAt, $1.id) }
-        case .newest: sorted = merged.sorted { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
-        case .relevance:
-            sorted = date.hasKeywords ? SearchMatcher.sorted(merged, query: keywordQuery)
-                : merged.sorted { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
+        guard recomputeTask == nil else { return }
+        recomputeTask = Task { [weak self] in
+            if !now {
+                try? await Task.sleep(for: .milliseconds(150))
+                await self?.waitForRest()
+            }
+            guard !Task.isCancelled, let self else { return }
+            // Whatever arrives from here on asks for another pass.
+            self.recomputeTask = nil
+            self.recomputeCount += 1
+            let count = self.recomputeCount
+            var query = self.query
+            var checksWords = false
+            if let date = self.dateQuery {
+                query.text = date.keywords
+                if !date.hasKeywords { query.mode = .all }
+                query.period = .customRange(from: date.day, to: date.day)
+                checksWords = date.hasKeywords
+            }
+            let found = Array(self.pool.values), local = self.dateQuery == nil ? self.localIDs : []
+            let outcome = await ArchiveResults.built(found, local: local, query: query, checksWords: checksWords)
+            guard count == self.recomputeCount else { return }
+            self.show(outcome)
         }
-        totalCount = sorted.count
-        results = Array(sorted.prefix(visibleLimit))
-        canLoadMore = sorted.count > visibleLimit
     }
 
-    private func searchFallback(_ query: SearchQuery) -> [Article] {
-        SearchMatcher.sorted(fallbackArticles().filter { SearchMatcher.matches($0, query: query) }, query: query)
+    private func show(_ outcome: ArchiveResults) {
+        self.outcome = outcome
+        let shown = dateQuery == nil ? outcome.articles : Array(outcome.articles.prefix(visibleLimit))
+        if shown != results { results = shown }
+        if dateQuery != nil { canLoadMore = outcome.articles.count > visibleLimit } else { updateActivity() }
+        if !readIDs.isDisjoint(with: hydratingIDs) { hydratingIDs.subtract(readIDs) }
+        hydrate()
     }
 }

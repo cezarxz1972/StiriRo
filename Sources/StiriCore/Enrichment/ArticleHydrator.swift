@@ -11,6 +11,8 @@ public struct PageMetadata: Sendable, Equatable {
     public var modifiedAt: Date?
     public var imageURL: URL?
     public var author: String?
+    /// The page's own video; nil when the page could not be judged.
+    public var video: VideoFacts?
 }
 
 /// Regex-only reader of an article page's metadata: `og:title` / `<title>`, `og:description`,
@@ -33,6 +35,7 @@ public enum PageMetadataParser {
         // Never a store badge, logo or placeholder as the thumbnail.
         metadata.imageURL = ThumbnailExtractor.pageImage(head: head, tags: tags, baseURL: url)
         metadata.author = AuthorExtractor.author(html: html, url: url)
+        metadata.video = VideoProbe.facts(html: html, url: url)
         return metadata
     }
 
@@ -158,42 +161,57 @@ public actor ArticleHydrator {
     /// Reads the pages of `articles` in order (4 at once, 6 s each). Without `relevance`, only rows
     /// that `needsHydration`; with it, every given row is read once for that query and the result
     /// says whether the article really mentions it (search false-positive eviction).
+    /// Returns the ids whose page did not load (they may be asked for again).
+    @discardableResult
     public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?,
-                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async {
+                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async -> Set<String> {
         let key = relevance.map { "|" + SearchMatcher.terms($0.text).joined(separator: " ") + "|\($0.mode)" } ?? ""
         var seen = Set<String>()
         let queue = articles.filter { article in
             (relevance != nil || Self.needsHydration(article, authors: authors, images: images))
                 && !attempted.contains(article.id + key) && seen.insert(article.id).inserted
         }
-        guard !queue.isEmpty else { return }
+        guard !queue.isEmpty else { return [] }
         for article in queue { attempted.insert(article.id + key) }
         let client = client, timeout = perArticleTimeout
-        await withTaskGroup(of: HydrationResult?.self) { group in
+        var unread = Set(queue.map(\.id))
+        await withTaskGroup(of: (String, HydrationResult?).self) { group in
             var iterator = queue.makeIterator()
             func addNext() {
                 guard let article = iterator.next() else { return }
                 group.addTask {
-                    guard !Task.isCancelled else { return nil }
+                    guard !Task.isCancelled else { return (article.id, nil) }
                     let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
-                    guard let data = data ?? nil, !data.isEmpty else { return nil }
+                    guard let data = data ?? nil, !data.isEmpty else { return (article.id, nil) }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-                    return Self.result(html: html, for: article, relevance: relevance)
+                    return (article.id, Self.result(html: html, for: article, relevance: relevance))
                 }
             }
             for _ in 0..<maxConcurrent { addNext() }
-            while let result = await group.next() {
-                if let result { await onResult(result) }
+            while let (id, result) = await group.next() {
+                if let result {
+                    unread.remove(id)
+                    await onResult(result)
+                }
                 if Task.isCancelled { group.cancelAll(); break }
                 addNext()
             }
         }
+        // Pages a cancelled pass never read are read next time.
+        if Task.isCancelled { attempted.subtract(unread.map { $0 + key }) }
+        return unread
     }
 
     /// Applies one fetched page to its row (and checks relevance when asked). Pure; tests use it.
     public static func result(html: String, for article: Article, relevance: SearchQuery?) -> HydrationResult {
         let metadata = PageMetadataParser.parse(html: html, url: article.url)
-        let updated = apply(metadata, to: article)
+        var updated = apply(metadata, to: article)
+        // An author archive lists the story under this journalist: a page signed by someone else
+        // (co-authors, the editor on duty) does not undo that.
+        if let relevance, relevance.mode == .author, let known = article.author,
+           AuthorQueryResolver.matches(known, query: relevance.text), !AuthorQueryResolver.matches(updated.author, query: relevance.text) {
+            updated.author = [known, updated.author.flatMap { AuthorNormalizer.isDesk($0) ? nil : $0 }].compactMap { $0 }.joined(separator: ", ")
+        }
         var mentions: Bool?
         if let relevance {
             mentions = RelevanceCheck.mentions(updated, pageText: PageMetadataParser.ownText(html: html, metadata: metadata), query: relevance)
@@ -235,7 +253,8 @@ public actor ArticleHydrator {
             rawCategory: article.rawCategory, isNoise: NoiseFilter.isNoise(title: title, rawCategory: article.rawCategory, url: article.url),
             author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
             contentUpdatedAt: article.contentUpdatedAt, datePrecision: precision, bodyUpdatedAt: article.bodyUpdatedAt,
-            outletUpdatedAt: article.outletUpdatedAt).withOutletUpdate(metadata.modifiedAt)
+            outletUpdatedAt: article.outletUpdatedAt, hasVideo: article.hasVideo, videoDuration: article.videoDuration,
+            videoURL: article.videoURL).withOutletUpdate(metadata.modifiedAt).withVideo(metadata.video)
         updated = updated.withAuthor(metadata.author)
         return updated
     }
@@ -248,9 +267,8 @@ public actor ArticleHydrator {
 /// (diacritics and case ignored, word prefixes like the search itself).
 public enum RelevanceCheck {
     public static func mentions(_ article: Article, pageText: String, query: SearchQuery) -> Bool {
-        var unfiltered = query
-        unfiltered.sources = []
-        // "Autor" / "După titlu": only that field counts; "Toate": any field or the body.
+        let unfiltered = query.wordsOnly
+        // "Autori" / "După titlu": only that field counts; "Toate": any field or the body.
         if query.mode != .all { return SearchMatcher.matches(article, query: unfiltered) }
         if SearchMatcher.matches(article, query: SearchQuery(text: query.text, mode: .all, sort: query.sort, sources: [])) {
             return true

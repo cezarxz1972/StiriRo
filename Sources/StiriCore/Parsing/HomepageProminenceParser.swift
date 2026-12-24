@@ -24,8 +24,12 @@ public enum HomepageProminenceParser {
     }
 
     /// Regex whose first capture is an article URL (absolute or site-relative) for the outlet.
-    static func articleLinkPattern(for source: NewsSource) -> Regex<(Substring, Substring)>? {
+    /// - Parameter allSections: also sections kept off the news feed (Digi24's `/magazin/`), which
+    ///   an author page or a search lists like any other story.
+    static func articleLinkPattern(for source: NewsSource, allSections: Bool = false) -> Regex<(Substring, Substring)>? {
         switch source {
+        case .digi24 where allSections:
+            /href="((?:https:\/\/www\.digi24\.ro)?\/(?:stiri|magazin|fara-categorie|special|opinii)\/[^"#?]+-\d{6,})"/
         case .digi24:
             // Article URLs end in a numeric id: /stiri/actualitate/...-4077061
             /href="((?:https:\/\/www\.digi24\.ro)?\/stiri\/[^"#?]+-\d{6,})"/

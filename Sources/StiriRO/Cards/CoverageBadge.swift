@@ -107,12 +107,22 @@ struct CoverageList: View {
             }
             ForEach(comparison.rows) { row in
                 HStack(alignment: .top, spacing: 4) {
-                    Button {
-                        onSelect(row.article)
-                    } label: {
-                        ComparisonRow(row: row, age: RomanianDate.relative(model.publishedDate(for: row.article)))
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button {
+                            onSelect(row.article)
+                        } label: {
+                            ComparisonRow(row: row, age: RomanianDate.relative(model.publishedDate(for: row.article)))
+                        }
+                        .buttonStyle(CoverageRowStyle())
+                        if let author = row.author {
+                            AuthorLink(name: author)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 6)
+                        }
                     }
-                    .buttonStyle(CoverageRowStyle())
                     if let onCompare, row.id != currentID {
                         Button("Compară alături", systemImage: "rectangle.split.2x1") { onCompare(row.article) }
                             .labelStyle(.iconOnly)
@@ -169,12 +179,6 @@ private struct ComparisonRow: View {
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-            if let author = row.author {
-                Text(author)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
             if row.badge != nil || row.wordText != nil {
                 HStack(spacing: 8) {
                     if let words = row.wordText { Text(words) }

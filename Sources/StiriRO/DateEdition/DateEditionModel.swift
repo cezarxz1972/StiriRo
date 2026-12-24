@@ -62,11 +62,21 @@ final class DateEditionModel {
 
     @ObservationIgnored private var isSuspended = false
 
-    /// App went idle: lead hydration stops at once (cards already patched stay); leads not read
-    /// yet are read on restore. The day's archive load itself is bounded (12 s) and kept.
+    /// The day's archives were still loading when the app went idle.
+    @ObservationIgnored private var mustLoadAgain = false
+
+    /// App went idle: the day's archives and lead hydration stop at once (what is shown stays) and
+    /// go on when a window is visible again.
     func suspendForIdle() {
         guard !isSuspended else { return }
         isSuspended = true
+        if isLoading || !retryTasks.isEmpty {
+            mustLoadAgain = true
+            task?.cancel()
+            task = nil
+            for task in retryTasks.values { task.cancel() }
+            retryTasks = [:]
+        }
         hydrationTask?.cancel()
         hydrationTask = nil
         hydrated.subtract(hydrating)
@@ -76,6 +86,8 @@ final class DateEditionModel {
     func resumeAfterIdle() {
         guard isSuspended else { return }
         isSuspended = false
+        if mustLoadAgain, let day { readArchives(day) }
+        mustLoadAgain = false
         scheduleHydration()
     }
 
@@ -139,11 +151,16 @@ final class DateEditionModel {
     private func load(_ day: CalendarDay) {
         cancelAll()
         generation += 1
-        let generation = generation
         articles = []
         stories = []
         counts = [:]
         hydrated = []
+        mustLoadAgain = false
+        readArchives(day)
+    }
+
+    private func readArchives(_ day: CalendarDay) {
+        let generation = generation
         statuses = Dictionary(uniqueKeysWithValues: NewsSource.allCases.map { ($0, SourceArchiveStatus.loading) })
         isLoading = true
         task = Task { [weak self, store, archive] in

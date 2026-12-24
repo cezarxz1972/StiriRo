@@ -86,7 +86,15 @@ public struct HTTPClient: Sendable {
     final class RedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            // stirileprotv.ro never leads to protv.md: the redirect is not followed and the request
+            // fails with its 3xx code.
+            guard !Self.leavesProTV(to: request.url, from: response.url) else { return completionHandler(nil) }
             completionHandler(Self.secured(request, from: response.url))
+        }
+
+        static func leavesProTV(to target: URL?, from origin: URL?) -> Bool {
+            guard let target, ProTVArchiveService.isForeign(host: target.host()) else { return false }
+            return !ProTVArchiveService.isForeign(host: origin?.host())
         }
 
         static func secured(_ request: URLRequest, from origin: URL?) -> URLRequest {

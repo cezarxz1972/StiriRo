@@ -9,7 +9,7 @@ public struct SearchQuery: Hashable, Sendable {
             switch self {
             case .all: "Toate"
             case .title: "După titlu"
-            case .author: "După autor"
+            case .author: "Autori"
             }
         }
     }
@@ -31,13 +31,23 @@ public struct SearchQuery: Hashable, Sendable {
     public var sort: Sort
     /// Empty means "Toate sursele".
     public var sources: Set<NewsSource>
+    /// Publication period ("Oricând" by default).
+    public var period: ArchiveDateFilter
+    /// "Doar video": only articles whose page carries a video.
+    public var videoOnly: Bool
 
-    public init(text: String, mode: MatchMode = .all, sort: Sort = .relevance, sources: Set<NewsSource> = []) {
+    public init(text: String, mode: MatchMode = .all, sort: Sort = .relevance, sources: Set<NewsSource> = [],
+                period: ArchiveDateFilter = .allTime, videoOnly: Bool = false) {
         self.text = text
         self.mode = mode
         self.sort = sort
         self.sources = sources
+        self.period = period
+        self.videoOnly = videoOnly
     }
+
+    /// The words and match mode alone: whether an article is about the query, whatever the filters.
+    public var wordsOnly: SearchQuery { SearchQuery(text: text, mode: mode, sort: sort) }
 
     public var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var isEmpty: Bool { trimmed.isEmpty }
@@ -59,7 +69,19 @@ public enum SearchMatcher {
     }
 
     public static func matches(_ article: Article, query: SearchQuery) -> Bool {
+        guard passesFilters(article, query: query) else { return false }
+        return matchesWords(article, query: query)
+    }
+
+    /// Outlet, period and "Doar video" (an unknown date is in no period but "Oricând").
+    public static func passesFilters(_ article: Article, query: SearchQuery) -> Bool {
         guard query.sources.isEmpty || query.sources.contains(article.source) else { return false }
+        guard query.period == .allTime || (article.hasVerifiedDate && query.period.contains(article.publishedAt)) else { return false }
+        return !query.videoOnly || article.showsVideo
+    }
+
+    /// Every query word, whatever the filters say.
+    public static func matchesWords(_ article: Article, query: SearchQuery) -> Bool {
         let terms = terms(query.text)
         guard !terms.isEmpty else { return false }
         let words = fields(article, mode: query.mode).split(separator: " ")

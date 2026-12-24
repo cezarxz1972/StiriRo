@@ -65,6 +65,13 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// `modified`, Digi24's feed date). Never the publication time: `publishedAt` stays the
     /// moment the story first appeared. Optional so older caches decode.
     public var outletUpdatedAt: Date?
+    /// Whether the article's own page carries a video: nil until the page (or a video sitemap) was
+    /// read. Optional so older caches decode.
+    public var hasVideo: Bool?
+    /// Length of that video in seconds, when the page gives it.
+    public var videoDuration: TimeInterval?
+    /// Direct stream or embeddable player of that video.
+    public var videoURL: URL?
 
     public init(
         id: String,
@@ -83,7 +90,10 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         contentUpdatedAt: Date? = nil,
         datePrecision: DatePrecision? = .second,
         bodyUpdatedAt: Date? = nil,
-        outletUpdatedAt: Date? = nil
+        outletUpdatedAt: Date? = nil,
+        hasVideo: Bool? = nil,
+        videoDuration: TimeInterval? = nil,
+        videoURL: URL? = nil
     ) {
         self.id = id
         self.source = source
@@ -102,6 +112,23 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.datePrecision = datePrecision
         self.bodyUpdatedAt = bodyUpdatedAt
         self.outletUpdatedAt = outletUpdatedAt
+        self.hasVideo = hasVideo
+        self.videoDuration = videoDuration
+        self.videoURL = videoURL
+    }
+
+    /// The article is known, or announces itself, to carry a video. What its page said wins over
+    /// the headline ("VIDEO" is sometimes printed on stories without one).
+    public var showsVideo: Bool { hasVideo ?? hasVideoHint }
+
+    /// Copy carrying what the page (or a video sitemap) says about the video. nil changes nothing.
+    public func withVideo(_ facts: VideoFacts?) -> Article {
+        guard let facts else { return self }
+        var copy = self
+        copy.hasVideo = facts.hasVideo
+        copy.videoDuration = facts.hasVideo ? facts.duration ?? videoDuration : nil
+        copy.videoURL = facts.hasVideo ? facts.url ?? videoURL : nil
+        return copy
     }
 
     /// Outlets touch a story in the first minutes (a photo, a typo): that is still publishing it.
@@ -179,6 +206,11 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             contentUpdatedAt: primary.contentUpdatedAt, datePrecision: primary.datePrecision,
             bodyUpdatedAt: primary.bodyUpdatedAt,
             outletUpdatedAt: [primary.outletUpdatedAt, secondary.outletUpdatedAt].compactMap { $0 }.max())
+        // The copy that knows about the video wins; "has one" beats "none seen".
+        let withVideo = [primary, secondary].first { $0.hasVideo == true } ?? [primary, secondary].first { $0.hasVideo != nil }
+        result.hasVideo = withVideo?.hasVideo
+        result.videoDuration = primary.videoDuration ?? secondary.videoDuration
+        result.videoURL = primary.videoURL ?? secondary.videoURL
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
         if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
             if secondary.hasVerifiedDate {

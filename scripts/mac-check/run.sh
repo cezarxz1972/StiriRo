@@ -149,6 +149,49 @@ if launch; then
   quit
 fi
 
+echo "Archive search…"
+if launch; then
+  sleep 20
+  # Outlets that also answer a data centre are enough here: this checks the app, not the outlets.
+  search() { ui key 40 cmd; sleep 1; ui key 0 cmd; ui write "$1"; sleep 1; ui key 36 }
+  search "paula herlo"; sleep 2
+  ui press "Autori"; sleep 45
+  shot 15-autori
+  ui dump > "$REPORT/ui-search-author.txt" 2>&1
+  check "căutarea după autor ajunge la ani trecuți" grep -qE "[0-9]+ (de )?articole · .*20(20|21|22|23|24|25) – " "$REPORT/ui-search-author.txt"
+  ui press "Toate"; sleep 1
+  search "klaus iohannis"
+  sleep 12
+  shot 10-cautare
+  ui dump > "$REPORT/ui-search.txt" 2>&1
+  check "filtrele căutării apar" eval 'ui exists "Doar video" && ui exists "Cercetare profundă" && ui exists "Oricând" && ui exists "Interval de date…"'
+  ui press "2022"
+  sleep 45
+  shot 11-cautare-2022
+  ui dump > "$REPORT/ui-search-year.txt" 2>&1
+  check "căutarea pe anul 2022 găsește știri din 2022" grep -qE "[0-9]+ (de )?(articole|articol) .*2022" "$REPORT/ui-search-year.txt"
+  memory "în timpul unei cercetări profunde" search
+  ui press "Doar video"; sleep 20
+  shot 12-doar-video
+  ui press "Doar video"; ui press "Interval de date…"; sleep 2
+  shot 13-interval
+  check "perioada se alege din calendar" ui exists "O singură zi"
+  ui press "Aplică"; sleep 2   # Escape would also end the search
+  ui press "Pe surse" || ui press "O sursă nu a răspuns" || ui press " surse nu au răspuns"; sleep 2
+  shot 14-pe-surse
+  ui click 60 92; sleep 1   # closes the popover
+  ui press "Oprește" >/dev/null 2>&1; sleep 5
+  # Minimised: the reading stops and the app rests.
+  search "guvern buget"; sleep 5
+  ui key 46 cmd; sleep 25
+  local_cpu() { ps -o cputime= -p "$PID" | awk -F'[:.]' '{ print ($1 * 60 + $2) * 100 + $3 }' }
+  BEFORE=$(local_cpu); sleep 30; AFTER=$(local_cpu)
+  say "- procesor cu fereastra minimizată în timpul unei căutări: $(( (AFTER - BEFORE) / 30.0 ))% în 30 s"
+  quit
+else
+  flunk "aplicația pornește pentru căutare"
+fi
+
 # Who allocated what is still in use. Recording the call stacks costs memory: no figures from here.
 echo "Call stacks…"
 MallocStackLogging=lite "$APP/Contents/MacOS/$PROCESS" >/dev/null 2>&1 &

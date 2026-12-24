@@ -270,6 +270,9 @@ public actor LatestWireService {
             case .wordpressJSON:
                 return (WordPressPostsParser.articles(from: data, source: source, now: now)
                     .map { WireCandidate(article: $0, precision: .second) }, "nicio știre găsită")
+            case .rss:
+                return (CustomFeedParser.articles(from: data, source: source, now: now).filter(\.hasVerifiedDate)
+                    .map { WireCandidate(article: $0, precision: .second) }, "nicio știre găsită")
             case .html:
                 // Only items that print a date belong on a chronological wire.
                 return (ArticleListingParser.items(html: FeedService.decode(data), source: source).compactMap { item in

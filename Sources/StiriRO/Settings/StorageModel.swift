@@ -71,7 +71,7 @@ final class StorageModel {
                 clear: { await StorageModel.clearWebKitCaches() }
             ),
             cacheRoot: URL.cachesDirectory.appending(path: "StiriRO", directoryHint: .isDirectory),
-            keepInCacheRoot: ["Images"]
+            keepInCacheRoot: ["Images", "Sitemaps"]
         )
     }
 
@@ -140,7 +140,7 @@ final class StorageModel {
         expandStatus = "Se pregătește…"
         let budget = limit.budget.databaseBytes
         expandTask = Task { [weak self] in
-            let service = DateArchiveService()
+            let service = DateArchiveService(sitemaps: SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory()))
             var added = 0
             var day = CalendarDay(containing: .now)
             for index in 0..<days {

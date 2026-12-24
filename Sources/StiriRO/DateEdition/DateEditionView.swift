@@ -248,7 +248,6 @@ struct EditionCoverageStrip: View {
 
     var body: some View {
         let edition = model.dateEdition
-        let layout = model.dateEditionLayout
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 Text(edition.isLoading ? "Se încarcă…" : "\(edition.totalCount) știri")

@@ -185,7 +185,7 @@ public enum DateArchiveProvider {
     /// Sitemaps also list section, tag and static pages; keep article-looking URLs only.
     static func isArticle(_ url: URL, source: NewsSource) -> Bool {
         let path = url.path()
-        guard path.count > 12 else { return false }
+        guard path.count > 12, !(source == .protv && ProTVArchiveService.isForeign(url)) else { return false }
         switch source {
         case .observator: return path.hasSuffix(".html")
         case .digi24, .kanald: return path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil

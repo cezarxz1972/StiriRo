@@ -9,6 +9,7 @@ import SwiftSoup
 ///    or, when the text is only initials ("M.I."), the name in the link's slug.
 /// 4. Agerpres credit line "AGERPRES/(AS - autor: Ion Pop, editor: Maria Nica, editor online: …)".
 /// 5. Source-specific HTML selectors, then generic ones (`[rel=author]`, `.author`).
+/// 6. When all of that names only the desk: the journalist named in the story (`SignOff`).
 ///
 /// A named journalist always wins over initials, and both over a desk byline ("Redacția
 /// Digi24", "agerpres.ro"), which is kept only as the last fallback.
@@ -27,7 +28,7 @@ public enum AuthorExtractor {
         let fast = jsonLDAuthors(html: html) + metaAuthors(html: html) + linkAuthors(html: html) + [agerpresCredit(html: html)]
         if let named = AuthorNormalizer.best(fast), !AuthorNormalizer.isDesk(named), !AuthorNormalizer.isInitials(named) { return named }
         let selectors = (try? SwiftSoup.parse(html, url.absoluteString)).map { selectorAuthors(document: $0, url: url) } ?? []
-        return AuthorNormalizer.best(fast + selectors)
+        return best(fast + selectors, html: html)
     }
 
     /// Same layers on an already parsed document (used by `ArticleExtractor`).
@@ -37,8 +38,15 @@ public enum AuthorExtractor {
         }
         let html = (try? document.outerHtml()) ?? ""
         let links = linkAuthors(html: html)
-        return AuthorNormalizer.best([structuredAuthor] + metas + links + [agerpresCredit(html: html)]
-            + selectorAuthors(document: document, url: url))
+        return best([structuredAuthor] + metas + links + [agerpresCredit(html: html)] + selectorAuthors(document: document, url: url),
+                    html: html)
+    }
+
+    /// The byline; when it is only the desk, the journalist the story itself names (`SignOff`).
+    private static func best(_ candidates: [String?], html: String) -> String? {
+        let byline = AuthorNormalizer.best(candidates)
+        if let byline, !AuthorNormalizer.isDesk(byline), !AuthorNormalizer.isInitials(byline) { return byline }
+        return SignOff.journalist(html: html) ?? byline
     }
 
     static let metaNames = ["author", "article:author", "dc.creator", "parsely-author", "sailthru.author", "cXenseParse:author"]

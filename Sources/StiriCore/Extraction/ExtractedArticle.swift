@@ -18,7 +18,7 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var formatVersion: Int?
 
     /// Bump when extraction output changes in a way cached articles should pick up.
-    public static let currentFormatVersion = 4
+    public static let currentFormatVersion = 5
 
     public var isCurrentFormat: Bool { (formatVersion ?? 1) >= Self.currentFormatVersion }
 

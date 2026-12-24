@@ -78,7 +78,9 @@ extension ArticleStore {
                     source TEXT NOT NULL,
                     url_slug TEXT NOT NULL,
                     body_text TEXT,
-                    body_at REAL)
+                    body_at REAL,
+                    has_video INTEGER,
+                    video_duration REAL)
                 """)
             try db.execute("CREATE INDEX IF NOT EXISTS catalog_published ON catalog(published)")
             try db.execute("CREATE INDEX IF NOT EXISTS catalog_body_at ON catalog(body_at) WHERE body_at IS NOT NULL")
@@ -154,6 +156,32 @@ extension ArticleStore {
         }
     }
 
+    // MARK: Schema (v12)
+
+    /// `has_video` (NULL = its page was not read yet, 0, 1) and `video_duration` in seconds. Filled
+    /// at once for stories whose address says so and for those already opened in the Reader.
+    static func addVideoColumns(_ db: SQLiteDatabase) throws {
+        try db.transaction {
+            let columns = Set(try db.query("PRAGMA table_info(catalog)") { $0.text(1) })
+            if !columns.contains("has_video") { try db.execute("ALTER TABLE catalog ADD COLUMN has_video INTEGER") }
+            if !columns.contains("video_duration") { try db.execute("ALTER TABLE catalog ADD COLUMN video_duration REAL") }
+            try db.execute("CREATE INDEX IF NOT EXISTS catalog_video ON catalog(published) WHERE has_video = 1")
+            try db.execute("""
+                UPDATE catalog SET has_video = 1 WHERE has_video IS NULL
+                    AND (id LIKE '%/video/%' OR url_slug LIKE 'video %' OR url_slug LIKE '% video')
+                """)
+            let decoder = JSONDecoder()
+            let opened = try db.query("SELECT id, json FROM extracted") { row -> (String, Bool)? in
+                guard let id = row.text(0), let data = row.blob(1),
+                      let value = try? decoder.decode(ExtractedArticle.self, from: data) else { return nil }
+                return (id, value.video != nil)
+            }
+            for (id, hasVideo) in opened where hasVideo {
+                try db.execute("UPDATE catalog SET has_video = 1 WHERE id = ?", [.text(id)])
+            }
+        }
+    }
+
     // MARK: Integrity
 
     /// `PRAGMA quick_check`: true when the file is structurally sound (no index cross-check, so
@@ -197,17 +225,21 @@ extension ArticleStore {
         guard let data = try? JSONEncoder().encode(light) else { return }
         try db.execute(
             """
-            INSERT INTO catalog (id, outlet, published, seen, json, title_norm, summary_norm, author_norm, source, url_slug)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO catalog (id, outlet, published, seen, json, title_norm, summary_norm, author_norm, source, url_slug,
+                has_video, video_duration)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 outlet = excluded.outlet, published = excluded.published, seen = max(seen, excluded.seen),
                 json = excluded.json, title_norm = excluded.title_norm, summary_norm = excluded.summary_norm,
                 author_norm = CASE WHEN excluded.author_norm = '' THEN author_norm ELSE excluded.author_norm END,
-                source = excluded.source, url_slug = excluded.url_slug
+                source = excluded.source, url_slug = excluded.url_slug,
+                has_video = coalesce(excluded.has_video, has_video), video_duration = coalesce(excluded.video_duration, video_duration)
             """,
             [.text(article.id), .text(article.source.rawValue), .double(article.publishedAt.timeIntervalSince1970),
              .double(seen), .blob(data), .text(norm(article.title)), .text(norm(article.summary)),
-             .text(norm(article.author ?? "")), .text(norm(article.source.displayName)), .text(urlSlug(article.url))]
+             .text(norm(article.author ?? "")), .text(norm(article.source.displayName)), .text(urlSlug(article.url)),
+             (article.hasVideo ?? (article.hasVideoHint ? true : nil)).map { .double($0 ? 1 : 0) } ?? .null,
+             article.videoDuration.map { .double($0) } ?? .null]
         )
     }
 
@@ -282,12 +314,8 @@ extension ArticleStore {
         let anywhereQuery = scope + "(" + terms.map(anywhereExpression).joined(separator: " AND ") + ")"
         var values: [SQLiteDatabase.Value] = [.text(prefixQuery), .text(anywhereQuery)]
 
-        var filter = ""
-        if !query.sources.isEmpty {
-            let sources = query.sources.map(\.rawValue).sorted()
-            filter = "WHERE c.outlet IN (" + Array(repeating: "?", count: sources.count).joined(separator: ",") + ")"
-            values += sources.map { .text($0) }
-        }
+        let (filter, filterValues) = Self.filterClause(query)
+        values += filterValues
 
         let phrase = terms.joined(separator: " ")
         let order: String
@@ -311,7 +339,7 @@ extension ArticleStore {
                 SELECT rowid AS r, 1 AS tier, 0.0 AS rank FROM articles_fts
                 WHERE articles_fts MATCH ? AND rowid NOT IN (SELECT r FROM fts)
             )
-            SELECT c.json, c.title_norm || ' ' || c.summary_norm || ' ' || c.author_norm, c.body_text
+            SELECT c.json, c.title_norm || ' ' || c.summary_norm || ' ' || c.author_norm, c.body_text, c.has_video, c.video_duration
             FROM hits h JOIN catalog c ON c.rowid = h.r
             \(filter)
             ORDER BY \(order)
@@ -319,7 +347,9 @@ extension ArticleStore {
             """
         let decoder = decoder
         let rows = (try? db.query(sql, values) { row -> (Article, String, String?)? in
-            guard let data = row.blob(0), let article = try? decoder.decode(Article.self, from: data) else { return nil }
+            guard let data = row.blob(0), var article = try? decoder.decode(Article.self, from: data) else { return nil }
+            if article.hasVideo == nil, !row.isNull(3) { article.hasVideo = row.double(3) == 1 }
+            if article.videoDuration == nil, !row.isNull(4) { article.videoDuration = row.double(4) }
             return (article, row.text(1) ?? "", row.text(2))
         }) ?? []
 
@@ -334,6 +364,30 @@ extension ArticleStore {
             }
             return hit
         }
+    }
+
+    /// Outlet, period and "Doar video" as SQL over `catalog c`. A story whose date is not known is
+    /// in no period ("unknown" is part of its JSON).
+    private static func filterClause(_ query: SearchQuery) -> (sql: String, values: [SQLiteDatabase.Value]) {
+        var conditions: [String] = [], values: [SQLiteDatabase.Value] = []
+        if !query.sources.isEmpty {
+            let sources = query.sources.map(\.rawValue).sorted()
+            conditions.append("c.outlet IN (" + Array(repeating: "?", count: sources.count).joined(separator: ",") + ")")
+            values += sources.map { .text($0) }
+        }
+        if let start = query.period.start {
+            conditions.append("c.published >= ?")
+            values.append(.double(start.timeIntervalSince1970))
+        }
+        if let end = query.period.end {
+            conditions.append("c.published < ?")
+            values.append(.double(end.timeIntervalSince1970))
+        }
+        if query.period != .allTime {
+            conditions.append("NOT instr(c.json, CAST('\"datePrecision\":\"unknown\"' AS BLOB))")
+        }
+        if query.videoOnly { conditions.append("c.has_video = 1") }
+        return (conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND "), values)
     }
 
     /// How many indexed articles match, per outlet (cheap: no JSON decoding).
@@ -416,8 +470,9 @@ extension ArticleStore {
         return stripped
     }
 
-    /// Keeps the database under `maxBytes`: first the oldest unsaved bodies, then the oldest
-    /// unsaved metadata rows that are not in the 7-day feed cache, in small batches; then folds
+    /// Keeps the database under `maxBytes`: first the oldest unsaved bodies, then the unsaved
+    /// metadata rows found longest ago (not the oldest stories: those are what an archive search
+    /// just brought) that are not in the 7-day feed cache, in small batches; then folds
     /// the WAL back and returns free pages to the file system. Saved stories, history, alert
     /// rules and settings are never touched.
     @discardableResult
@@ -445,7 +500,7 @@ extension ArticleStore {
                     SELECT rowid FROM catalog
                     WHERE published < ? AND id NOT IN (SELECT id FROM saved) AND id NOT IN (SELECT id FROM articles)
                         AND id NOT IN (SELECT id FROM history)
-                    ORDER BY published ASC LIMIT 250)
+                    ORDER BY seen ASC, published ASC LIMIT 250)
                 """, [.double(recent)])
             let deleted = db.changes()
             report.rowsDeleted += deleted

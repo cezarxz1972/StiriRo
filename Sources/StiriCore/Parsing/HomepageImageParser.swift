@@ -11,8 +11,8 @@ import Foundation
 /// decides, and a picture that cannot be tied to the article is left out (the article page's
 /// `og:image` fills the gap later). No picture is better than another story's.
 public enum HomepageImageParser {
-    public static func images(html: String, source: NewsSource) -> [String: URL] {
-        let spans = ArticleSpans(html: html, source: source)
+    public static func images(html: String, source: NewsSource, allSections: Bool = false) -> [String: URL] {
+        let spans = ArticleSpans(html: html, source: source, allSections: allSections)
         var result = imagesByID(html: html, spans: spans, base: source.homepageURL)
         let isKeyedByID = result.count >= 3 && result.count * 4 >= spans.articles.count
         for article in spans.articles where result[article.slug] == nil {
@@ -98,9 +98,9 @@ struct ArticleSpans {
     /// Articles in order of first appearance.
     let articles: [ArticleLink]
 
-    init(html: String, source: NewsSource) {
+    init(html: String, source: NewsSource, allSections: Bool = false) {
         var occurrences: [(url: String, slug: String, start: String.Index)] = []
-        let pattern = HomepageProminenceParser.articleLinkPattern(for: source)
+        let pattern = HomepageProminenceParser.articleLinkPattern(for: source, allSections: allSections)
         for match in pattern.map({ html.matches(of: $0) }) ?? [] {
             let path = String(match.output.1)
             guard let url = URL(string: path, relativeTo: source.homepageURL)?.absoluteURL else { continue }
