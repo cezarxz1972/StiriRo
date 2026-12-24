@@ -29,6 +29,10 @@ struct ArchiveRoute: Sendable {
         /// The outlet's search: its first page always exists, so "404" there is a fault. A topic or
         /// an author the outlet does not have simply answers "404".
         var isSearch = false
+        /// Știrile ProTV's video archive, read by its own parser.
+        var isVideoArchive = false
+        /// Pages read in one step (listings whose pages rarely hold a match).
+        var pagesPerStep = 1
         /// What was searched, for reading a page whose layout is no longer recognised.
         var subject = ""
     }
@@ -46,12 +50,17 @@ struct ArchiveRoute: Sendable {
     var group: Int?
     /// Pause between two pages (Kanal D's robots.txt asks for 10 seconds between requests).
     var pause: Duration?
+    /// Starts at this day even when no period was chosen (the older part of a long listing).
+    var before: Date?
+    /// Steps this route gets for every one of the others, when routes take turns.
+    var turns = 1
 }
 
 /// Every route of one outlet for one search.
 struct ArchivePlan: Sendable {
     var routes: [ArchiveRoute] = []
-    /// The routes are parallel lists (Agerpres sections): one page of each in turn.
+    /// The routes are parallel lists (Agerpres sections; Știrile ProTV's topics, sitemaps and
+    /// videos): they are read in turns.
     var isInterleaved = false
 }
 
@@ -61,6 +70,8 @@ public struct ArchiveCursor: Hashable, Sendable {
     public struct Position: Hashable, Sendable {
         public var page = 1
         public var isDone = false
+        /// Steps spent on this route.
+        public var reads = 0
         /// Stories this route gave so far.
         public var found = 0
         /// The page where the period starts was already looked up.
@@ -91,8 +102,9 @@ public struct ArchiveCursor: Hashable, Sendable {
         }
         let quick = open.filter { !plan.routes[$0].isDeep }
         let foundQuickly = plan.routes.indices.contains { !plan.routes[$0].isDeep && positions[$0].found > 0 }
-        let candidates = !quick.isEmpty ? quick : deep || !foundQuickly ? open : []
-        return plan.isInterleaved ? candidates.min { (positions[$0].page, $0) < (positions[$1].page, $1) } : candidates.first
+        let candidates = plan.isInterleaved && deep ? open : !quick.isEmpty ? quick : deep || !foundQuickly ? open : []
+        func turn(_ index: Int) -> Int { positions[index].reads / max(1, plan.routes[index].turns) }
+        return plan.isInterleaved ? candidates.min { (turn($0), $0) < (turn($1), $1) } : candidates.first
     }
 }
 
@@ -136,14 +148,29 @@ enum ArchivePlanner {
         case .hotnews:
             plan.routes.append(search(source, query: query, pager: nil, fullPage: ArchiveSearchProvider.hotnewsPageSize, isDeep: isAuthor))
         case .protv:
+            plan.isInterleaved = true
+            for index in plan.routes.indices { plan.routes[index].turns = 3 }
             let slug = words.joined(separator: "-")
             plan.routes.append(ArchiveRoute(label: "subiect", kind: .listing(.init(
                 endpoints: { page in ProTVArchiveService.topicURL(slug: slug, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (.page, slug), fullPage: 40, subject: isAuthor ? "" : text)), isDeep: isAuthor))
+                pager: (.page, slug), fullPage: 40, subject: isAuthor ? "" : text)), isDeep: isAuthor, turns: isAuthor ? 1 : 3))
             // Headlines never carry the reporter's name, so sitemaps only serve subjects.
             if !isAuthor {
                 plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(ProTVArchiveService.sitemapVolumes(for: period, now: now), perPage: 4),
                                                 words: words, isDeep: true))
+            }
+            // Every clip since 2008, matched by its headline. With no period chosen it is read from
+            // both ends of what the sitemaps cover: today's clips, and those from before 2017.
+            let videos = ArchiveRoute(label: "arhiva video", kind: .listing(.init(
+                endpoints: { page in ProTVArchiveService.videoArchiveURL(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+                pager: (.page, "arhiva"), fullPage: 20, isVideoArchive: true, pagesPerStep: 3)), words: words)
+            plan.routes.append(videos)
+            if period == .allTime {
+                var older = videos
+                older.label = "arhiva video 2008–2016"
+                older.before = ProTVArchiveService.firstSitemapMonth.start
+                older.isDeep = true
+                plan.routes.append(older)
             }
         case .observator:
             let slug = ArchiveSearchProvider.topicSlug(text)

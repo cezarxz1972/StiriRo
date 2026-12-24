@@ -24,8 +24,9 @@ public enum PageMetadataParser {
         let head = String(html.prefix(250_000))
         let tags = MetaTags(head)
         var metadata = PageMetadata()
-        metadata.title = (tags.value("og:title") ?? tags.value("twitter:title") ?? titleTag(head)).map(cleanTitle)
-        metadata.summary = tags.value("og:description") ?? tags.value("description")
+        metadata.title = (tags.value("og:title") ?? tags.value("twitter:title") ?? titleTag(head)).map(cleanTitle).map { ProTVArchiveService.headline($0, of: url) }
+        // Clip pages all carry the same slogan as description.
+        metadata.summary = ProTVArchiveService.isVideoPage(url) ? nil : tags.value("og:description") ?? tags.value("description")
         let published = tags.value("article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
             ?? printedLabel(head) ?? jsonLDDate(head, "\"uploadDate\"")
         metadata.publishedAt = published.flatMap(parseDate)
