@@ -73,9 +73,13 @@ public enum LatestWire {
         }
         let items = best.values.map { candidate -> WireItem in
             let published = min(candidate.article.publishedAt, now)
-            var timestamp = published
+            // The outlet's page printed no date at all (its feed and its list failed, and only the
+            // generic parser found something): the row waits at the end until its page is read.
+            // Placed by the moment it was found, a two-day-old story would open the list.
+            let isUndated = !candidate.article.hasVerifiedDate && candidate.article.outletUpdatedAt == nil
+            var timestamp = isUndated ? .distantPast : published
             let hasTime = candidate.precision > .day
-            if candidate.precision == .minute || (candidate.precision == .day && discovered.contains(candidate.article.id)), let seen = firstSeen[candidate.article.id], seen <= now {
+            if !isUndated, candidate.precision == .minute || (candidate.precision == .day && discovered.contains(candidate.article.id)), let seen = firstSeen[candidate.article.id], seen <= now {
                 let window: TimeInterval = candidate.precision == .minute ? 60 : 24 * 3600
                 let windowStart = candidate.precision == .minute ? published : startOfDay(published)
                 if seen >= windowStart && seen < windowStart.addingTimeInterval(window) {
@@ -90,7 +94,8 @@ public enum LatestWire {
                 article: article,
                 timestamp: timestamp,
                 precision: candidate.precision,
-                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id),
+                // A story brought back on the page after a day is not news.
+                isNew: !previousIDs.isEmpty && !previousIDs.contains(candidate.article.id) && now.timeIntervalSince(timestamp) < 24 * 3600,
                 hasTime: hasTime
             )
         }
@@ -108,6 +113,8 @@ public enum LatestWire {
                 // Within the same minute the row keeps its first-seen second.
                 if !item.hasTime || abs(article.publishedAt.timeIntervalSince(item.timestamp)) >= 60 { copy.timestamp = article.publishedAt }
                 copy.hasTime = true
+            } else if article.hasVerifiedDate, item.timestamp == .distantPast {
+                copy.timestamp = article.publishedAt
             }
             return copy
         })

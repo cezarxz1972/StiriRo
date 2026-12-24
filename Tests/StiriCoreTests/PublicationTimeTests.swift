@@ -208,4 +208,24 @@ struct PublicationTimeTests {
         #expect(await service.enqueueEditCheck([article(tram, source: .digi24, at: published),
                                                 article(url + "?2", at: published.addingTimeInterval(-48 * 3600))]) == 0)
     }
+
+    @Test("A story found without any date waits at the end of Latest, then takes its page's time")
+    func undatedRows() throws {
+        let clipURL = "https://www.digi24.ro/video/avertisment-de-la-bce-europenii-sfatuiti-sa-pastreze-bani-cash-acasa-4091461"
+        let html = "<article><h3><a href=\"\(clipURL)\">Avertisment de la BCE: Europenii, sfătuiți să păstreze bani cash</a></h3></article>"
+        let clip = try #require(GenericListingParser.articles(html: html, source: .digi24, now: now).first)
+        let story = article("https://hotnews.ro/un-titlu-destul-de-lung-pentru-test-2441521", source: .hotnews, at: now.addingTimeInterval(-7200))
+        let candidates = [WireCandidate(article: clip, precision: .day, isFromPage: true), WireCandidate(article: story, precision: .second)]
+        let rows = LatestWire.merge(candidates, firstSeen: [clip.id: now], discovered: [clip.id], previousIDs: ["altceva"], now: now)
+        #expect(rows.map(\.id) == [story.id, clip.id])
+        #expect(rows.last?.hasTime == false && rows.last?.isNew == false)
+        #expect(rows.first?.isNew == true)
+
+        // Digi24's /video/ pages print the time only as `uploadDate`.
+        let page = PageMetadataParser.parse(html: #"<script type="application/ld+json">{"@type":"VideoObject","uploadDate":"2026-12-24 15:32:22"}</script>"#, url: clip.url)
+        #expect(page.publishedAt == date("2026-12-24T15:32:22+02:00") && page.publishedPrecision == .second)
+        let read = clip.withVerifiedDate(now.addingTimeInterval(-60))
+        let placed = LatestWire.applying([clip.id: read], to: rows)
+        #expect(placed.first?.id == clip.id && placed.first?.hasTime == true)
+    }
 }

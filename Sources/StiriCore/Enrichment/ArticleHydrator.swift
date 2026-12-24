@@ -24,7 +24,7 @@ public enum PageMetadataParser {
         metadata.title = (meta(head, "og:title") ?? meta(head, "twitter:title") ?? titleTag(head)).map(cleanTitle)
         metadata.summary = meta(head, "og:description") ?? meta(head, "description")
         let published = meta(head, "article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
-            ?? printedLabel(head)
+            ?? printedLabel(head) ?? jsonLDDate(head, "uploadDate")
         metadata.publishedAt = published.flatMap(parseDate)
         if metadata.publishedAt != nil { metadata.publishedPrecision = published.map(precision(of:)) }
         metadata.modifiedAt = (meta(head, "article:modified_time") ?? meta(head, "og:updated_time") ?? jsonLDDate(head, "dateModified"))
@@ -79,7 +79,8 @@ public enum PageMetadataParser {
     }
 
     static func jsonLDDate(_ html: String, _ key: String = "datePublished") -> String? {
-        html.matches(of: /"(datePublished|dateModified)"\s*:\s*"([^"]+)"/).first { $0.output.1 == key }.map { String($0.output.2) }
+        // `uploadDate`: Digi24's /video/ pages say when they were published only there.
+        html.matches(of: /"(datePublished|dateModified|uploadDate)"\s*:\s*"([^"]+)"/).first { $0.output.1 == key }.map { String($0.output.2) }
     }
 
     /// Agerpres prints its date only as text: "Data: 24-12-2026 14:32", and on the English and

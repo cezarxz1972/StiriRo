@@ -93,7 +93,7 @@ switch arguments[2] {
 case "dump":
     for window in (value(app, kAXWindowsAttribute) as [AXUIElement]?) ?? [] {
         walk(window) { element, path in
-            print(String(repeating: " ", count: path.count) + role(element), texts(element).map { String($0.prefix(90)) })
+            print(String(repeating: " ", count: path.count) + role(element), texts(element).map { String($0.prefix(300)) })
             return false
         }
     }
