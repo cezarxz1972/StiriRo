@@ -30,11 +30,29 @@ struct SearchFilterBar<Trailing: View>: View {
                 Spacer(minLength: 0)
                 sortMenu
             }
-            HStack(spacing: 8) {
-                // A typed day is a period of its own.
-                if search.dateQuery == nil { PeriodBar(search: search) }
-                Spacer(minLength: 0)
-                trailing()
+            // A typed day is a period of its own.
+            if search.dateQuery == nil {
+                // Every period stays in sight: a narrow window gets a second row, not a hidden end.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        PeriodBar(search: search)
+                        Spacer(minLength: 12)
+                        trailing()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        PeriodBar(search: search)
+                        trailing()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ScrollView(.horizontal, showsIndicators: false) { PeriodBar(search: search) }
+                        trailing()
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    trailing()
+                }
             }
         }
     }
@@ -98,33 +116,31 @@ struct PeriodBar: View {
     var body: some View {
         let period = search.query.period
         let recent = ArchiveDateFilter.recentYears()
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                TogglePill(title: ArchiveDateFilter.allTime.label, isOn: period == .allTime) { search.setPeriod(.allTime) }
-                ForEach(recent, id: \.self) { year in
-                    TogglePill(title: String(year), isOn: period == .year(year)) { search.setPeriod(.year(year)) }
-                }
-                Menu {
-                    ForEach(ArchiveDateFilter.olderYears(), id: \.self) { year in
-                        Button(String(year)) { search.setPeriod(.year(year)) }
-                    }
-                } label: {
-                    Text(olderYear(period, recent: recent).map(String.init) ?? "Alt an…").monospacedDigit()
-                }
-                .menuStyle(.button)
-                .fixedSize()
-                .tint(olderYear(period, recent: recent) == nil ? nil : Optional(Theme.accent))
-                TogglePill(title: rangeTitle(period), symbol: "calendar", isOn: isRange(period)) { popoverState.wrappedValue = true }
-                    .help("Alege o zi sau un interval, din calendar sau scris: „mai 2022”, „14.08.2023”")
-                    .popover(isPresented: popoverState.projectedValue, arrowEdge: .bottom) {
-                        PeriodPopover(current: period) { chosen in
-                            popoverState.wrappedValue = false
-                            search.setPeriod(chosen)
-                        }
-                    }
+        HStack(spacing: 6) {
+            TogglePill(title: ArchiveDateFilter.allTime.label, isOn: period == .allTime) { search.setPeriod(.allTime) }
+            ForEach(recent, id: \.self) { year in
+                TogglePill(title: String(year), isOn: period == .year(year)) { search.setPeriod(.year(year)) }
             }
-            .padding(.vertical, 1)
+            Menu {
+                ForEach(ArchiveDateFilter.olderYears(), id: \.self) { year in
+                    Button(String(year)) { search.setPeriod(.year(year)) }
+                }
+            } label: {
+                Text(olderYear(period, recent: recent).map(String.init) ?? "Alt an…").monospacedDigit()
+            }
+            .menuStyle(.button)
+            .fixedSize()
+            .tint(olderYear(period, recent: recent) == nil ? nil : Optional(Theme.accent))
+            TogglePill(title: rangeTitle(period), symbol: "calendar", isOn: isRange(period)) { popoverState.wrappedValue = true }
+                .help("Alege o zi sau un interval, din calendar sau scris: „mai 2022”, „14.08.2023”")
+                .popover(isPresented: popoverState.projectedValue, arrowEdge: .bottom) {
+                    PeriodPopover(current: period) { chosen in
+                        popoverState.wrappedValue = false
+                        search.setPeriod(chosen)
+                    }
+                }
         }
+        .padding(.vertical, 1)
     }
 
     private func olderYear(_ period: ArchiveDateFilter, recent: [Int]) -> Int? {
@@ -198,7 +214,7 @@ struct PeriodPopover: View {
             }
         }
         .padding(16)
-        .frame(width: isSingleDay ? 320 : 600)
+        .frame(width: isSingleDay ? 320 : 420)
     }
 
     private var chosen: ArchiveDateFilter {

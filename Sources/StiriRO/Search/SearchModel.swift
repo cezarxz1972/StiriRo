@@ -504,7 +504,8 @@ final class SearchModel {
             return
         }
         remoteFinished = !query.isEmpty && !isSearchingRemote
-        canLoadMore = !query.isEmpty && (localHasMore || targets.contains { ledger.status($0).state == .hasMore })
+        canLoadMore = !query.isEmpty && (localHasMore || targets.contains { ledger.status($0).state == .hasMore }
+            || outcome.undecided.contains { !readIDs.contains($0.id) })
     }
 
     // MARK: Date archive
@@ -657,6 +658,8 @@ final class SearchModel {
                 let batch = self.nextHydrationBatch()
                 guard !batch.isEmpty else {
                     self.hydrationTask = nil
+                    // Stories whose page was not read yet wait for "Încarcă articole mai vechi".
+                    self.updateActivity()
                     return
                 }
                 self.hydratingIDs.formUnion(batch.map(\.id))

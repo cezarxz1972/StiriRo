@@ -170,10 +170,11 @@ if launch; then
   ui press "Doar video"; ui press "Interval de date…"; sleep 2
   shot 13-interval
   check "perioada se alege din calendar" ui exists "O singură zi"
-  ui key 53; sleep 1
-  ui press "Pe surse" || ui press "nu a răspuns" || ui press "nu au răspuns"; sleep 2
+  ui press "Aplică"; sleep 2   # Escape would also end the search
+  ui press "Pe surse" || ui press "O sursă nu a răspuns" || ui press " surse nu au răspuns"; sleep 2
   shot 14-pe-surse
-  ui key 53; sleep 1
+  ui click 60 92; sleep 1   # closes the popover
+  search "paula herlo"; sleep 3
   ui press "Oricând"; ui press "Autori"; sleep 40
   shot 15-autori
   ui dump > "$REPORT/ui-search-author.txt" 2>&1

@@ -93,7 +93,10 @@ struct SearchResultsView: View {
     /// The most useful next step: widen the search, go a day back, or start over.
     @ViewBuilder
     private func emptyState(_ search: SearchModel) -> some View {
-        if !search.query.sources.isEmpty {
+        if let failed = search.query.sources.first(where: { search.sourceProgress[$0]?.state.isFailed == true }) {
+            EmptyState(title: "\(failed.displayName) nu a răspuns", symbol: "exclamationmark.triangle", message: "Arhiva acestei surse nu a putut fi citită acum.",
+                       actionTitle: "Reîncearcă") { search.retry(failed) }
+        } else if !search.query.sources.isEmpty {
             EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Sursa aleasă nu are nimic pentru această căutare.",
                        actionTitle: "Caută în toate sursele") { search.selectSource(nil) }
         } else if search.dateQuery != nil {
