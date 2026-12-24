@@ -37,7 +37,9 @@ struct SiteGateTests {
         // A request sent with the first one is the same refusal.
         await gate.recordBrowserCheck(page, now: start + 1)
         #expect(await gate.admits(page, now: start + 1801))
-        #expect(await !gate.admits(page, now: start + 1802))
+        // The feed and Latest ask at the same moment: one trial.
+        #expect(await gate.admits(page, now: start + 1802))
+        #expect(await !gate.admits(page, now: start + 1810))
         await gate.recordBrowserCheck(page, now: start + 1803)
         #expect(await !gate.admits(page, now: start + 1803 + 3500))
         #expect(await gate.admits(page, now: start + 1803 + 3601))
@@ -51,8 +53,18 @@ struct SiteGateTests {
         let gate = SiteGate(baseCooldown: 1800)
         await gate.recordBrowserCheck(page, now: start)
         #expect(await gate.admits(page, forced: true, now: start + 5))
-        #expect(await !gate.admits(page, forced: true, now: start + 6))
+        #expect(await gate.admits(page, forced: true, now: start + 6))
+        #expect(await !gate.admits(page, forced: true, now: start + 20))
         #expect(await gate.admits(page, forced: true, now: start + 70))
+    }
+
+    @Test("Another network starts fresh")
+    func networkChange() async {
+        let gate = SiteGate(baseCooldown: 1800)
+        await gate.recordBrowserCheck(page, now: start)
+        await gate.networkChanged()
+        #expect(await gate.admits(page, now: start + 5))
+        #expect(await !gate.isBlocked(photo))
     }
 
     @Test("Agerpres pages are one second apart, as its robots.txt asks; other sites do not wait")

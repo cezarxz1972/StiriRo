@@ -478,6 +478,15 @@ final class AppModel {
         scheduleMemoryRelief()
     }
 
+    /// The Mac moved to another network: sites that refused the old one are asked again right away.
+    func networkChanged() async {
+        await SiteGate.shared.networkChanged()
+        guard sourceStatus.values.contains(where: \.needsBrowserCheck) else { return }
+        await ImagePipeline.shared.retryFailedImages()
+        await ArticleImageResolver.shared.retryFailed()
+        await refresh()
+    }
+
     /// Headlines of the outlet's homepage the person has open in `SiteCheckSheet`. Returns how many.
     func importHomepage(_ html: String, source: NewsSource) async -> Int {
         // Never lands in the middle of a refresh, which would write back the older list.

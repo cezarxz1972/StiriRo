@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import StiriCore
 import SwiftUI
 
@@ -23,6 +24,7 @@ struct SystemEventsObserver: View {
             .task { await observeVisibility() }
             .task { await observeSystemSleep() }
             .task { await observeFocus() }
+            .task { await observeNetwork() }
             .onAppear {
                 MemoryPressureMonitor.shared.start()
                 // The window may not be on screen yet: evaluated like an occlusion change, so it
@@ -75,6 +77,25 @@ struct SystemEventsObserver: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Another Wi-Fi, a phone hotspot or a cable: recognised by its interface and router.
+    private func observeNetwork() async {
+        let monitor = NWPathMonitor()
+        let (paths, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        monitor.pathUpdateHandler = { path in
+            guard path.status == .satisfied else { return }
+            let interface = path.availableInterfaces.first?.name ?? ""
+            continuation.yield("\(interface) \(path.gateways.map { "\($0)" }.sorted())")
+        }
+        continuation.onTermination = { _ in monitor.cancel() }
+        monitor.start(queue: DispatchQueue(label: "ro.stiri.app.network"))
+        var current: String?
+        for await network in paths where network != current {
+            let isFirst = current == nil
+            current = network
+            if !isFirst { await model.networkChanged() }
         }
     }
 

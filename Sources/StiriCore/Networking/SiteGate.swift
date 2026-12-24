@@ -22,12 +22,15 @@ public actor SiteGate {
         var refusals: Int
         var until: Date
         var lastForced: Date?
+        /// Start of the current trial: the feed and Latest ask together, so both belong to it.
+        var trialStart: Date?
     }
 
     private let baseCooldown: TimeInterval
     private let maxCooldown: TimeInterval
     /// How long one trial request may take before another is allowed, and the pause between ⌘R trials.
     private let trialWindow: TimeInterval = 60
+    private let trialBurst: TimeInterval = 3
     private var blocks: [String: Block] = [:]
     private var nextSlot: [String: Date] = [:]
 
@@ -46,11 +49,12 @@ public actor SiteGate {
         response.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
     }
 
-    /// Whether a page request may start now. While a site is blocked only a trial may: one after
+    /// Whether a page request may start now. While a site is blocked only a trial may start: one after
     /// the cooldown, or one per minute when the person asks for a refresh.
     func admits(_ url: URL, forced: Bool = false, now: Date = .now) -> Bool {
         let site = Self.site(of: url)
         guard var block = blocks[site] else { return true }
+        if let start = block.trialStart, (0..<trialBurst).contains(now.timeIntervalSince(start)) { return true }
         if block.until <= now {
             block.until = now.addingTimeInterval(trialWindow)
         } else if forced, block.lastForced.map({ now.timeIntervalSince($0) >= trialWindow }) ?? true {
@@ -58,6 +62,7 @@ public actor SiteGate {
         } else {
             return false
         }
+        block.trialStart = now
         blocks[site] = block
         return true
     }
@@ -72,8 +77,13 @@ public actor SiteGate {
         if let previous, previous.until.timeIntervalSince(now) > trialWindow { return }
         let refusals = (previous?.refusals ?? 0) + 1
         let cooldown = min(maxCooldown, baseCooldown * pow(2, Double(min(refusals - 1, 10))))
-        blocks[site] = Block(refusals: refusals, until: now.addingTimeInterval(cooldown), lastForced: previous?.lastForced)
+        blocks[site] = Block(refusals: refusals, until: now.addingTimeInterval(cooldown), lastForced: previous?.lastForced,
+                             trialStart: previous?.trialStart)
     }
+
+    /// The Mac joined another network. Sites judge the connection, so what one network was refused
+    /// says nothing about the next: every site may be asked again at once.
+    public func networkChanged() { blocks = [:] }
 
     func recordAnswer(_ url: URL) { blocks[Self.site(of: url)] = nil }
 
