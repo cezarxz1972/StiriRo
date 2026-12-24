@@ -62,6 +62,9 @@ final class SearchModel {
     /// more each "Încarcă articole mai vechi" allows.
     private static let undecidedBudget = 120
     private static let undecidedStep = 60
+    /// A name searched in one month: every story of it is read (about 2 s each, so hours).
+    private static let creditBudget = 6000
+    private var readsCredits: Bool { query.mode == .author && query.period.isAboutAMonth }
 
     /// Everything found for this search, by id.
     @ObservationIgnored private var pool: [String: Article] = [:]
@@ -256,7 +259,7 @@ final class SearchModel {
         queuedIDs = []
         readIDs = []
         appeared = []
-        undecidedLeft = Self.undecidedBudget
+        undecidedLeft = readsCredits ? Self.creditBudget : Self.undecidedBudget
         evictedIDs = []
         confirmedIDs = []
         pool = [:]
@@ -354,6 +357,8 @@ final class SearchModel {
             return
         }
         if purpose == .research { researched.formUnion(sources) }
+        // A whole month takes one step per section before the other routes get theirs.
+        let pages = readsCredits ? max(pages, 12) : pages
         for source in sources {
             ledger.resetFailure(source)
             sourceProgress[source]?.state = .loading
@@ -479,7 +484,7 @@ final class SearchModel {
             recompute(now: true)
             return
         }
-        undecidedLeft += Self.undecidedStep
+        undecidedLeft += readsCredits ? Self.creditBudget : Self.undecidedStep
         if localHasMore, let store {
             localHasMore = false
             let query = everyOutlet, generation = generation, offset = localOffset
@@ -655,6 +660,7 @@ final class SearchModel {
             // Rows that scroll by together are read together.
             try? await Task.sleep(for: .milliseconds(200))
             while !Task.isCancelled, let self, generation == self.generation {
+                await self.skipRead(generation: generation)
                 let batch = self.nextHydrationBatch()
                 guard !batch.isEmpty else {
                     self.hydrationTask = nil
@@ -679,6 +685,21 @@ final class SearchModel {
                 if unread.count == batch.count { self.undecidedLeft = 0 }
             }
         }
+    }
+
+    /// Reading a month takes hours: pages read in an earlier search are not read again. The name
+    /// found on them was kept.
+    private func skipRead(generation: Int) async {
+        guard readsCredits, let store else { return }
+        let waiting = outcome.undecided.map(\.id).filter { !queuedIDs.contains($0) }
+        let known = await store.authorLookup(ids: waiting)
+        guard generation == self.generation, !known.isEmpty else { return }
+        for (id, author) in known {
+            queuedIDs.insert(id)
+            readIDs.insert(id)
+            if let author { pool[id] = pool[id]?.withAuthor(author) }
+        }
+        recompute()
     }
 
     private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {

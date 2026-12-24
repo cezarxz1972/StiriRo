@@ -195,10 +195,29 @@ enum ArchivePlanner {
                     }
                 }
             }
+            // A reporter or presenter is often named only inside the story. With a period chosen,
+            // every story of it is listed and its page read for the credit (`SignOff`). A year is
+            // some 35,000 pages, so this is done for a month at most.
+            if isAuthor, period.isAboutAMonth {
+                var everything: [ArchiveRoute] = []
+                let volumes = ProTVArchiveService.sitemapVolumes(for: period, now: now)
+                if !volumes.isEmpty { everything.append(ArchiveRoute(label: "toate știrile", kind: .sitemaps(volumes, perPage: 1))) }
+                if period.start.map({ $0 < ProTVArchiveService.firstSitemapMonth.start }) ?? false {
+                    for (section, pages) in ProTVArchiveService.allSections {
+                        // One step reads the month to its first day (some 8 pages).
+                        everything.append(ArchiveRoute(label: section, kind: .listing(.init(
+                            endpoints: { page in ProTVArchiveService.sectionURL(section, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+                            pager: (.page, section), fullPage: 40,
+                            estimate: { ProTVArchiveService.sectionPage(of: $0, pages: pages, now: $1) }, pagesPerStep: 16))))
+                    }
+                }
+                plan.routes.insert(contentsOf: everything, at: 0)
+            }
             // Headlines never carry the reporter's name, so sitemaps only serve subjects.
             if !isAuthor {
-                plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(ProTVArchiveService.sitemapVolumes(for: period, now: now), perPage: 4),
-                                                words: words, isDeep: true))
+                // One small file holds a month of headlines, so a year is read in one step, early.
+                plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(ProTVArchiveService.sitemapVolumes(for: period, now: now), perPage: 12),
+                                                words: words))
             }
             // Every clip since 2008, matched by its headline. With no period chosen it is read from
             // both ends of what the sitemaps cover: today's clips, and those from before 2017.

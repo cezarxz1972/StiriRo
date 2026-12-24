@@ -107,6 +107,9 @@ public enum ProTVArchiveService {
     /// December 2026.
     static let sections = [("actualitate", 3050), ("international", 2805), ("politic", 653)]
 
+    /// Every section, for reading a whole month from before the sitemaps.
+    static let allSections = sections + [("social", 664), ("financiar", 494), ("sport", 206)]
+
     /// About where a day is in a section, so that finding it takes a few pages, not ten. Measured
     /// on "actualitate": December 2014 is on page 2400 of 3050, summer 2008 on the last one.
     static func sectionPage(of day: Date, pages: Int, now: Date) -> Int {

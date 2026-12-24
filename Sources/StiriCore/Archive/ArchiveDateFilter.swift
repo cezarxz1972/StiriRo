@@ -28,6 +28,12 @@ public enum ArchiveDateFilter: Hashable, Sendable {
         }
     }
 
+    /// A day, a week or a month: short enough to read every story of it.
+    public var isAboutAMonth: Bool {
+        guard let start, let end else { return false }
+        return end.timeIntervalSince(start) <= 32 * 24 * 3600
+    }
+
     /// Midnight that opens the period (nil = no lower bound).
     public var start: Date? { firstDay?.start }
     /// Midnight after its last day (nil = no upper bound).
