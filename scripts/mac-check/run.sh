@@ -153,10 +153,11 @@ echo "Archive search…"
 if launch; then
   sleep 20
   # Outlets that also answer a data centre are enough here: this checks the app, not the outlets.
-  search() { ui key 40 cmd; sleep 1; ui write "$1"; ui key 36 }
+  search() { ui key 40 cmd; sleep 1; ui key 0 cmd; ui write "$1"; sleep 1; ui key 36 }
   search "klaus iohannis"
   sleep 12
   shot 10-cautare
+  ui dump > "$REPORT/ui-search.txt" 2>&1
   check "filtrele căutării apar" eval 'ui exists "Doar video" && ui exists "Cercetare profundă" && ui exists "Oricând" && ui exists "Interval de date…"'
   ui press "2022"
   sleep 45

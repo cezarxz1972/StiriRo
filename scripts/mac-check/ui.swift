@@ -65,6 +65,8 @@ func write(_ text: String) {
         let units = Array(String(character).utf16)
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+            // A shortcut pressed just before would otherwise leave ⌘ on these letters.
+            event?.flags = []
             event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             event?.post(tap: .cghidEventTap)
             usleep(20_000)
