@@ -17,6 +17,7 @@ struct DateEditionView: View {
 
     var body: some View {
         let edition = model.dateEdition
+        let layout = model.dateEditionLayout
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FeedMetrics.spacing) {
                 if let day = edition.day {
@@ -24,7 +25,7 @@ struct DateEditionView: View {
                     DateEditionBar()
                     EditionCoverageStrip()
                     QuickFilterBar()
-                    content(edition, layout: model.dateEditionLayout)
+                    content(edition, layout: layout)
                         // Exact date and time on every card ("13 Dec 2026 · 21:37"), never an age.
                         .environment(\.exactCardDates, true)
                 } else {
@@ -47,7 +48,8 @@ struct DateEditionView: View {
         }
         .softTopEdge()
         .background(Theme.canvas)
-        .pressReviewSelection(model.articleSelection, articles: model.dateEditionLayout.shownLeads)
+        .pressReviewSelection(model.articleSelection, articles: layout.shownLeads)
+        .fetchesImagesAhead(layout.shownLeads)
         .onChange(of: edition.day) { model.articleSelection.end() }
     }
 
@@ -246,6 +248,7 @@ struct EditionCoverageStrip: View {
 
     var body: some View {
         let edition = model.dateEdition
+        let layout = model.dateEditionLayout
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 Text(edition.isLoading ? "Se încarcă…" : "\(edition.totalCount) știri")

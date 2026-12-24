@@ -96,6 +96,15 @@ public enum FetchFailureKind: Sendable, Equatable {
     }
 }
 
+extension HTTPClient {
+    /// The host refuses or does not answer (403, 429, 5xx, timeout), as opposed to one missing page:
+    /// asking it for the next picture right away is pointless.
+    static func isRefusal(_ error: any Error) -> Bool {
+        if case HTTPError.status(let code) = error, code == 401 || code == 403 { return true }
+        return FetchFailureKind(error) == .transient
+    }
+}
+
 /// `HTTPFetching` with one jittered retry on a transient failure and the per-host circuit breaker.
 /// A forced refresh (⌘R) always reaches the outlet, whatever the breaker says. Each request waits
 /// only for itself, so a struggling outlet never delays its siblings.

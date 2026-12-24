@@ -1,0 +1,62 @@
+name: Scroll
+
+# Compares how smoothly the pages scroll on this branch and on main: frames, main thread, processor
+# and memory, on the same Mac in turns, because the runners differ from one another.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scroll-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scroll:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: git worktree add ../base origin/main && echo "base=$(git rev-parse origin/main:Sources)" >> "$GITHUB_OUTPUT" && echo "here=$(git rev-parse HEAD:Sources)" >> "$GITHUB_OUTPUT"
+        id: trees
+      - id: base
+        uses: actions/cache@v5
+        with:
+          path: app-base
+          key: scroll-app-${{ steps.trees.outputs.base }}
+      - id: here
+        uses: actions/cache@v5
+        with:
+          path: app-here
+          key: scroll-app-here-${{ steps.trees.outputs.here }}
+      - name: Build main
+        if: steps.base.outputs.cache-hit != 'true'
+        run: (cd ../base && scripts/package.sh) && mkdir -p app-base && cp -R ../base/*.app app-base/
+      - name: Build this branch
+        if: steps.here.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p app-here
+          if [ "${{ steps.trees.outputs.base }}" = "${{ steps.trees.outputs.here }}" ]; then cp -R app-base/*.app app-here/; else scripts/package.sh && cp -R ./*.app app-here/; fi
+      - name: Measure
+        run: |
+          report="$RUNNER_TEMP/report"
+          for round in 1 2; do
+            for which in base here; do scripts/mac-check/scroll.sh app-$which/*.app "$report" $which-$round; done
+          done
+          for which in base here; do scripts/mac-check/scroll.sh app-$which/*.app "$report" $which look; done
+          scripts/mac-check/scroll.sh app-here/*.app "$report" here sample
+      # Artifacts cannot be downloaded everywhere, so the evidence is in the log too.
+      - name: Evidence
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/report"
+          for f in *.sample; do echo "::group::$f"; head -1800 "$f" | cut -c1-260; echo "::endgroup::"; done
+          for f in *.png; do
+            sips -s format jpeg -s formatOptions 40 -Z 900 "$f" --out "${f%.png}.jpg" >/dev/null 2>&1
+            echo "::group::${f%.png}.jpg"; base64 -b 1000 -i "${f%.png}.jpg"; echo "::endgroup::"
+          done

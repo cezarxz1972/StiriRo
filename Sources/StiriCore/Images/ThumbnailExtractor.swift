@@ -11,12 +11,17 @@ public enum ThumbnailExtractor {
     /// `og:image`, `twitter:image`, then the first real picture of the article itself.
     public static func pageImage(html: String, baseURL: URL) -> URL? {
         let head = String(html.prefix(250_000))
+        return pageImage(head: head, tags: MetaTags(head), baseURL: baseURL)
+    }
+
+    static func pageImage(head: String, tags: MetaTags, baseURL: URL) -> URL? {
         for name in ["og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src"] {
-            if let value = PageMetadataParser.meta(head, name), let url = resolve(value, base: baseURL) { return url }
+            if let value = tags.value(name), let url = resolve(value, base: baseURL) { return url }
         }
-        guard let start = head.range(of: "<article", options: .caseInsensitive) ?? head.range(of: "<h1", options: .caseInsensitive)
+        guard let start = MarkupScan.starts(of: "<article", in: head, limit: 1).first
+                ?? MarkupScan.starts(of: "<h1", in: head, limit: 1).first
         else { return nil }
-        return firstImage(in: head[start.lowerBound...], base: baseURL)
+        return firstImage(in: head[start...], base: baseURL)
     }
 
     // MARK: Markup

@@ -86,6 +86,7 @@ struct LibraryView: View {
         .background(Theme.canvas)
         .modifier(LibrarySelection(enabled: kind == .saved, articles: filtered.map(\.article)))
         .quickLook(filtered.map(\.article))
+        .fetchesImagesAhead(filtered.map(\.article))
         .confirmationDialog("Golești istoricul?", isPresented: confirmClearState.projectedValue) {
             Button("Golește istoricul", role: .destructive) { model.clearHistory() }
             Button("Anulează", role: .cancel) {}

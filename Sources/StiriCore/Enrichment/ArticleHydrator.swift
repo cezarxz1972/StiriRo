@@ -20,17 +20,18 @@ public enum PageMetadataParser {
     public static func parse(html: String, url: URL) -> PageMetadata {
         // Everything but the byline sits in the first part of the page.
         let head = String(html.prefix(250_000))
+        let tags = MetaTags(head)
         var metadata = PageMetadata()
-        metadata.title = (meta(head, "og:title") ?? meta(head, "twitter:title") ?? titleTag(head)).map(cleanTitle)
-        metadata.summary = meta(head, "og:description") ?? meta(head, "description")
-        let published = meta(head, "article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
-            ?? printedLabel(head) ?? jsonLDDate(head, "uploadDate")
+        metadata.title = (tags.value("og:title") ?? tags.value("twitter:title") ?? titleTag(head)).map(cleanTitle)
+        metadata.summary = tags.value("og:description") ?? tags.value("description")
+        let published = tags.value("article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
+            ?? printedLabel(head) ?? jsonLDDate(head, "\"uploadDate\"")
         metadata.publishedAt = published.flatMap(parseDate)
         if metadata.publishedAt != nil { metadata.publishedPrecision = published.map(precision(of:)) }
-        metadata.modifiedAt = (meta(head, "article:modified_time") ?? meta(head, "og:updated_time") ?? jsonLDDate(head, "dateModified"))
+        metadata.modifiedAt = (tags.value("article:modified_time") ?? tags.value("og:updated_time") ?? jsonLDDate(head, "\"dateModified\""))
             .flatMap(parseDate)
         // Never a store badge, logo or placeholder as the thumbnail.
-        metadata.imageURL = ThumbnailExtractor.pageImage(html: head, baseURL: url)
+        metadata.imageURL = ThumbnailExtractor.pageImage(head: head, tags: tags, baseURL: url)
         metadata.author = AuthorExtractor.author(html: html, url: url)
         return metadata
     }
@@ -59,39 +60,32 @@ public enum PageMetadataParser {
     }
 
     static func meta(_ html: String, _ name: String) -> String? {
-        for match in html.matches(of: /<meta\b[^>]*>/.ignoresCase()) {
-            let tag = String(match.output)
-            let lower = tag.lowercased()
-            guard lower.contains("property=\"\(name)\"") || lower.contains("name=\"\(name)\"")
-                    || lower.contains("property='\(name)'") || lower.contains("name='\(name)'") else { continue }
-            if let content = tag.firstMatch(of: /content\s*=\s*"([^"]*)"/.ignoresCase()) ?? tag.firstMatch(of: /content\s*=\s*'([^']*)'/.ignoresCase()) {
-                let value = HTMLText.plainText(String(content.output.1))
-                if !value.isEmpty { return value }
-            }
-        }
-        return nil
+        MetaTags(html).value(name)
     }
 
     static func titleTag(_ html: String) -> String? {
-        guard let match = html.firstMatch(of: /<title[^>]*>(.*?)<\/title>/.dotMatchesNewlines().ignoresCase()) else { return nil }
+        guard let match = MarkupScan.matches(of: /<title[^>]*>(.*?)<\/title>/.dotMatchesNewlines().ignoresCase(), startingWith: "<title", in: html, limit: 1).first else { return nil }
         let title = HTMLText.plainText(String(match.output.1))
         return title.isEmpty ? nil : title
     }
 
-    static func jsonLDDate(_ html: String, _ key: String = "datePublished") -> String? {
+    static func jsonLDDate(_ html: String, _ key: StaticString = "\"datePublished\"") -> String? {
         // `uploadDate`: Digi24's /video/ pages say when they were published only there.
-        html.matches(of: /"(datePublished|dateModified|uploadDate)"\s*:\s*"([^"]+)"/).first { $0.output.1 == key }.map { String($0.output.2) }
+        MarkupScan.matches(of: /"[A-Za-z]+"\s*:\s*"([^"]+)"/, startingWith: key, in: html, ignoringCase: false, limit: 1)
+            .first.map { String($0.output.1) }
     }
 
     /// Agerpres prints its date only as text: "Data: 24-12-2026 14:32", and on the English and
     /// Hungarian pages "Date: 2026-12-24 15:15:16" / "Dátum: …".
     static func printedLabel(_ html: String) -> String? {
-        guard let match = html.firstMatch(of: />\s*(?:Data|Date|Dátum):\s*(\d[\d\-. :]{9,18}\d)\s*</) else { return nil }
+        guard ["Data:", "Date:", "Dátum:"].contains(where: { html.utf8.firstRange(of: $0.utf8) != nil }),
+              let match = html.firstMatch(of: />\s*(?:Data|Date|Dátum):\s*(\d[\d\-. :]{9,18}\d)\s*</) else { return nil }
         return String(match.output.1)
     }
 
     static func itemprop(_ html: String, _ name: String) -> String? {
-        guard let match = html.firstMatch(of: /<[^>]*itemprop="datePublished"[^>]*>/.ignoresCase()) else { return nil }
+        guard MarkupScan.contains("itemprop=\"datePublished\"", in: html),
+              let match = html.firstMatch(of: /<[^>]*itemprop="datePublished"[^>]*>/.ignoresCase()) else { return nil }
         let tag = String(match.output)
         return (tag.firstMatch(of: /content="([^"]+)"/) ?? tag.firstMatch(of: /datetime="([^"]+)"/)).map { String($0.output.1) }
     }
