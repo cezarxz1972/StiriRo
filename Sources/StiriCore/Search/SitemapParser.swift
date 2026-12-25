@@ -44,7 +44,12 @@ public enum SitemapParser {
     public static func title(fromSlug url: URL) -> String {
         var slug = url.deletingPathExtension().lastPathComponent
         // Trailing numeric ids ("-29524", "--1621439") are not words; a trailing year ("-2023") is.
-        if let range = slug.range(of: #"-+\d{5,}$"#, options: .regularExpression) { slug.removeSubrange(range) }
+        // By hand: the archives of all years come through here, and a regex for each is felt.
+        let digits = slug.utf8.reversed().prefix { (0x30...0x39).contains($0) }.count
+        if digits >= 5, slug.utf8.dropLast(digits).last == UInt8(ascii: "-") {
+            slug = String(slug.dropLast(digits))
+            while slug.hasSuffix("-") { slug.removeLast() }
+        }
         let words = slug.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init).filter { !$0.isEmpty }
         guard let first = words.first else { return url.absoluteString }
         let sentence = ([first.prefix(1).uppercased() + first.dropFirst()] + words.dropFirst()).joined(separator: " ")

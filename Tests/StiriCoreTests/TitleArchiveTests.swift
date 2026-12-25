@@ -65,6 +65,44 @@ struct TitleArchiveTests {
         #expect(await archive.search(SearchQuery(text: "cutremur")).map(\.url) == [url])
     }
 
+    @Test("A long file goes in a part at a time; stopped midway, it does not count as read")
+    func gently() async throws {
+        let archive = try Self.archive()
+        let stories = (0..<2500).map { Self.story("/stiri/social/stire-cu-numarul-\($0)x.html") }
+        let stopped = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await archive.addGently(stories, source: .protv, progress: ("k", TitleArchive.finished))
+        }
+        #expect(await stopped.value == false)
+        #expect(await archive.progress("k") == nil)
+        #expect(await archive.addGently(stories, source: .protv, progress: ("k", TitleArchive.finished)))
+        #expect(await archive.progress("k")?.value == TitleArchive.finished)
+        #expect(await archive.currentStatus().stories == 2500)
+    }
+
+    @Test("A plain ISO date is read digit by digit, exactly as the search would", arguments: [
+        "2023-12-04", "2023-12-04T21:00", "2023-12-04 21:00:05", "2023-07-04T21:00:05Z", "2023-07-04T21:00:05.123Z",
+        "2023-07-04T21:00:05+03:00", "2023-07-04T21:00:05-0500", "2023-02-31", "2023-13-01T10:00:00Z", "2023-12-04T25:00:00Z"
+    ])
+    func isoDates(text: String) {
+        let plain = RomanianDateParser.plainISO8601(text), searched = RomanianDateParser.searchISO8601(text)
+        #expect(plain?.date == searched?.date)
+        #expect(plain?.precision == searched?.precision)
+    }
+
+    @Test("Anything else is left to the search", arguments: ["", "2023", "4 mai 2023", "2023-12-04T", "Publicat 2023-12-04T21:00", "2023-12-04T21:00 azi"])
+    func otherDates(text: String) {
+        #expect(RomanianDateParser.plainISO8601(text) == nil)
+    }
+
+    @Test("The headline from an address loses the number at its end, not a year", arguments: [
+        ("a-declarat-epidemie-29524", "A declarat epidemie"), ("pisica-salvata--1621439", "Pisica salvata"),
+        ("alegeri-in-2023", "Alegeri in 2023"), ("codul-x12345", "Codul x12345"), ("385178", "385178")
+    ])
+    func slug(slug: String, title: String) throws {
+        #expect(SitemapParser.title(fromSlug: try #require(URL(string: "https://www.digi24.ro/stiri/\(slug)"))) == title)
+    }
+
     @Test("Știrile ProTV is read first, and everything has its own place in the progress")
     func plan() throws {
         let jobs = TitleArchive.jobs(now: CalendarDay.literal(2026, 12, 25).start)
