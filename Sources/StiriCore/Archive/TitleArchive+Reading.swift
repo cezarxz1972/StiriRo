@@ -145,6 +145,7 @@ extension TitleArchive {
         case .sitemaps(let volume):
             var stories: [Story] = []
             for url in volume.urls {
+                guard await mayRun(job.isLong) else { return .stopped }
                 guard let found = await sitemap(url, volume: volume, source: job.source) else { return Task.isCancelled ? .stopped : .refused }
                 stories += found
                 try? await Task.sleep(for: job.pause)
@@ -153,7 +154,7 @@ extension TitleArchive {
             add(stories, source: job.source, progress: (job.key, Self.finished))
             return .finished
         case .observator:
-            return await readObservator(job)
+            return await readObservator(job, mayRun: mayRun)
         case .listing(let listing, let before, let until):
             return await readListing(job, listing, before: before, until: until, mayRun: mayRun)
         case .wayback(let year):
@@ -196,7 +197,7 @@ extension TitleArchive {
         return slug.split(whereSeparator: { $0 == "-" || $0 == "_" }).count { $0.contains { $0.isLetter } } >= 3
     }
 
-    private func readObservator(_ job: Job) async -> Outcome {
+    private func readObservator(_ job: Job, mayRun: @Sendable (Bool) async -> Bool) async -> Outcome {
         guard let index = try? await client.data(from: DateArchiveProvider.observatorIndex) else { return Task.isCancelled ? .stopped : .refused }
         let files = DateArchiveProvider.observatorArticleSitemaps(fromIndex: index)
         guard let first = files.first?.number, let last = files.last?.number else { return .refused }
@@ -204,6 +205,7 @@ extension TitleArchive {
         for file in files {
             let key = "\(job.key)-\(file.number)"
             if file.number != last, progress(key) != nil { continue }
+            guard await mayRun(job.isLong) else { return .stopped }
             // The first file gathers everything from before 2020 under later edit dates.
             let volume = file.number == first ? SitemapVolume(urls: [file.url], first: beginning, last: DateArchiveProvider.observatorFirstArchiveDay.adding(days: -1))
                 : SitemapVolume(urls: [file.url], first: DateArchiveProvider.observatorFirstArchiveDay, last: today)

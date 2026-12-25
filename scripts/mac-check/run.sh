@@ -209,7 +209,9 @@ if launch; then
   ui key 46 cmd; sleep 25
   local_cpu() { ps -o cputime= -p "$PID" | awk -F'[:.]' '{ print ($1 * 60 + $2) * 100 + $3 }' }
   BEFORE=$(local_cpu); sleep 30; AFTER=$(local_cpu)
+  sample "$PID" 5 -file "$REPORT/sample-minimizat.txt" >/dev/null 2>&1
   say "- procesor cu fereastra minimizată în timpul unei căutări: $(( (AFTER - BEFORE) / 30.0 ))% în 30 s"
+  check "aplicația se odihnește cu fereastra minimizată" test $(( AFTER - BEFORE )) -lt 150
   quit
 else
   flunk "aplicația pornește pentru căutare"

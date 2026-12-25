@@ -90,7 +90,7 @@ struct SettingsView: View {
                 if model.titleArchiveStatus.stories > 0 {
                     Button("Șterge arhiva de titluri", role: .destructive, action: model.deleteTitleArchive)
                 }
-                Text("Întâi Știrile ProTV (din 2008), apoi celelalte surse, plus Wayback Machine. Listele scurte se citesc oricând, cele lungi doar la priză. Se păstrează numai titlul, linkul și data. Căutările găsesc apoi titlurile imediat.")
+                Text("Întâi Știrile ProTV (din 2008), apoi celelalte surse, plus Wayback Machine. Citește doar cât fereastra e vizibilă, iar listele lungi doar la priză. Se păstrează numai titlul, linkul și data. Căutările găsesc apoi titlurile imediat.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

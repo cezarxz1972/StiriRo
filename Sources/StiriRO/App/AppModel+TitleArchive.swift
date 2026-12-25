@@ -16,11 +16,12 @@ extension AppModel {
         }
     }
 
-    /// Never while the person searches (both ask the same sites), nor hot or in Low Power Mode; the
+    /// Never while the app is idle (window minimised, hidden or covered), nor while the person
+    /// searches (both ask the same sites), nor hot or in Low Power Mode; the
     /// long lists only on the charger.
     private func mayReadTitles(isLong: Bool) -> Bool {
         let system = ProcessInfo.processInfo
-        guard !search.isSearchingRemote, !search.isLoadingMore, !system.isLowPowerModeEnabled,
+        guard !isAppIdle, !search.isSearchingRemote, !search.isLoadingMore, !system.isLowPowerModeEnabled,
               system.thermalState.rawValue <= ProcessInfo.ThermalState.fair.rawValue else { return false }
         return !isLong || IOPSGetTimeRemainingEstimate() == kIOPSTimeRemainingUnlimited
     }
