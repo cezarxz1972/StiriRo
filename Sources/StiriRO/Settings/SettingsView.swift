@@ -48,6 +48,11 @@ struct SettingsView: View {
         return "\(status.stories.formatted()) știri, \(size)\(since)"
     }
 
+    private var titleSummary: String {
+        let status = model.titleArchiveStatus
+        return "\(status.stories.formatted()), \(status.bytes.formatted(.byteCount(style: .file)))"
+    }
+
     private var generalForm: some View {
         @Bindable var model = model
         return Form {
@@ -75,6 +80,21 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Arhivă de titluri") {
+                Toggle("Adună titlurile din toți anii", isOn: $model.isTitleArchiveOn)
+                LabeledContent("Titluri", value: titleSummary)
+                if model.isTitleArchiveOn {
+                    LabeledContent("Citit", value: "\(model.titleArchiveStatus.done) din \(model.titleArchiveStatus.total) liste")
+                    if let current = model.titleArchiveStatus.current { LabeledContent("Acum", value: current) }
+                }
+                if model.titleArchiveStatus.stories > 0 {
+                    Button("Șterge arhiva de titluri", role: .destructive, action: model.deleteTitleArchive)
+                }
+                Text("Întâi Știrile ProTV (din 2008), apoi celelalte surse, plus Wayback Machine. Listele scurte se citesc oricând, cele lungi doar la priză. Se păstrează numai titlul, linkul și data. Căutările găsesc apoi titlurile imediat.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Arhivă după nume") {
                 Toggle("Indexează arhiva Știrile ProTV", isOn: $model.isNameIndexOn)
                 LabeledContent("Indexate", value: indexSummary)
@@ -88,6 +108,7 @@ struct SettingsView: View {
             .task {
                 while !Task.isCancelled {
                     await model.refreshNameIndexStatus()
+                    await model.refreshTitleArchiveStatus()
                     try? await Task.sleep(for: .seconds(10))
                 }
             }

@@ -66,7 +66,7 @@ struct ContentView: View {
             case .siteCheck(let source):
                 SiteCheckSheet(source: source)
             case .onlineResult(let result):
-                OnlineResultSheet(result: result, page: model.onlineSearch.resolved[result.id])
+                OnlineResultSheet(result: result, page: model.onlineSearch.resolved[result.id] ?? NewsSearchURL.publisherURL(result.link))
             }
         }
         .sheet(item: $model.smartFolderDraft) { draft in

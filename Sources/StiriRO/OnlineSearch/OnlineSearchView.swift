@@ -22,6 +22,7 @@ struct OnlineSearchView: View {
 
                 if search.isEmptyAnswer {
                     nothingFound(search)
+                    allYearsRow(search)
                 } else if search.shown != nil || search.isWorking {
                     localSection(search)
                     onlineSection(search)
@@ -58,9 +59,37 @@ struct OnlineSearchView: View {
         }
     }
 
+    /// "Caută în toți anii": the button, then how far the search got.
+    @ViewBuilder
+    private func allYearsRow(_ search: OnlineSearchModel) -> some View {
+        if let progress = search.allYears {
+            HStack(spacing: 8) {
+                if progress.isRunning { Spinner(.small) }
+                Text(allYearsText(progress)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if progress.isRunning { Button("Oprește", action: search.stopAllYears).buttonStyle(.bordered) }
+            }
+        } else if search.shown != nil, search.failure == nil {
+            Button("Caută în toți anii, din 2008", systemImage: "clock.arrow.circlepath") { search.searchAllYears() }
+                .buttonStyle(.bordered)
+                .help("Întreabă Google News an cu an și GDELT, care caută și în textul știrilor din 2017 încoace")
+        }
+    }
+
+    private func allYearsText(_ progress: AllYearsProgress) -> String {
+        let texts = switch progress.texts {
+        case .searching: progress.isRunning ? "se caută și în textul știrilor" : "căutarea în text a fost oprită"
+        case .found(let count): "\(count) găsite în textul știrilor"
+        case .unavailable: "căutarea în text (GDELT) nu răspunde acum"
+        }
+        let years = "Google News: \(progress.done) din \(progress.total) intervale" + (progress.failure == nil ? "" : ", apoi nu a mai răspuns")
+        return years + " · " + texts
+    }
+
     @ViewBuilder
     private func onlineSection(_ search: OnlineSearchModel) -> some View {
         OnlineSectionHeader(title: "Rezultate online", symbol: "globe", count: search.online.isEmpty ? nil : search.online.count)
+        allYearsRow(search)
         if let failure = search.failure {
             OnlineNotice(symbol: "wifi.exclamationmark", text: failure.message) {
                 browserButton(search)

@@ -297,6 +297,17 @@ final class AppModel {
         static let keepRunningForAlerts = "keepRunningForAlerts"
     }
 
+    let titleArchive: TitleArchive?
+    var titleArchiveStatus = TitleArchiveStatus()
+    @ObservationIgnored var titleTask: Task<Void, Never>?
+    var isTitleArchiveOn = false {
+        didSet {
+            guard isTitleArchiveOn != oldValue else { return }
+            defaults.set(isTitleArchiveOn, forKey: "titleArchiveOn")
+            updateTitleArchive()
+        }
+    }
+
     let nameIndex: NameIndex?
     var nameIndexStatus = NameIndexStatus()
     @ObservationIgnored var indexTask: Task<Void, Never>?
@@ -324,10 +335,17 @@ final class AppModel {
         let paced = PacedFetcher()
         let namesFile = ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "names.sqlite")
         nameIndex = try? NameIndex(fileURL: namesFile, client: paced)
-        search = SearchModel(store: store, names: nameIndex, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
+        // Its own pace, without a quick start: it steps aside while the person searches.
+        let titles = try? TitleArchive(fileURL: ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "titles.sqlite"),
+                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1))
+        titleArchive = titles
+        search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
                              dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(24)))
         onlineSearch = OnlineSearchModel { query in
-            await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
+            let saved = await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
+            let known = Set(saved.map(\.id))
+            let titles = await titles?.search(query, limit: OnlineSearchModel.localLimit) ?? []
+            return saved + titles.filter { !known.contains($0.id) }
         }
         storage = StorageModel(store: store)
         customSources = CustomSourcesModel(store: store)
@@ -336,6 +354,7 @@ final class AppModel {
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
             Keys.hideNoise: true,
+            "titleArchiveOn": true,
             Keys.readerFontScale: 1.0,
         ])
         refreshInterval = RefreshInterval(rawValue: defaults.integer(forKey: Keys.refreshInterval)) ?? .thirty
@@ -361,6 +380,8 @@ final class AppModel {
         // A due cleanup runs (at most 3 s) before NewsRo quits.
         AppDelegate.beforeTerminate = { [weak self] in await self?.finishBeforeTermination() }
         updateNameIndexing()
+        isTitleArchiveOn = defaults.bool(forKey: "titleArchiveOn")
+        updateTitleArchive()
     }
 
     // MARK: Lifecycle
