@@ -124,11 +124,13 @@ final class SearchModel {
     private let dateService: DateArchiveService
     private let hydrator: ArticleHydrator
     private let names: NameIndex?
+    private let titles: TitleArchive?
 
-    init(store: ArticleStore?, names: NameIndex? = nil, service: ArchiveSearchService, dateService: DateArchiveService,
+    init(store: ArticleStore?, names: NameIndex? = nil, titles: TitleArchive? = nil, service: ArchiveSearchService, dateService: DateArchiveService,
          hydrator: ArticleHydrator = ArticleHydrator(maxConcurrent: 6)) {
         self.store = store
         self.names = names
+        self.titles = titles
         self.service = service
         self.dateService = dateService
         self.hydrator = hydrator
@@ -298,7 +300,7 @@ final class SearchModel {
         }
         isStarting = true
         let query = everyOutlet, generation = generation
-        task = Task { [weak self, store, names] in
+        task = Task { [weak self, store, names, titles] in
             // 1. Local index after a tiny debounce: the store is an actor, so without it fast
             // typing would queue one query per keystroke behind each other.
             try? await Task.sleep(for: .milliseconds(120))
@@ -310,6 +312,15 @@ final class SearchModel {
             } else if let self {
                 for article in self.fallbackArticles() where SearchMatcher.matches(article, query: query) {
                     self.pool[article.id] = article
+                    self.localIDs.insert(article.id)
+                }
+            }
+            // Headlines of all years, gathered beforehand. They never carry the reporter's name.
+            if let titles, query.mode != .author {
+                let found = await titles.search(query)
+                guard let self, !Task.isCancelled, generation == self.generation else { return }
+                for article in found {
+                    self.merge(article)
                     self.localIDs.insert(article.id)
                 }
             }

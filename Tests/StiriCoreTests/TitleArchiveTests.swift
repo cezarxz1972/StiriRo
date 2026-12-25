@@ -1,0 +1,145 @@
+import Foundation
+import Synchronization
+import Testing
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import StiriCore
+
+@Suite("Title archive")
+struct TitleArchiveTests {
+    /// Answers with `body` and counts the addresses asked for.
+    final class Site: HTTPFetching {
+        let asked = Mutex<[String]>([])
+        let body: @Sendable (String) throws -> String
+        init(_ body: @escaping @Sendable (String) throws -> String) { self.body = body }
+        func get(_ url: URL, validators: HTTPValidators?, policy: HTTPClient.FetchPolicy) async throws -> HTTPClient.Response {
+            asked.withLock { $0.append(url.absoluteString) }
+            return .data(Data(try body(url.absoluteString).utf8), HTTPValidators(etag: nil, lastModified: nil))
+        }
+        func prefix(_ url: URL, maxBytes: Int) async throws -> Data { Data() }
+    }
+
+    static func archive(client: any HTTPFetching = Site { _ in throw HTTPClient.HTTPError.status(500) },
+                        wayback: @escaping @Sendable (URL) async throws -> Data = { _ in Data() }) throws -> TitleArchive {
+        try TitleArchive(fileURL: FileManager.default.temporaryDirectory.appending(path: "titles-\(UUID().uuidString)/t.sqlite"), client: client, wayback: wayback)
+    }
+
+    static func story(_ path: String, title: String? = nil, day: CalendarDay = .literal(2012, 5, 3), precision: DatePrecision = .day) -> TitleArchive.Story {
+        .init(url: URL(string: "https://stirileprotv.ro\(path)")!, title: title, published: day.start, precision: precision)
+    }
+
+    @Test("Finds words of the headline or address, in any order and without diacritics, by outlet and period")
+    func search() async throws {
+        let archive = try Self.archive()
+        await archive.add([Self.story("/stiri/actualitate/cutremur-puternic-in-vrancea.html", title: "Cutremur puternic în Vrancea"),
+                           Self.story("/stiri/actualitate/inundatii-grave-la-galati.html", day: .literal(2015, 1, 1))], source: .protv)
+        #expect(await archive.search(SearchQuery(text: "vrancea cutrem")).map(\.title) == ["Cutremur puternic în Vrancea"])
+        #expect(await archive.search(SearchQuery(text: "inundații")).map(\.title) == ["Inundatii grave la galati"])
+        #expect(await archive.search(SearchQuery(text: "cutremur galati")).isEmpty)
+        #expect(await archive.search(SearchQuery(text: "cutremur", sources: [.digi24])).isEmpty)
+        #expect(await archive.search(SearchQuery(text: "cutremur", period: .year(2012))).count == 1)
+        #expect(await archive.search(SearchQuery(text: "cutremur", period: .year(2013))).isEmpty)
+        #expect(await archive.search(SearchQuery(text: "cu\"tremur OR *")).isEmpty)
+    }
+
+    @Test("A story is kept once; a real headline and a surer date replace what the address gave")
+    func upgrade() async throws {
+        let archive = try Self.archive()
+        await archive.add([Self.story("/stiri/social/pisica-salvata-de-pompieri.html", day: .literal(2020, 1, 1), precision: .unknown)], source: .protv)
+        #expect(await archive.add([Self.story("/stiri/social/pisica-salvata-de-pompieri.html", title: "Pisică salvată de pompieri", precision: .minute)], source: .protv) == 0)
+        let found = await archive.search(SearchQuery(text: "pisica"))
+        #expect(found.map(\.title) == ["Pisică salvată de pompieri"])
+        #expect(found.first?.publishedAt == CalendarDay.literal(2012, 5, 3).start)
+        #expect(await archive.currentStatus().counts == [.protv: 1])
+        await archive.delete()
+        #expect(await archive.search(SearchQuery(text: "pisica")).isEmpty)
+        #expect(await archive.currentStatus().stories == 0)
+    }
+
+    @Test("Opens the outlet's own address")
+    func addresses() async throws {
+        let archive = try Self.archive()
+        let url = URL(string: "https://www.digi24.ro/stiri/actualitate/cutremur-mare-in-romania-385178")!
+        await archive.add([.init(url: url, title: nil, published: .now, precision: .day)], source: .digi24)
+        #expect(await archive.search(SearchQuery(text: "cutremur")).map(\.url) == [url])
+    }
+
+    @Test("Știrile ProTV is read first, and everything has its own place in the progress")
+    func plan() throws {
+        let jobs = TitleArchive.jobs(now: CalendarDay.literal(2026, 12, 25).start)
+        let firstOther = try #require(jobs.firstIndex { $0.source != .protv })
+        #expect(jobs[firstOther...].allSatisfy { $0.source != .protv })
+        #expect(Set(jobs.map(\.key)).count == jobs.count)
+        #expect(Set(jobs.map(\.source)) == Set(TitleArchive.sources))
+    }
+
+    @Test("A long list goes on from the page where it stopped, and ends at the page that does not exist")
+    func listing() async throws {
+        let site = Site { address in
+            guard let page = Int(address.split(separator: "=").last ?? ""), page <= 3 else { throw HTTPClient.HTTPError.status(400) }
+            return "[" + (0..<100).map { "{\"link\":\"https://hotnews.ro/stire-despre-cutremur-\(page)-\($0)\",\"title\":{\"rendered\":\"Titlul \(page) \($0)\"},\"date\":\"2016-03-01T10:00:00\"}" }.joined(separator: ",") + "]"
+        }
+        let archive = try Self.archive(client: site)
+        let listing = ArchiveRoute.Listing(endpoints: { [.init(url: URL(string: "https://hotnews.ro/x?page=\($0)")!, format: .wordpressJSON)] }, fullPage: 100)
+        let job = TitleArchive.Job(key: "k", source: .hotnews, label: "x", kind: .listing(listing, before: nil, until: nil), isLong: true, closed: .distantPast)
+        let allowance = Mutex(2)
+        #expect(await archive.read(job) { _ in allowance.withLock { $0 -= 1; return $0 >= 0 } } == .stopped)
+        #expect(await archive.progress("k")?.value == "3")
+        #expect(await archive.read(job) == .finished)
+        #expect(site.asked.withLock { $0.map { $0.suffix(1) } } == ["1", "2", "3", "4"])
+        #expect(await archive.isDone(job, now: .now))
+        #expect(await archive.currentStatus().stories == 300)
+    }
+
+    @Test("The Wayback Machine's list: stories only, clean addresses, and the key to go on with")
+    func wayback() async throws {
+        let first = """
+        http://www.stirileprotv.ro:80/stiri/actualitate/cutremur-in-vrancea-azi.html?utm=1 20120503101500
+        http://stirileprotv.ro/stiri/actualitate/ 20120503101500
+        http://stirileprotv.ro/stiri/actualitate/cutremur-in-vrancea-azi.html 20120504101500
+
+        ro%2Cstirileprotv%29%2Fx+20120504
+        """
+        let page = try #require(WaybackCatalog.parse(Data(first.utf8), source: .protv))
+        #expect(page.stories.map(\.url.absoluteString) == ["https://www.stirileprotv.ro/stiri/actualitate/cutremur-in-vrancea-azi.html"])
+        #expect(page.stories.first?.precision == .unknown)
+        #expect(page.resumeKey == "ro%2Cstirileprotv%29%2Fx+20120504")
+        #expect(WaybackCatalog.parse(Data("<html>503</html>".utf8), source: .protv) == nil)
+
+        let archive = try Self.archive { url in
+            Data((url.absoluteString.contains("resumeKey=") ? "http://stirileprotv.ro/stiri/social/a-doua-pagina-citita.html 20120601000000\n" : first).utf8)
+        }
+        let job = TitleArchive.Job(key: "w", source: .protv, label: "w", kind: .wayback(year: 2012), isLong: true, closed: .distantPast)
+        #expect(await archive.read(job) == .finished)
+        #expect(await archive.currentStatus().stories == 2)
+    }
+
+    @Test("A refusal leaves the site alone and keeps nothing as read")
+    func refusal() async throws {
+        let site = Site { _ in throw HTTPClient.HTTPError.browserCheck }
+        let archive = try Self.archive(client: site) { _ in throw URLError(.timedOut) }
+        await archive.build(rounds: 1) { _ in true }
+        let status = await archive.currentStatus()
+        #expect(status.done == 0)
+        // One question per outlet, not one per list.
+        #expect(site.asked.withLock { $0.count } == 6)
+    }
+
+    @Test("A section is read from the page where its older part begins, and a missing file is no refusal")
+    func seeking() async throws {
+        // Ten pages, one per year from 2026 back.
+        let site = Site { address in
+            guard let page = Int(address.split(separator: "=").last ?? ""), page <= 10 else { throw HTTPClient.HTTPError.status(404) }
+            return "[" + (0..<100).map { "{\"link\":\"https://hotnews.ro/stire-despre-cutremur-\(page)-\($0)\",\"title\":{\"rendered\":\"Titlul \(page) \($0)\"},\"date\":\"\(2027 - page)-03-01T10:00:00\"}" }.joined(separator: ",") + "]"
+        }
+        let archive = try Self.archive(client: site)
+        let listing = ArchiveRoute.Listing(endpoints: { [.init(url: URL(string: "https://hotnews.ro/x?page=\($0)")!, format: .wordpressJSON)] }, fullPage: 100, estimate: { _, _ in 9 })
+        let job = TitleArchive.Job(key: "k", source: .hotnews, label: "x", kind: .listing(listing, before: CalendarDay.literal(2021, 1, 1).start, until: nil), isLong: true, closed: .distantPast)
+        #expect(await archive.read(job) == .finished)
+        for year in 2017...2020 { #expect(await archive.search(SearchQuery(text: "cutremur", period: .year(year))).count == 100) }
+
+        let volume = SitemapVolume(urls: [URL(string: "https://hotnews.ro/x?page=99")!], first: .literal(2012, 6, 1), last: .literal(2012, 6, 30))
+        #expect(await archive.read(.init(key: "s", source: .hotnews, label: "x", kind: .sitemaps(volume), isLong: false, closed: .distantPast)) == .finished)
+    }
+}

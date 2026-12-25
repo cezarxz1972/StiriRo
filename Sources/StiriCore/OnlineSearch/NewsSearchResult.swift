@@ -84,7 +84,7 @@ enum NewsSearchParser {
     }
 
     /// The same headline of the same outlet is listed once.
-    private static func deduplicated(_ results: [NewsSearchResult]) -> [NewsSearchResult] {
+    static func deduplicated(_ results: [NewsSearchResult]) -> [NewsSearchResult] {
         var seen: Set<String> = []
         return results.filter { seen.insert(NewsTitleKey.key($0.title, domain: $0.domain)).inserted }
     }

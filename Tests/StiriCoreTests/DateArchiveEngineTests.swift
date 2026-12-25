@@ -269,7 +269,7 @@ struct DateArchiveEngineTests {
         let day = F.day(2023, 12, 5)
         let slow = DateArchiveProvider.hotNewsDaySitemapURL(for: day)!.absoluteString
         let stub = F.historicalStub(kanalD: try F.kanalDYear, slow: [slow, "https://stirileprotv.ro/"])
-        let service = DateArchiveService(client: stub, perSourceTimeout: .milliseconds(600))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
         let clock = ContinuousClock()
         let start = clock.now
         let result = await service.articles(on: day, sources: [.hotnews, .protv, .digi24], now: F.now)

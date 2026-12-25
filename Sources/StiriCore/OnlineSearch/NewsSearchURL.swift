@@ -4,8 +4,9 @@ import Foundation
 /// browser, and the links of its results.
 public enum NewsSearchURL {
     /// `site:<domain> <query>` when an outlet is chosen, else only the query.
-    static func searchTerms(_ query: String, sourceDomain: String?) -> String {
-        let query = normalized(query)
+    static func searchTerms(_ query: String, sourceDomain: String?, window: NewsSearchWindow? = nil) -> String {
+        var query = normalized(query)
+        if let window { query += " after:\(window.from) before:\(window.to)" }
         guard let sourceDomain, !sourceDomain.isEmpty else { return query }
         return "site:\(sourceDomain) \(query)"
     }
@@ -16,8 +17,8 @@ public enum NewsSearchURL {
     }
 
     /// `https://news.google.com/rss/search?q=…&hl=ro&gl=RO&ceid=RO:ro`
-    public static func buildNewsSearchURL(query: String, sourceDomain: String? = nil) -> URL? {
-        make("rss/search", query: query, sourceDomain: sourceDomain)
+    public static func buildNewsSearchURL(query: String, sourceDomain: String? = nil, window: NewsSearchWindow? = nil) -> URL? {
+        make("rss/search", query: query, sourceDomain: sourceDomain, window: window)
     }
 
     /// The same search as a page, for the default browser.
@@ -29,9 +30,9 @@ public enum NewsSearchURL {
     /// `URLQueryItem` partly leaves as they are).
     private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
-    private static func make(_ path: String, query: String, sourceDomain: String?) -> URL? {
+    private static func make(_ path: String, query: String, sourceDomain: String?, window: NewsSearchWindow? = nil) -> URL? {
         guard !normalized(query).isEmpty,
-              let terms = searchTerms(query, sourceDomain: sourceDomain).addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+              let terms = searchTerms(query, sourceDomain: sourceDomain, window: window).addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
         return URL(string: "https://news.google.com/\(path)?q=\(terms)&hl=ro&gl=RO&ceid=RO:ro")
     }
 

@@ -75,6 +75,21 @@ public actor NewsSearchService {
         return results
     }
 
+    /// One stretch of time of "Caută în toți anii". Not kept in memory: the page holds what it found.
+    /// - Returns: the stories, and whether Google News cut the list at its limit.
+    func search(_ query: String, sourceDomain: String?, window: NewsSearchWindow) async throws -> (results: [NewsSearchResult], isFull: Bool) {
+        guard let url = NewsSearchURL.buildNewsSearchURL(query: query, sourceDomain: sourceDomain, window: window) else { return ([], false) }
+        do {
+            let data = try await fetch(url)
+            try Task.checkCancellation()
+            guard data.prefix(2048).range(of: Data("<rss".utf8)) != nil else { throw NewsSearchFailure.blocked }
+            return (try NewsSearchParser.results(from: data), try RSSParser.parse(data).count >= NewsSearchWindow.feedLimit)
+        } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw Self.failure(for: error)
+        }
+    }
+
     static func failure(for error: any Error) -> NewsSearchFailure {
         switch error {
         case let failure as NewsSearchFailure: failure

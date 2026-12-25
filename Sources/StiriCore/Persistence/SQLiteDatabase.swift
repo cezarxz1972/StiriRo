@@ -17,6 +17,8 @@ final class SQLiteDatabase {
     enum Value {
         case text(String)
         case double(Double)
+        /// 64 bits kept exactly (hashes).
+        case integer(Int64)
         case blob(Data)
         case null
     }
@@ -122,6 +124,8 @@ final class SQLiteDatabase {
                 sqlite3_bind_text(statement, index, text, -1, Self.transient)
             case .double(let number):
                 sqlite3_bind_double(statement, index, number)
+            case .integer(let number):
+                sqlite3_bind_int64(statement, index, number)
             case .blob(let data):
                 _ = data.withUnsafeBytes { buffer in
                     sqlite3_bind_blob(statement, index, buffer.baseAddress, Int32(buffer.count), Self.transient)
