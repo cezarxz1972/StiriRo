@@ -80,6 +80,21 @@ struct TitleArchiveTests {
         #expect(await archive.currentStatus().stories == 2500)
     }
 
+    @Test("A plain ISO date is read digit by digit, exactly as the search would", arguments: [
+        "2023-12-04", "2023-12-04T21:00", "2023-12-04 21:00:05", "2023-07-04T21:00:05Z", "2023-07-04T21:00:05.123Z",
+        "2023-07-04T21:00:05+03:00", "2023-07-04T21:00:05-0500", "2023-02-31", "2023-13-01T10:00:00Z", "2023-12-04T25:00:00Z"
+    ])
+    func isoDates(text: String) {
+        let plain = RomanianDateParser.plainISO8601(text), searched = RomanianDateParser.searchISO8601(text)
+        #expect(plain?.date == searched?.date)
+        #expect(plain?.precision == searched?.precision)
+    }
+
+    @Test("Anything else is left to the search", arguments: ["", "2023", "4 mai 2023", "2023-12-04T", "Publicat 2023-12-04T21:00", "2023-12-04T21:00 azi"])
+    func otherDates(text: String) {
+        #expect(RomanianDateParser.plainISO8601(text) == nil)
+    }
+
     @Test("The headline from an address loses the number at its end, not a year", arguments: [
         ("a-declarat-epidemie-29524", "A declarat epidemie"), ("pisica-salvata--1621439", "Pisica salvata"),
         ("alegeri-in-2023", "Alegeri in 2023"), ("codul-x12345", "Codul x12345"), ("385178", "385178")

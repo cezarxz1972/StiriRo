@@ -39,6 +39,60 @@ public enum RomanianDateParser {
     }
 
     static func iso8601(_ text: String) -> Result? {
+        plainISO8601(text) ?? searchISO8601(text)
+    }
+
+    /// "2023-12-04", "2023-12-04T21:00[:05[.123]][Z|+02:00|+0200]" and nothing around it, digit by
+    /// digit: sitemaps bring tens of thousands of these, and a regex for each took most of the time.
+    static func plainISO8601(_ text: String) -> Result? {
+        var text = text
+        return text.withUTF8 { bytes in
+            var at = 0
+            func number(_ digits: Int) -> Int? {
+                guard at + digits <= bytes.count else { return nil }
+                var value = 0
+                for byte in bytes[at..<at + digits] {
+                    guard (0x30...0x39).contains(byte) else { return nil }
+                    value = value * 10 + Int(byte - 0x30)
+                }
+                at += digits
+                return value
+            }
+            func skip(_ character: Unicode.Scalar) -> Bool {
+                guard at < bytes.count, bytes[at] == UInt8(ascii: character) else { return false }
+                at += 1
+                return true
+            }
+            guard let year = number(4), skip("-"), let month = number(2), skip("-"), let day = number(2) else { return nil }
+            if at == bytes.count { return make(year: year, month: month, day: day, precision: .day) }
+            guard skip("T") || skip(" "), let hour = number(2), skip(":"), let minute = number(2) else { return nil }
+            var second: Int?
+            if skip(":") {
+                guard let value = number(2) else { return nil }
+                second = value
+            }
+            if skip(".") {
+                guard number(1) != nil else { return nil }
+                while number(1) != nil {}
+            }
+            var zone = timeZone
+            if skip("Z") {
+                zone = .gmt
+            } else if at < bytes.count {
+                let sign = skip("-") ? -1 : 1
+                guard sign < 0 || skip("+"), let hours = number(2) else { return nil }
+                _ = skip(":")
+                guard let minutes = number(2) else { return nil }
+                zone = TimeZone(secondsFromGMT: sign * (hours * 3600 + minutes * 60)) ?? timeZone
+            }
+            guard at == bytes.count else { return nil }
+            return make(year: year, month: month, day: day, hour: hour, minute: minute, second: second, timeZone: zone,
+                        precision: second == nil ? .minute : .second)
+        }
+    }
+
+    /// The same anywhere in a longer text.
+    static func searchISO8601(_ text: String) -> Result? {
         guard let match = text.firstMatch(of: /(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?/) else {
             if let day = text.firstMatch(of: /^(\d{4})-(\d{2})-(\d{2})$/) {
                 return make(year: Int(day.output.1), month: Int(day.output.2), day: Int(day.output.3), precision: .day)
