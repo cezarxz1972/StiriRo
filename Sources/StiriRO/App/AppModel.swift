@@ -13,6 +13,8 @@ final class AppModel {
     var selection: SidebarItem? = .today {
         didSet {
             guard oldValue != selection else { return }
+            // An active search covers every page: picking another one leaves the search.
+            if !searchText.isEmpty { searchText = "" }
             path.removeAll()
             // Open reader tabs stay (lightweight) and come back with the „Taburi" button.
             isWorkspaceVisible = false
