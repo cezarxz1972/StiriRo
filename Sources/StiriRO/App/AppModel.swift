@@ -837,6 +837,8 @@ final class AppModel {
         if new != previous {
             activity = new
             scheduleImageFlush(for: new)
+            updateTitleArchive()
+            updateNameIndexing()
         }
         if isBackgroundWorkAllowed {
             // Restarted only after a pause; new work (refresh, cards on screen) starts it itself.

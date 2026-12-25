@@ -35,14 +35,17 @@ public actor TitleArchive {
     private let database: SQLiteDatabase
     let client: any HTTPFetching
     let wayback: @Sendable (URL) async throws -> Data
+    /// The most of one processor core the gathering may take, on average.
+    let effort: Double
     var status = TitleArchiveStatus()
     /// An outlet that refused or did not answer is left alone until then.
     var pausedUntil: [String: Date] = [:]
 
-    public init(fileURL: URL, client: any HTTPFetching, wayback: (@Sendable (URL) async throws -> Data)? = nil) throws {
+    public init(fileURL: URL, client: any HTTPFetching, wayback: (@Sendable (URL) async throws -> Data)? = nil, effort: Double = 0.1) throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         database = try SQLiteDatabase(path: fileURL.path(percentEncoded: false))
         self.client = client
+        self.effort = effort
         let slow = HTTPClient(timeout: 90)
         self.wayback = wayback ?? { try await slow.getData($0, headers: ["User-Agent": WaybackCatalog.userAgent]) }
         try database.execute("""
@@ -114,6 +117,7 @@ public actor TitleArchive {
     func add(_ stories: [Story], source: NewsSource, progress: (key: String, value: String)? = nil, now: Date = .now) -> Int {
         guard let number = Self.sources.firstIndex(of: source) else { return 0 }
         var added = 0
+        let site = Self.site(source)
         try? database.transaction {
             for story in stories {
                 let canonical = URLCanonicalizer.canonical(story.url)
@@ -125,7 +129,6 @@ public actor TitleArchive {
                 case .day: 1
                 default: 2
                 }
-                let site = Self.site(source)
                 let address = canonical.hasPrefix(site + "/") ? String(canonical.dropFirst(site.count)) : canonical
                 try database.execute("INSERT OR IGNORE INTO stories (key, source, published, precise, address, title) VALUES (?, ?, ?, ?, ?, ?)",
                                      [key, .integer(Int64(number)), .integer(Int64(story.published.timeIntervalSince1970)), .integer(precise), .text(address), .text(title)])
@@ -147,6 +150,36 @@ public actor TitleArchive {
             }
         }
         return added
+    }
+
+    /// `add` a thousand at a time with rests between, so that a file of 40,000 stories neither holds a
+    /// processor core nor keeps a search waiting. False when cancelled: the progress is not written then.
+    func addGently(_ stories: [Story], source: NewsSource, progress: (key: String, value: String)) async -> Bool {
+        var start = 0
+        repeat {
+            guard !Task.isCancelled else { return false }
+            let end = min(start + 1000, stories.count)
+            let began = ContinuousClock.now
+            withPool { _ = add(Array(stories[start..<end]), source: source, progress: end == stories.count ? progress : nil) }
+            start = end
+            await rest(after: .now - began)
+        } while start < stories.count
+        return true
+    }
+
+    /// Work that took `time` is followed by a rest long enough to stay within `effort`.
+    func rest(after time: Duration) async {
+        guard effort < 1 else { return }
+        try? await Task.sleep(for: min(time * (1 / effort - 1), .seconds(60)))
+    }
+
+    /// What Foundation leaves for later is freed at once.
+    private func withPool(_ body: () -> Void) {
+        #if canImport(ObjectiveC)
+        autoreleasepool(invoking: body)
+        #else
+        body()
+        #endif
     }
 
     func progress(_ key: String) -> (value: String, at: Date)? {

@@ -90,7 +90,7 @@ struct SettingsView: View {
                 if model.titleArchiveStatus.stories > 0 {
                     Button("Șterge arhiva de titluri", role: .destructive, action: model.deleteTitleArchive)
                 }
-                Text("Întâi Știrile ProTV (din 2008), apoi celelalte surse, plus Wayback Machine. Citește doar cât fereastra e vizibilă, iar listele lungi doar la priză. Se păstrează numai titlul, linkul și data. Căutările găsesc apoi titlurile imediat.")
+                Text("Întâi Știrile ProTV (din 2008), apoi celelalte surse, plus Wayback Machine. Citește încet și doar cât NewsRo e aplicația din față, iar listele lungi doar la priză. Se păstrează numai titlul, linkul și data. Căutările găsesc apoi titlurile imediat.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -101,7 +101,7 @@ struct SettingsView: View {
                 if model.nameIndexStatus.stories > 0 {
                     Button("Șterge indexul", role: .destructive, action: model.deleteNameIndex)
                 }
-                Text("Citește încet, doar la priză, câtă vreme aplicația e deschisă. Ține numai titlul, linkul și numele din fiecare știre, nu textul. Un an de știri durează cam 20 de ore.")
+                Text("Citește încet, doar la priză și doar cât NewsRo e aplicația din față. Ține numai titlul, linkul și numele din fiecare știre, nu textul. Un an de știri durează cam 20 de ore.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

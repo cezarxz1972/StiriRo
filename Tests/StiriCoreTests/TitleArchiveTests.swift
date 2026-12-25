@@ -65,6 +65,29 @@ struct TitleArchiveTests {
         #expect(await archive.search(SearchQuery(text: "cutremur")).map(\.url) == [url])
     }
 
+    @Test("A long file goes in a part at a time; stopped midway, it does not count as read")
+    func gently() async throws {
+        let archive = try Self.archive()
+        let stories = (0..<2500).map { Self.story("/stiri/social/stire-cu-numarul-\($0)x.html") }
+        let stopped = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await archive.addGently(stories, source: .protv, progress: ("k", TitleArchive.finished))
+        }
+        #expect(await stopped.value == false)
+        #expect(await archive.progress("k") == nil)
+        #expect(await archive.addGently(stories, source: .protv, progress: ("k", TitleArchive.finished)))
+        #expect(await archive.progress("k")?.value == TitleArchive.finished)
+        #expect(await archive.currentStatus().stories == 2500)
+    }
+
+    @Test("The headline from an address loses the number at its end, not a year", arguments: [
+        ("a-declarat-epidemie-29524", "A declarat epidemie"), ("pisica-salvata--1621439", "Pisica salvata"),
+        ("alegeri-in-2023", "Alegeri in 2023"), ("codul-x12345", "Codul x12345"), ("385178", "385178")
+    ])
+    func slug(slug: String, title: String) throws {
+        #expect(SitemapParser.title(fromSlug: try #require(URL(string: "https://www.digi24.ro/stiri/\(slug)"))) == title)
+    }
+
     @Test("Știrile ProTV is read first, and everything has its own place in the progress")
     func plan() throws {
         let jobs = TitleArchive.jobs(now: CalendarDay.literal(2026, 12, 25).start)

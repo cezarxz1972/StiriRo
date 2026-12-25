@@ -151,8 +151,7 @@ extension TitleArchive {
                 try? await Task.sleep(for: job.pause)
             }
             guard !Task.isCancelled else { return .stopped }
-            add(stories, source: job.source, progress: (job.key, Self.finished))
-            return .finished
+            return await addGently(stories, source: job.source, progress: (job.key, Self.finished)) ? .finished : .stopped
         case .observator:
             return await readObservator(job, mayRun: mayRun)
         case .listing(let listing, let before, let until):
@@ -172,7 +171,10 @@ extension TitleArchive {
             return nil
         }
         guard !Task.isCancelled else { return nil }
-        return await Self.stories(sitemap: data, volume: volume, source: source)
+        let began = ContinuousClock.now
+        let stories = await Self.stories(sitemap: data, volume: volume, source: source)
+        await rest(after: .now - began)
+        return stories
     }
 
     /// Off the actor: a search never waits for a file to be read.
@@ -210,7 +212,7 @@ extension TitleArchive {
             let volume = file.number == first ? SitemapVolume(urls: [file.url], first: beginning, last: DateArchiveProvider.observatorFirstArchiveDay.adding(days: -1))
                 : SitemapVolume(urls: [file.url], first: DateArchiveProvider.observatorFirstArchiveDay, last: today)
             guard let stories = await sitemap(file.url, volume: volume, source: job.source) else { return Task.isCancelled ? .stopped : .refused }
-            add(stories, source: job.source, progress: (key, Self.finished))
+            guard await addGently(stories, source: job.source, progress: (key, Self.finished)) else { return .stopped }
         }
         add([], source: job.source, progress: (job.key, Self.finished))
         return .finished
@@ -253,12 +255,14 @@ extension TitleArchive {
             } catch {
                 return Task.isCancelled ? .stopped : .refused
             }
+            let began = ContinuousClock.now
             guard let loaded = await ArchiveSearchService.parse(data, page: page, listing: listing, endpoint: endpoint, route: route, source: job.source) else { return .refused }
             let isLast = !loaded.hasMore || until.map { limit in loaded.oldest.map { $0 < limit } ?? false } ?? false
             page += 1
             let stories = loaded.articles.map { Story(url: $0.url, title: $0.title, published: $0.publishedAt, precision: $0.hasVerifiedDate ? ($0.datePrecision ?? .minute) : .unknown) }
             add(stories, source: job.source, progress: (job.key, isLast ? Self.finished : String(page)))
             if isLast { return .finished }
+            await rest(after: .now - began)
             try? await Task.sleep(for: job.pause)
         }
         return .stopped
@@ -272,7 +276,7 @@ extension TitleArchive {
                   let page = WaybackCatalog.parse(data, source: job.source) else { return Task.isCancelled ? .stopped : .refused }
             // The same key again would go round in circles.
             let next = page.resumeKey == resumeKey ? nil : page.resumeKey
-            add(page.stories, source: job.source, progress: (job.key, next ?? Self.finished))
+            guard await addGently(page.stories, source: job.source, progress: (job.key, next ?? Self.finished)) else { return .stopped }
             guard let next else { return .finished }
             resumeKey = next
             try? await Task.sleep(for: job.pause)
