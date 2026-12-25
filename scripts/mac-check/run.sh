@@ -186,7 +186,7 @@ if launch; then
   say "- titluri ProTV adunate: ${TITLES:-0}"
   check "arhiva de titluri se adună" test "${TITLES:-0}" -gt 1000
   ui key 43 cmd; sleep 3
-  ui scroll -25; sleep 1
+  ui scroll 25; sleep 1
   shot 16-arhiva-de-titluri
   ui dump > "$REPORT/ui-settings.txt" 2>&1
   check "arhiva de titluri apare în Setări" ui exists "Adună titlurile din toți anii"
