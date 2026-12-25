@@ -56,6 +56,8 @@ jobs:
           name: mac-app
           path: app.zip
       - name: Start the app and check it
+        env:
+          ONLINE: ${{ github.event_name == 'workflow_dispatch' }}
         run: scripts/mac-check/run.sh "$RUNNER_TEMP/report"
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}

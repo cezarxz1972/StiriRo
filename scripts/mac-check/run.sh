@@ -158,7 +158,7 @@ if launch; then
   ui press "Autori"; sleep 45
   shot 15-autori
   ui dump > "$REPORT/ui-search-author.txt" 2>&1
-  check "căutarea după autor ajunge la ani trecuți" grep -qE "[0-9]+ (de )?articole · .*20(20|21|22|23|24|25) – " "$REPORT/ui-search-author.txt"
+  check "căutarea după autor ajunge la ani trecuți" grep -qE "[0-9]+ (de )?articole · .*20(0[89]|1[0-9]|2[0-5]) – " "$REPORT/ui-search-author.txt"
   ui press "Toate"; sleep 1
   search "klaus iohannis"
   sleep 12
@@ -181,6 +181,28 @@ if launch; then
   shot 14-pe-surse
   ui click 60 92; sleep 1   # closes the popover
   ui press "Oprește" >/dev/null 2>&1; sleep 5
+  # The headline archive fills by itself, Știrile ProTV first.
+  TITLES=$(sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories WHERE source = 0" 2>/dev/null)
+  say "- titluri ProTV adunate: ${TITLES:-0}"
+  check "arhiva de titluri se adună" test "${TITLES:-0}" -gt 1000
+  ui key 43 cmd; sleep 3
+  ui scroll -25; sleep 1
+  shot 16-arhiva-de-titluri
+  ui dump > "$REPORT/ui-settings.txt" 2>&1
+  check "arhiva de titluri apare în Setări" ui exists "Adună titlurile din toți anii"
+  ui key 13 cmd; sleep 1
+  # Asks Google News, so only in a run a person starts.
+  if [[ "${ONLINE:-}" == true ]]; then
+    ui press "Căutare online"; sleep 2
+    ui write "cutremur vrancea"; ui key 36; sleep 8
+    shot 17-online
+    ui press "Caută în toți anii, din 2008"; sleep 12
+    shot 18-toti-anii
+    sleep 60
+    shot 19-toti-anii-gata
+    ui dump > "$REPORT/ui-online.txt" 2>&1
+    check "căutarea în toți anii găsește știri" grep -q "Google News: " "$REPORT/ui-online.txt"
+  fi
   # Minimised: the reading stops and the app rests.
   search "guvern buget"; sleep 5
   ui key 46 cmd; sleep 25
