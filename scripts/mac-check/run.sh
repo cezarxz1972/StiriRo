@@ -194,7 +194,8 @@ if launch; then
   # Asks Google News, so only in a run a person starts.
   if [[ "${ONLINE:-}" == true ]]; then
     ui press "Căutare online"; sleep 2
-    ui write "cutremur vrancea"; ui key 36; sleep 8
+    # The sidebar's search field may still hold the keyboard.
+    ui type "Caută articole și subiecte" "cutremur vrancea"; ui key 36; sleep 8
     shot 17-online
     ui press "Caută în toți anii, din 2008"; sleep 12
     shot 18-toti-anii
