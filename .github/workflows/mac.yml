@@ -7,6 +7,11 @@ on:
     branches: [main, "claude/**"]
     paths: ["Sources/**", "Tests/**", "Package.*", "scripts/**", ".github/workflows/mac.yml"]
   workflow_dispatch:
+    inputs:
+      background_only:
+        description: Only measure what the app costs in the background
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ concurrency:
 
 jobs:
   tests:
+    if: ${{ !inputs.background_only }}
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -55,7 +61,10 @@ jobs:
         with:
           name: mac-app
           path: app.zip
+      - name: Measure it in the background
+        run: scripts/mac-check/background.sh "$RUNNER_TEMP/report"
       - name: Start the app and check it
+        if: ${{ !cancelled() && !inputs.background_only }}
         env:
           ONLINE: ${{ github.event_name == 'workflow_dispatch' }}
         run: scripts/mac-check/run.sh "$RUNNER_TEMP/report"
