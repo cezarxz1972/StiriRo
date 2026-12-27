@@ -11,10 +11,11 @@ extension AppModel {
                            sources: briefingSources, hideClickbait: quickFilters.hideClickbait)
     }
 
-    /// Archive requests run only while Briefing is the page on screen and NewsRo is in front.
+    /// A day being read goes on while Briefing is the page, also behind another app or in the Dock.
     func updateBriefingActivity() {
-        let isShown = selection == .briefing && searchText.isEmpty && !isAppIdle
-        briefing.setActivity(isShown: isShown, allowsNetwork: isShown && isBackgroundWorkAllowed)
+        let isOpen = selection == .briefing && searchText.isEmpty
+        briefing.setActivity(isShown: isOpen && !isAppIdle, allowsNetwork: isOpen && !visibility.isSystemAsleep,
+                             isInFront: isOpen && isBackgroundWorkAllowed)
     }
 
     func copyBriefing() {

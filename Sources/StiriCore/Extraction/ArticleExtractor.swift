@@ -26,7 +26,7 @@ public enum ArticleExtractor {
         // JSON-LD → meta → HTML byline; a named journalist beats a desk byline.
         let author = AuthorExtractor.author(document: document, url: url, structuredAuthor: structured.author)
         let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap { stamp in
-            PageMetadataParser.parseDate(stamp).map { ProTVArchiveService.settled(VerifiedDate(date: $0, precision: PageMetadataParser.precision(of: stamp)), of: url) }
+            PageMetadataParser.parseDate(stamp).flatMap { ProTVArchiveService.settled(VerifiedDate(date: $0, precision: PageMetadataParser.precision(of: stamp)), of: url) }
         }
 
         // Lead paragraph lives outside the body container on some sites.

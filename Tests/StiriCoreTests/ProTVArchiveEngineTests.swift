@@ -14,7 +14,7 @@ struct SimulatedProTV: Sendable {
         (5000, .literal(2020, 6, 9)), (5500, .literal(2019, 8, 27)), (6000, .literal(2018, 12, 23)), (6500, .literal(2018, 4, 23)), (7000, .literal(2017, 7, 15)),
         (7500, .literal(2016, 8, 13)), (8000, .literal(2015, 9, 19)), (8500, .literal(2014, 11, 2)), (9000, .literal(2013, 12, 14)), (9500, .literal(2013, 4, 4)),
         (10_000, .literal(2012, 7, 11)), (10_500, .literal(2011, 9, 5)), (11_000, .literal(2010, 10, 27)), (11_500, .literal(2009, 12, 16)),
-        (12_000, .literal(2009, 2, 12)), (12_200, .literal(2008, 10, 30)), (12_384, .literal(2008, 7, 29)),
+        (12_000, .literal(2009, 2, 12)), (12_200, .literal(2008, 10, 30)), (12_384, .literal(2008, 7, 28)),
     ]
     static let now = CalendarDay.literal(2026, 12, 27).start.addingTimeInterval(10 * 3600)
     static let sections = ["stiri/actualitate", "stiri/inspectorul-pro", "show-buzz/horoscop", "stiri/politic", ""]

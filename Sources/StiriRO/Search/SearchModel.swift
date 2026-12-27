@@ -105,7 +105,12 @@ final class SearchModel {
     /// Hits whose page proved they do not mention the query, and those it confirmed.
     @ObservationIgnored private var evictedIDs: Set<String> = []
     @ObservationIgnored private var confirmedIDs: Set<String> = []
-    /// The app is idle: nothing starts, and what was running waits here.
+    /// Rows of a site that allows only so many pages, read when it has room again.
+    @ObservationIgnored private let postponed = PostponedPages()
+    @ObservationIgnored private let reading = LongReading("Căutare în arhive")
+    /// No window can be seen: the pages behind the rows wait.
+    @ObservationIgnored private var isHidden = false
+    /// The Mac sleeps: nothing starts, and what was running waits here.
     @ObservationIgnored private var isSuspended = false
     @ObservationIgnored private var pausedRuns: [Run] = []
     @ObservationIgnored private var mustStartAgain = false
@@ -320,6 +325,7 @@ final class SearchModel {
         recomputeCount += 1
         hydrationTask?.cancel()
         hydrationTask = nil
+        postponed.clear()
         queuedIDs = []
         readIDs = []
         appeared = []
@@ -593,6 +599,7 @@ final class SearchModel {
     private func updateActivity() {
         let isDayLoading = dateQuery != nil && task != nil
         isSearchingRemote = isStarting || !runs.isEmpty || isDayLoading
+        reading.isOn = isSearchingRemote || (readsCredits && hydrationTask != nil)
         isResearching = runs.values.contains { $0.isDeep }
         isLoadingMore = runs.values.contains { $0.purpose == .older }
         guard dateQuery == nil else {
@@ -671,11 +678,38 @@ final class SearchModel {
         }
     }
 
-    // MARK: App idle
+    // MARK: Hidden and asleep
 
-    /// No window is visible: every request in flight stops at once. What is shown stays, and each
+    /// No window can be seen. The archives asked for are read on to their end, which is never more
+    /// than a set number of pages: a search left running is there when the person comes back. Only
+    /// the pages that complete rows nobody sees wait (reading a journalist's month is itself the
+    /// search, so it goes on).
+    func windowsHidden() {
+        isHidden = true
+        guard !readsCredits else { return }
+        stopHydration()
+    }
+
+    func windowsShown() {
+        guard isHidden else { return }
+        isHidden = false
+        hydrate()
+    }
+
+    private func stopHydration() {
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        postponed.pause()
+        appeared = []
+        // Unfinished rows become eligible again.
+        queuedIDs.subtract(hydratingIDs.subtracting(readIDs))
+        if !hydratingIDs.isEmpty { hydratingIDs = [] }
+        updateActivity()
+    }
+
+    /// The Mac goes to sleep: every request in flight stops at once. What is shown stays, and each
     /// outlet remembers where it was.
-    func suspendForIdle() {
+    func suspend() {
         guard !isSuspended else { return }
         isSuspended = true
         if isStarting || (dateQuery != nil && task != nil) || !dayRetries.isEmpty { mustStartAgain = true }
@@ -686,17 +720,11 @@ final class SearchModel {
         dayRetries = [:]
         pausedRuns += runs.values.map { Run(sources: $0.sources, pages: $0.pages, isDeep: $0.isDeep, purpose: $0.purpose) }
         stopRuns()
-        hydrationTask?.cancel()
-        hydrationTask = nil
-        appeared = []
-        // Unfinished rows become eligible again.
-        queuedIDs.subtract(hydratingIDs.subtracting(readIDs))
-        if !hydratingIDs.isEmpty { hydratingIDs = [] }
-        updateActivity()
+        stopHydration()
     }
 
-    /// A window is visible again: every outlet goes on from where it was.
-    func resumeAfterIdle() {
+    /// Awake again: every outlet goes on from where it was.
+    func resume() {
         guard isSuspended else { return }
         isSuspended = false
         guard !query.isEmpty else { return }
@@ -726,7 +754,7 @@ final class SearchModel {
     /// A row scrolled into view: hydrate it too, so every displayed row gets its exact date and
     /// byline before it is clicked.
     func rowAppeared(_ article: Article) {
-        guard !isSuspended, needsPage(article) else { return }
+        guard mayHydrate, needsPage(article) else { return }
         appeared.append(article)
         hydrate()
     }
@@ -747,10 +775,16 @@ final class SearchModel {
         return batch
     }
 
+    private var mayHydrate: Bool { !isSuspended && (!isHidden || readsCredits) }
+
     private func hydrate() {
-        guard !isSuspended, !query.isEmpty, hydrationTask == nil else { return }
+        guard mayHydrate, !query.isEmpty else { return }
         let generation = generation
-        hydrationTask = Task { [weak self, hydrator, store] in
+        postponed.start { [weak self] article in
+            _ = await self?.read([article], isPatient: true, generation: generation)
+        }
+        guard hydrationTask == nil else { return }
+        hydrationTask = Task { [weak self] in
             // Rows that scroll by together are read together.
             try? await Task.sleep(for: .milliseconds(200))
             while !Task.isCancelled, let self, generation == self.generation {
@@ -763,21 +797,32 @@ final class SearchModel {
                     return
                 }
                 self.hydratingIDs.formUnion(batch.map(\.id))
-                // Keyword searches check each hit against the query once its page is read.
-                let relevance = self.dateQuery == nil ? self.query.wordsOnly : nil
-                let unread = await hydrator.hydrate(batch, authors: true, images: self.query.videoOnly || self.query.period != .allTime,
-                                       relevance: relevance, isPatient: self.readsCredits) { [weak self] result in
-                    if result.mentionsQuery == false, await self?.evict(result.article.id, generation: generation) == true { return }
-                    // Date, byline, headline, thumbnail and video persisted together.
-                    let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
-                    await self?.applyHydrated(result.article, authors: stored, generation: generation)
-                }
+                let unread = await self.read(batch, isPatient: self.readsCredits, generation: generation)
                 guard !Task.isCancelled, generation == self.generation else { return }
-                self.readIDs.formUnion(batch.map(\.id))
+                self.readIDs.formUnion(Set(batch.map(\.id)).subtracting(unread.postponed))
+                self.hydratingIDs.subtract(unread.postponed)
+                // No room for more pages of that site now: shown rows follow when there is, hidden
+                // ones wait for "Încarcă articole mai vechi".
+                let hidden = unread.postponed.intersection(self.outcome.undecided.map(\.id))
+                self.queuedIDs.subtract(hidden)
+                self.postponed.add(batch.filter { unread.postponed.contains($0.id) && !hidden.contains($0.id) })
                 self.recompute()
                 // Nothing loads any more (offline, or the site wants a pause): no point in going on.
-                if unread.count == batch.count { self.undecidedLeft = 0 }
+                if unread.all.count == batch.count || !hidden.isEmpty { self.undecidedLeft = 0 }
             }
+        }
+    }
+
+    /// Reads the pages of a few rows and applies what they say.
+    private func read(_ batch: [Article], isPatient: Bool, generation: Int) async -> UnreadPages {
+        // Keyword searches check each hit against the query once its page is read.
+        let relevance = dateQuery == nil ? query.wordsOnly : nil, store = store
+        return await hydrator.hydrate(batch, authors: true, images: query.videoOnly || query.period != .allTime,
+                                      relevance: relevance, isPatient: isPatient) { [weak self] result in
+            if result.mentionsQuery == false, await self?.evict(result.article.id, generation: generation) == true { return }
+            // Date, byline, headline, thumbnail and video persisted together.
+            let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
+            await self?.applyHydrated(result.article, authors: stored, generation: generation)
         }
     }
 

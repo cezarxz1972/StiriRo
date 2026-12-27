@@ -5,7 +5,7 @@ import SwiftUI
 enum RevisionText {
     /// „Publicat: 24 decembrie 2026, 13:07 · Actualizat de redacție: 24 decembrie 2026, 14:09".
     static func outletTooltip(_ article: Article) -> String? {
-        article.outletEdit.map { "Publicat: \(RomanianDate.full(article.publishedAt)) · Actualizat de redacție: \(RomanianDate.full($0))" }
+        article.outletEdit.map { "Publicat: \(RomanianDate.full(article.verifiedDate) ?? "dată necunoscută") · Actualizat de redacție: \(RomanianDate.full($0))" }
     }
 
     /// Tooltip: „Titlu anterior: „…” (actualizat la 14:05)”, „Text actualizat la 14:05” or

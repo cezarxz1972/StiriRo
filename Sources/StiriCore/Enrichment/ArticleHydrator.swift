@@ -29,8 +29,8 @@ public enum PageMetadataParser {
         metadata.summary = ProTVArchiveService.isVideoPage(url) ? nil : tags.value("og:description") ?? tags.value("description")
         let published = tags.value("article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
             ?? printedLabel(head) ?? jsonLDDate(head, "\"uploadDate\"")
-        if let published, let date = parseDate(published) {
-            let verified = ProTVArchiveService.settled(VerifiedDate(date: date, precision: precision(of: published)), of: url)
+        if let published, let date = parseDate(published),
+           let verified = ProTVArchiveService.settled(VerifiedDate(date: date, precision: precision(of: published)), of: url) {
             metadata.publishedAt = verified.date
             metadata.publishedPrecision = verified.precision
         }
@@ -129,6 +129,15 @@ public struct HydrationResult: Sendable {
     public var pageAuthor: String?
 }
 
+/// Rows whose page was not read.
+public struct UnreadPages: Sendable, Equatable {
+    /// The page did not load.
+    public var failed: Set<String> = []
+    /// Never asked for: its site allows only so many pages in a few minutes.
+    public var postponed: Set<String> = []
+    public var all: Set<String> { failed.union(postponed) }
+}
+
 /// Fills in what listings lack, for the rows on screen: the real headline of a sitemap entry
 /// (whose title came from its URL slug), its exact publication date (a listing card that printed
 /// none is `.unknown` and is never shown as "chiar acum"), summary, a real thumbnail (store
@@ -178,52 +187,60 @@ public actor ArticleHydrator {
     /// says whether the article really mentions it (search false-positive eviction).
     /// - Parameter isPatient: also reads pages the site only gives after a long wait. Otherwise they
     ///   are left out: rows wait for no one, and opening the article reads its page anyway.
-    /// Returns the ids whose page did not load (they may be asked for again).
+    /// Returns the rows whose page was not read; the postponed ones may be asked for again.
     @discardableResult
     public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?, isPatient: Bool = false,
-                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async -> Set<String> {
+                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async -> UnreadPages {
         let key = relevance.map { "|" + SearchMatcher.terms($0.text).joined(separator: " ") + "|\($0.mode)" } ?? ""
         var seen = Set<String>()
         let queue = articles.filter { article in
             (relevance != nil || Self.needsHydration(article, authors: authors, images: images))
                 && !attempted.contains(article.id + key) && seen.insert(article.id).inserted
         }
-        guard !queue.isEmpty else { return [] }
+        guard !queue.isEmpty else { return UnreadPages() }
         for article in queue { attempted.insert(article.id + key) }
         let client = client, timeout = perArticleTimeout, pacer = pacer, pacesEverySite = pacesEverySite
         // Pages of a slow site come last: they must not hold up the others.
         let slow = pacer == nil ? [] : queue.filter { PacedFetcher.isSlow($0.url) }
         let ordered = slow.isEmpty ? queue : queue.filter { !PacedFetcher.isSlow($0.url) } + slow
-        var unread = Set(queue.map(\.id))
-        await withTaskGroup(of: (String, HydrationResult?).self) { group in
+        var unread = Set(queue.map(\.id)), postponed = Set<String>()
+        enum Page: Sendable {
+            case read(HydrationResult)
+            case failed
+            case postponed
+        }
+        await withTaskGroup(of: (String, Page).self) { group in
             var iterator = ordered.makeIterator()
             func addNext() {
                 guard let article = iterator.next() else { return }
                 group.addTask {
-                    guard !Task.isCancelled else { return (article.id, nil) }
+                    guard !Task.isCancelled else { return (article.id, .failed) }
                     if let pacer, pacesEverySite || PacedFetcher.isSlow(article.url) {
                         let turn: Void? = try? await pacer.waitForTurn(article.url, spare: PacedFetcher.courtesy, patience: isPatient ? .infinity : 5)
-                        guard turn != nil else { return (article.id, nil) }
+                        guard turn != nil else { return (article.id, .postponed) }
                     }
                     let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
-                    guard let data = data ?? nil, !data.isEmpty else { return (article.id, nil) }
+                    guard let data = data ?? nil, !data.isEmpty else { return (article.id, .failed) }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-                    return (article.id, Self.result(html: html, for: article, relevance: relevance))
+                    return (article.id, .read(Self.result(html: html, for: article, relevance: relevance)))
                 }
             }
             for _ in 0..<maxConcurrent { addNext() }
-            while let (id, result) = await group.next() {
-                if let result {
+            while let (id, page) = await group.next() {
+                switch page {
+                case .read(let result):
                     unread.remove(id)
                     await onResult(result)
+                case .postponed: postponed.insert(id)
+                case .failed: break
                 }
                 if Task.isCancelled { group.cancelAll(); break }
                 addNext()
             }
         }
-        // Pages a cancelled pass never read are read next time.
-        if Task.isCancelled { attempted.subtract(unread.map { $0 + key }) }
-        return unread
+        // Pages never asked for, or not read by a cancelled pass, are read next time.
+        attempted.subtract((Task.isCancelled ? unread : postponed).map { $0 + key })
+        return UnreadPages(failed: unread.subtracting(postponed), postponed: postponed)
     }
 
     /// Applies one fetched page to its row (and checks relevance when asked). Pure; tests use it.

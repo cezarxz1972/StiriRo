@@ -58,7 +58,7 @@ struct SmartFolderEditor: View {
 
             HStack {
                 if let count = previewCountState.wrappedValue {
-                    Text(count == 1 ? "1 articol în arhiva locală" : "\(count) articole în arhiva locală")
+                    Text("\(RomanianCount.format(count, one: "articol", many: "articole")) în arhiva locală")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

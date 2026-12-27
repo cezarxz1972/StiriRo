@@ -116,7 +116,7 @@ public enum MarkdownExporter {
     /// A structured `.md` document: per article title, source, author, exact date, summary, URL.
     public static func collection(title: String, entries: [ExportEntry], dateLabel: String = "Salvat", now: Date = .now) -> String {
         var lines = ["# \(escape(title))", ""]
-        let count = entries.count == 1 ? "1 articol" : "\(entries.count) articole"
+        let count = RomanianCount.format(entries.count, one: "articol", many: "articole")
         lines.append("_Exportat din NewsRo la \(EditorialDate.numeric(now)) · \(count)_")
         for entry in entries {
             let article = entry.article

@@ -30,7 +30,7 @@ final class DateEditionModel {
     private(set) var subsites: Set<String> = []
     /// Stories of the day in each part of that site.
     private(set) var subsiteCounts: [String: Int] = [:]
-    private(set) var isLoading = false
+    private(set) var isLoading = false { didSet { reading.isOn = isLoading } }
     private(set) var isRanking = false
 
     /// Called with bylines found while hydrating (already persisted), so every card shows them.
@@ -72,16 +72,41 @@ final class DateEditionModel {
 
     func isHydrating(_ id: String) -> Bool { hydrating.contains(id) }
 
-    // MARK: App idle
+    // MARK: Hidden and asleep
 
+    @ObservationIgnored private let postponed = PostponedPages()
+    @ObservationIgnored private let reading = LongReading("Ediție pe dată")
+    /// No window can be seen.
+    @ObservationIgnored private var isHidden = false
+    /// The Mac sleeps.
     @ObservationIgnored private var isSuspended = false
-
-    /// The day's archives were still loading when the app went idle.
+    /// The day's archives were still loading when it fell asleep.
     @ObservationIgnored private var mustLoadAgain = false
 
-    /// App went idle: the day's archives and lead hydration stop at once (what is shown stays) and
-    /// go on when a window is visible again.
-    func suspendForIdle() {
+    /// No window can be seen. The day asked for is read on to its end; the pages that only complete
+    /// its cards wait.
+    func windowsHidden() {
+        isHidden = true
+        stopHydration()
+    }
+
+    func windowsShown() {
+        guard isHidden else { return }
+        isHidden = false
+        scheduleHydration()
+    }
+
+    private func stopHydration() {
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        postponed.pause()
+        hydrated.subtract(hydrating)
+        hydrating = []
+    }
+
+    /// The Mac goes to sleep: the day's archives stop at once (what is shown stays) and go on when
+    /// it wakes.
+    func suspend() {
         guard !isSuspended else { return }
         isSuspended = true
         if isLoading || !retryTasks.isEmpty {
@@ -91,13 +116,10 @@ final class DateEditionModel {
             for task in retryTasks.values { task.cancel() }
             retryTasks = [:]
         }
-        hydrationTask?.cancel()
-        hydrationTask = nil
-        hydrated.subtract(hydrating)
-        hydrating = []
+        stopHydration()
     }
 
-    func resumeAfterIdle() {
+    func resume() {
         guard isSuspended else { return }
         isSuspended = false
         if mustLoadAgain, let day { readArchives(day) }
@@ -191,6 +213,7 @@ final class DateEditionModel {
         task = nil
         rankTask = nil
         hydrationTask = nil
+        postponed.clear()
         retryTasks = [:]
         hydrating = []
     }
@@ -294,7 +317,10 @@ final class DateEditionModel {
     // MARK: Hydration of the leads on the page
 
     private func scheduleHydration() {
-        guard !isSuspended, hydrationTask == nil else { return }
+        guard !isSuspended, !isHidden else { return }
+        let generation = generation
+        postponed.start { [weak self] article in _ = await self?.read([article], isPatient: true, generation: generation) }
+        guard hydrationTask == nil else { return }
         // Headline, byline, thumbnail, and an exact time for leads whose date is unknown or only a
         // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
         let candidates = shownStories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
@@ -305,21 +331,26 @@ final class DateEditionModel {
         let ids = candidates.map(\.id)
         hydrated.formUnion(ids)
         hydrating.formUnion(ids)
-        let generation = generation
-        hydrationTask = Task { [weak self, hydrator, store] in
-            await hydrator.hydrate(candidates, authors: true, images: true, relevance: nil) { [weak self] result in
-                // The page was read: headline, exact date and byline ("none" included) are stored
-                // together (search index, feed cache, bylines).
-                let article = result.article
-                let stored = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
-                await self?.applyHydrated(article, authors: stored, generation: generation)
-            }
-            // A pause (app idle) already reset this batch's bookkeeping.
+        hydrationTask = Task { [weak self] in
+            let unread = await self?.read(candidates, isPatient: false, generation: generation)
+            // A pause (window hidden) already reset this batch's bookkeeping.
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             self.hydrating.subtract(ids)
             self.hydrationTask = nil
+            self.postponed.add(candidates.filter { unread?.postponed.contains($0.id) == true })
             // Leads that moved up while this batch ran.
             self.scheduleHydration()
+        }
+    }
+
+    /// Reads the pages of a few leads and applies what they say.
+    private func read(_ leads: [Article], isPatient: Bool, generation: Int) async -> UnreadPages {
+        await hydrator.hydrate(leads, authors: true, images: true, relevance: nil, isPatient: isPatient) { [weak self, store] result in
+            // The page was read: headline, exact date and byline ("none" included) are stored
+            // together (search index, feed cache, bylines).
+            let article = result.article
+            let stored = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
+            await self?.applyHydrated(article, authors: stored, generation: generation)
         }
     }
 

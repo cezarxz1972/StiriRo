@@ -237,6 +237,28 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         return result
     }
 
+    /// This copy with what it lacks taken from one read earlier. What it says itself stays.
+    func completed(from known: Article) -> Article {
+        var result = self
+        if (isPlaceholderTitle && !known.isPlaceholderTitle) || (summary.isEmpty && !known.summary.isEmpty) {
+            let title = isPlaceholderTitle ? known.title : title
+            result = Article(id: id, source: source, title: title, summary: summary.isEmpty ? known.summary : summary, url: url, imageURL: imageURL,
+                             publishedAt: publishedAt, category: title == self.title ? category : known.category, rawCategory: rawCategory ?? known.rawCategory,
+                             isNoise: title == self.title ? isNoise : known.isNoise, author: author, previousTitle: previousTitle, previousSummary: previousSummary,
+                             contentUpdatedAt: contentUpdatedAt, datePrecision: datePrecision, bodyUpdatedAt: bodyUpdatedAt, outletUpdatedAt: outletUpdatedAt,
+                             hasVideo: hasVideo, videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL)
+            result.taggedPerson = taggedPerson
+        }
+        if imageURL == nil, let picture = known.imageURL, !PromoImageFilter.isPromo(picture) { result.imageURL = picture }
+        if hasVideo == nil {
+            result.hasVideo = known.hasVideo
+            result.videoDuration = known.videoDuration
+            result.videoURL = known.videoURL
+        }
+        result.taggedPerson = result.taggedPerson ?? known.taggedPerson
+        return result
+    }
+
     /// The last path component without extension, used to match homepage links to feed items.
     public var slug: String { URLCanonicalizer.slug(of: url) }
 

@@ -62,15 +62,19 @@ public enum ProTVArchiveService {
 
     // MARK: Dates
 
-    /// Until the end of 2010 the site kept only the day of a story: its time always reads 00:00.
+    /// Until the end of 2010 the site kept only the day of a story: its time always reads 00:00 (01:00
+    /// in the summer of 2008).
     static let firstExactDay = CalendarDay.literal(2011, 1, 1)
 
     /// A date as the site gives it, with how much of it is real: "2010-05-14T00:00:00" is a day,
-    /// not midnight. Dates of other sites, and later ones, are returned as they are.
-    static func settled(_ date: VerifiedDate, of url: URL) -> VerifiedDate {
-        guard date.precision > .day, date.date < firstExactDay.start, ProTVEcosystemRegistry.isAllowed(url) else { return date }
+    /// not midnight, and what stands before the site's first story (a few say 1 January 2000) is no
+    /// date at all. Dates of other sites, and later ones, are returned as they are.
+    static func settled(_ date: VerifiedDate, of url: URL) -> VerifiedDate? {
+        guard date.date < firstExactDay.start, ProTVEcosystemRegistry.isAllowed(url) else { return date }
         let day = CalendarDay(containing: date.date)
-        return date.date == day.start ? VerifiedDate(date: DateArchiveProvider.noon(of: day), precision: .day) : date
+        guard day >= ProTVTimeline.firstDay else { return nil }
+        guard date.precision > .day, [0, 3600].contains(date.date.timeIntervalSince(day.start)) else { return date }
+        return VerifiedDate(date: DateArchiveProvider.noon(of: day), precision: .day)
     }
 
     /// Until its author pages begin the site signed every story "Redacția Știrile ProTV": there is

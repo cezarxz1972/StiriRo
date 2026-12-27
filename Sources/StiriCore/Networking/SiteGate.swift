@@ -48,7 +48,7 @@ public actor SiteGate {
     }
 
     /// "foto.agerpres.ro" → "agerpres.ro": a site's subdomains share one block.
-    static func site(of url: URL) -> String {
+    public nonisolated static func site(of url: URL) -> String {
         (url.host()?.lowercased() ?? "").split(separator: ".").suffix(2).joined(separator: ".")
     }
 
@@ -113,6 +113,18 @@ public actor SiteGate {
         let pages = max(1, allowance.pages - spare)
         guard recent.count >= pages else { return 0 }
         return max(0.1, recent[recent.count - pages].addingTimeInterval(allowance.window).timeIntervalSince(now))
+    }
+
+    /// Sites that want no more pages for now from a reader that leaves `spare` of them to others, and
+    /// until when (`.distantFuture` while a site asks for its browser check).
+    public func resting(spare: Int, now: Date = .now) -> [String: Date] {
+        var rests: [String: Date] = [:]
+        for site in Self.allowances.keys {
+            guard let url = URL(string: "https://\(site)/"), case let rest = pause(for: url, spare: spare, now: now), rest > 0 else { continue }
+            rests[site] = now.addingTimeInterval(rest)
+        }
+        for site in blocks.keys { rests[site] = .distantFuture }
+        return rests
     }
 
     // MARK: Crawl delay

@@ -133,8 +133,8 @@ struct SmartFolderSummary: View {
         if let author = folder.author { parts.append("Autor: \(author)") }
         if !folder.sources.isEmpty { parts.append(folder.sources.map(\.displayName).joined(separator: ", ")) }
         if !folder.newsCategories.isEmpty { parts.append(folder.newsCategories.map(\.displayName).joined(separator: ", ")) }
-        parts.append(total == 1 ? "1 articol" : "\(total) articole")
-        if unread > 0 { parts.append(unread == 1 ? "1 necitit (7 zile)" : "\(unread) necitite (7 zile)") }
+        parts.append(RomanianCount.format(total, one: "articol", many: "articole"))
+        if unread > 0 { parts.append(RomanianCount.format(unread, one: "necitit", many: "necitite") + " (7 zile)") }
         return parts.joined(separator: " · ")
     }
 }

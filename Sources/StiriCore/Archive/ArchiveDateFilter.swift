@@ -8,7 +8,7 @@ public enum ArchiveDateFilter: Hashable, Sendable {
     /// Both days included; a single day has `from == to`.
     case customRange(from: CalendarDay, to: CalendarDay)
 
-    /// The first year any outlet's public archive reaches (Știrile ProTV: 29 July 2008).
+    /// The first year any outlet's public archive reaches (Știrile ProTV: 28 July 2008).
     public static let earliestYear = 2008
 
     public var firstDay: CalendarDay? {

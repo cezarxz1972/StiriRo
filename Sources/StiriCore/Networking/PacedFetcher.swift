@@ -30,6 +30,8 @@ public actor PacedFetcher: HTTPFetching {
 
     /// Pages left for the archive the person waits for by readings that only complete a page.
     public static let courtesy = 16
+    /// The same for what a card on screen lacks (byline, picture).
+    public static let visibleCourtesy = 8
 
     /// - Parameter spare: pages of a site's allowance this reader leaves to others.
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), burst: Int = 12, interval: TimeInterval = 1, gate: SiteGate = .shared,

@@ -23,6 +23,9 @@ public struct VerifiedDate: Sendable, Hashable {
 ///   (`authors.checked`), so it is never fetched again across launches. A network failure is not
 ///   recorded and retries on a later launch.
 /// - **Bounded:** at most `maxConcurrent` (4) pages at once, each with a strict 6 s budget.
+/// - **Leaves room for the reader:** a site that allows only so many pages in a few minutes
+///   (`SiteGate`: stirileprotv.ro) keeps most of them for the archives the person asks for. Pages
+///   without room stay queued, the other sites go on, and `nextStart` says when to drain again.
 /// - **Zero work while idle:** `pause()` (window minimized, hidden, occluded, Mac asleep, Low
 ///   Power Mode) cancels in-flight page reads at once and puts them back at the front of the
 ///   queue; `drain` refuses to start while paused. `resume()` + `drain` pick the queue up again.
@@ -44,6 +47,9 @@ public actor AuthorEnrichmentService {
     private let flushInterval: Duration
     private var queue: [Article] = []
     private var queued: Set<String> = []
+    /// Queued for a card on screen.
+    private var visible: Set<String> = []
+    private let gate: SiteGate
     /// Fetched (or in flight) this session.
     private var attempted: Set<String> = []
     /// When each page was last read, for `enqueueEditCheck`.
@@ -56,8 +62,10 @@ public actor AuthorEnrichmentService {
     private var activeDrain: Task<Void, Never>?
 
     public init(client: any HTTPFetching = HTTPClient(timeout: 6), store: ArticleStore?, maxConcurrent: Int = 4,
-                perArticleTimeout: Duration = .seconds(6), batchSize: Int = 8, flushInterval: Duration = .milliseconds(600)) {
+                perArticleTimeout: Duration = .seconds(6), batchSize: Int = 8, flushInterval: Duration = .milliseconds(600),
+                gate: SiteGate = .shared) {
         self.client = client
+        self.gate = gate
         self.store = store
         self.maxConcurrent = max(1, maxConcurrent)
         self.perArticleTimeout = perArticleTimeout
@@ -95,13 +103,17 @@ public actor AuthorEnrichmentService {
             let ids = Set(candidates.map(\.id))
             queue.removeAll { ids.contains($0.id) }
             queue.insert(contentsOf: candidates, at: 0)
+            visible.formUnion(ids)
         case .background:
             candidates.removeAll { queued.contains($0.id) }
             queue.append(contentsOf: candidates)
         }
         queued.formUnion(candidates.map(\.id))
         if queue.count > Self.queueLimit {
-            for dropped in queue[Self.queueLimit...] { queued.remove(dropped.id) }
+            for dropped in queue[Self.queueLimit...] {
+                queued.remove(dropped.id)
+                visible.remove(dropped.id)
+            }
             queue.removeLast(queue.count - Self.queueLimit)
         }
         return candidates.count
@@ -141,6 +153,44 @@ public actor AuthorEnrichmentService {
     /// Something is queued (the app restarts a drain only then).
     public var hasPendingWork: Bool { !queue.isEmpty }
 
+    /// When a drain can go on: now, or once a site has room for another page. nil when nothing is
+    /// queued, or all of it is on sites that ask for their browser check.
+    public func nextStart(now: Date = .now) async -> Date? {
+        guard !queue.isEmpty else { return nil }
+        let rests = await rests(now: now)
+        let earliest = queue.lazy.map { rests.date(for: $0, isVisible: self.visible.contains($0.id)) ?? now }.min()
+        return earliest == .distantFuture ? nil : earliest
+    }
+
+    private struct Rests {
+        var visible: [String: Date]
+        var background: [String: Date]
+        var isEmpty: Bool { visible.isEmpty && background.isEmpty }
+
+        func date(for article: Article, isVisible: Bool) -> Date? {
+            isEmpty ? nil : (isVisible ? visible : background)[SiteGate.site(of: article.url)]
+        }
+    }
+
+    private func rests(now: Date = .now) async -> Rests {
+        Rests(visible: await gate.resting(spare: PacedFetcher.visibleCourtesy, now: now),
+              background: await gate.resting(spare: PacedFetcher.courtesy, now: now))
+    }
+
+    /// Takes the first queued article whose site has room for a page.
+    private func takeNext() async -> Article? {
+        guard !queue.isEmpty else { return nil }
+        let rests = await rests()
+        guard !isPausedFlag, !Task.isCancelled,
+              let index = queue.firstIndex(where: { rests.date(for: $0, isVisible: visible.contains($0.id)) == nil }) else { return nil }
+        let article = queue.remove(at: index)
+        queued.remove(article.id)
+        visible.remove(article.id)
+        attempted.insert(article.id)
+        lastRead[article.id] = .now
+        return article
+    }
+
     /// Stops all work now: in-flight page reads are cancelled (and re-queued at the front) and
     /// no drain starts until `resume()`.
     public func pause() { setPaused(true, epoch: pauseEpoch + 1) }
@@ -157,8 +207,8 @@ public actor AuthorEnrichmentService {
         if paused { activeDrain?.cancel() }
     }
 
-    /// Works through the queue (including items added while it runs) until it is empty, the
-    /// service is paused or the calling task is cancelled. Only one drain runs at a time: a second
+    /// Works through the queue (including items added while it runs) until it is empty or only holds
+    /// pages their sites have no room for (`nextStart`), the service is paused or the calling task is cancelled. Only one drain runs at a time: a second
     /// call waits for the running one, then returns (the running one picks up the new items).
     /// `onBatch` receives id → byline for every batch. Never sleeps or polls.
     public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
@@ -193,7 +243,8 @@ public actor AuthorEnrichmentService {
         repeat {
             await drainOnce(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
             // Items queued while the last batch was being written are picked up here.
-        } while !queue.isEmpty && !Task.isCancelled && !isPausedFlag
+            guard !Task.isCancelled, !isPausedFlag, let next = await nextStart(), next <= .now else { return }
+        } while true
     }
 
     private func drainOnce(onBatch: @escaping @Sendable ([String: String]) async -> Void,
@@ -205,12 +256,7 @@ public actor AuthorEnrichmentService {
         var lastFlush = ContinuousClock.now
         await withTaskGroup(of: (Article, PageFacts?).self) { group in
             var running = 0
-            func startNext() -> Bool {
-                guard running < maxConcurrent, !queue.isEmpty, !isPausedFlag else { return false }
-                let article = queue.removeFirst()
-                queued.remove(article.id)
-                attempted.insert(article.id)
-                lastRead[article.id] = .now
+            func start(_ article: Article) {
                 running += 1
                 group.addTask {
                     guard !Task.isCancelled else { return (article, nil) }
@@ -225,10 +271,9 @@ public actor AuthorEnrichmentService {
                                                foundEdit: applied.outletUpdatedAt != article.outletUpdatedAt ? applied.outletUpdatedAt : nil,
                                                foundImage: article.imageURL == nil ? applied.imageURL : nil))
                 }
-                return true
             }
             while !Task.isCancelled && !isPausedFlag {
-                while startNext() {}
+                while running < maxConcurrent, let article = await takeNext() { start(article) }
                 guard running > 0, let next = await group.next() else { break }
                 let (article, result) = next
                 running -= 1
@@ -305,6 +350,7 @@ public actor AuthorEnrichmentService {
     /// Reader / extraction write-back: the page was read, so the URL never needs a fetch again.
     public func record(_ author: String?, for article: Article) async {
         attempted.insert(article.id)
+        visible.remove(article.id)
         if queued.remove(article.id) != nil { queue.removeAll { $0.id == article.id } }
         await store?.recordAuthor(author, for: article)
     }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Any stretch of the Știrile ProTV archive, from 29 July 2008 to today, by date, part of the site,
+/// Any stretch of the Știrile ProTV archive, from 28 July 2008 to today, by date, part of the site,
 /// words, journalist or video.
 ///
 /// Four ways in, tried so that the first story shows at once and the slow ones only complete it:

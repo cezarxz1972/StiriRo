@@ -263,8 +263,9 @@ struct BriefingExportTests {
     @Test("All outlets")
     func all() {
         let result = briefing(articles, .evening)
-        #expect(result.isEmpty)
-        #expect(result.subtitle == "Toate sursele (6) · Seara · 0 subiecte")
+        // The story of which only the day is known may be from the evening too.
+        #expect(headlines(result) == ["Drum închis la Sinaia"])
+        #expect(result.subtitle == "Toate sursele (6) · Seara · 1 subiect")
         #expect(result.exportName == "NewsRO-Briefing-2023-02-15-Toate")
         #expect(result.markdown().hasPrefix("# Briefing NewsRO — 15 Februarie 2023 (Seara · Toate sursele)\n"))
     }

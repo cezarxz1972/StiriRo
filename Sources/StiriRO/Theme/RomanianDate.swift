@@ -22,6 +22,7 @@ enum RomanianDate {
     }()
     private static let dayMonthWide = romania.day().month(.wide)
     private static let dayMonthShort = romania.day().month(.abbreviated)
+    private static let dayMonthYearShort = romania.day().month(.abbreviated).year()
     private static let fullStyle = romania.day().month(.wide).year().hour().minute()
     private static let archiveStyle = romania.day().month(.wide).year()
     private static let hourMinuteStyle = romania.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
@@ -53,7 +54,7 @@ enum RomanianDate {
         case ..<(48 * 60): return "ieri"
         default:
             let days = minutes / (24 * 60)
-            return days < 20 ? "acum \(days) zile" : date.formatted(dayMonthShort)
+            return days < 20 ? "acum \(days) zile" : shortDay(date, now: now)
         }
     }
 
@@ -122,15 +123,22 @@ enum RomanianDate {
     static func hourMinute(_ date: Date, now: Date = .now) -> String {
         let time = date.formatted(hourMinuteStyle)
         guard !bucharest.isDate(date, inSameDayAs: now) else { return time }
-        return "\(date.formatted(dayMonthShort)) \(time)"
+        return "\(shortDay(date, now: now)) \(time)"
     }
 
-    /// "14:09" today, "23 Dec, 14:09" on an earlier day, in Bucharest time.
+    /// "12 dec.", or "12 dec. 2014" for a day of another year: an old story never reads as this year's.
+    private static func shortDay(_ date: Date, now: Date) -> String {
+        date.formatted(bucharest.isDate(date, equalTo: now, toGranularity: .year) ? dayMonthShort : dayMonthYearShort)
+    }
+
+    /// "14:09" today, "23 Dec, 14:09" on an earlier day, "23 Dec 2014, 14:09" in another year, in
+    /// Bucharest time.
     static func stamp(_ date: Date, now: Date = .now) -> String {
-        let c = bucharest.dateComponents([.day, .month, .hour, .minute], from: date)
+        let c = bucharest.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
         guard !bucharest.isDate(date, inSameDayAs: now) else { return time }
-        return "\(c.day ?? 1) \(months[max(0, min(11, (c.month ?? 1) - 1))]), \(time)"
+        let year = bucharest.isDate(date, equalTo: now, toGranularity: .year) ? "" : " \(c.year ?? 2000)"
+        return "\(c.day ?? 1) \(months[max(0, min(11, (c.month ?? 1) - 1))])\(year), \(time)"
     }
 
     /// Latest: "14:09:31" today, with the day in front on earlier ones ("23 Dec, 14:09"), so

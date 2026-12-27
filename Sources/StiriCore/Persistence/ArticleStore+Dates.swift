@@ -109,7 +109,9 @@ extension ArticleStore {
     ///   in a listing never un-verifies it;
     /// - when an outlet moves the date of a story forward, the first one stays the publication
     ///   time and the new one is remembered as the edit;
-    /// - the latest edit time known is kept.
+    /// - the latest edit time known is kept;
+    /// - a headline made from the address, a missing summary, picture or video never replace the
+    ///   ones already read.
     public func settlingDates(_ articles: [Article]) -> [Article] {
         guard !articles.isEmpty else { return articles }
         var stored: [String: Article] = [:]
@@ -126,7 +128,7 @@ extension ArticleStore {
 
     static func settled(_ article: Article, known: Article) -> Article {
         let new = article.effectiveDatePrecision, old = known.effectiveDatePrecision
-        let result = article.withOutletUpdate(known.outletUpdatedAt)
+        let result = article.completed(from: known).withOutletUpdate(known.outletUpdatedAt)
         if old > new { return result.withVerifiedDate(known.publishedAt, precision: old) }
         // Under a minute apart it is the same time, printed with and without seconds.
         guard old == new, new > .day, article.publishedAt.timeIntervalSince(known.publishedAt) >= 60 else { return result }

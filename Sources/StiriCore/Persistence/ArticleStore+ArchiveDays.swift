@@ -40,11 +40,11 @@ extension ArticleStore {
                 let settled = ProTVArchiveService.settled(date, of: article.url)
                 guard settled != date else { continue }
                 var fixed = article
-                fixed.publishedAt = settled.date
-                fixed.datePrecision = settled.precision
+                fixed.publishedAt = settled?.date ?? date.date
+                fixed.datePrecision = settled?.precision ?? .unknown
                 guard let json = try? encoder.encode(fixed) else { continue }
                 try db.execute("UPDATE catalog SET published = ?, json = ? WHERE id = ?",
-                               [.double(settled.date.timeIntervalSince1970), .blob(json), .text(id)])
+                               [.double(fixed.publishedAt.timeIntervalSince1970), .blob(json), .text(id)])
             }
         }
     }

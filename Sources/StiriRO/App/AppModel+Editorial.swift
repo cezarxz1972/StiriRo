@@ -59,7 +59,7 @@ extension AppModel {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
         let date = content?.verifiedDate ?? publishedDate(for: article)
         writeToPasteboard(QuoteExtractor.markdown(quotes, article: article, author: author, title: content?.title, date: date))
-        showPill(quotes.count == 1 ? "Citatul a fost copiat (Markdown)" : "\(quotes.count) citate copiate (Markdown)")
+        showPill(quotes.count == 1 ? "Citatul a fost copiat (Markdown)" : RomanianCount.format(quotes.count, one: "citat copiat", many: "citate copiate") + " (Markdown)")
     }
 
     // MARK: Revista presei
@@ -79,14 +79,14 @@ extension AppModel {
         case .markdown: UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
         }
         panel.allowedContentTypes = [type]
-        panel.nameFieldStringValue = PressReviewExporter.fileName(format)
+        panel.nameFieldStringValue = PressReviewExporter.fileName(format, entries: entries)
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.title = "Exportă Revista presei"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try PressReviewExporter.data(format, entries: entries).write(to: url, options: .atomic)
-            showPill(entries.count == 1 ? "1 articol exportat" : "\(entries.count) articole exportate")
+            showPill(RomanianCount.format(entries.count, one: "articol exportat", many: "articole exportate"))
         } catch {
             NSAlert(error: error).runModal()
         }

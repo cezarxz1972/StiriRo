@@ -18,6 +18,7 @@ struct RemoteImage: View {
         nonmutating set { pixelBucketState.wrappedValue = newValue }
     }
     @Environment(\.isAppIdle) private var isAppIdle
+    @Environment(\.pictureRetry) private var pictureRetry
     private let loadedState = State<DecodedImage?>(initialValue: nil)
     private var loaded: DecodedImage? {
         get { loadedState.wrappedValue }
@@ -61,7 +62,7 @@ struct RemoteImage: View {
             } action: { bucket in
                 pixelBucket = bucket
             }
-            .task(id: LoadKey(url: url, articleURL: articleURL, bucket: pixelBucket, idle: isAppIdle)) {
+            .task(id: LoadKey(url: url, articleURL: articleURL, bucket: pixelBucket, idle: isAppIdle, retry: pictureRetry)) {
                 // Idle (minimized / hidden): nothing new starts, and it starts again on restore;
                 // an image already shown stays.
                 guard !isAppIdle, pixelBucket > 0 else { return }
@@ -122,6 +123,8 @@ struct RemoteImage: View {
         let articleURL: URL?
         let bucket: Int
         let idle: Bool
+        /// Pictures already here come straight from memory.
+        let retry: Int
     }
 }
 

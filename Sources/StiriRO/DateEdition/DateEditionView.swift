@@ -275,7 +275,7 @@ struct EditionCoverageStrip: View {
         let edition = model.dateEdition
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                Text(edition.isLoading ? "Se încarcă…" : "\(edition.totalCount) știri")
+                Text(edition.isLoading ? "Se încarcă…" : RomanianCount.format(edition.totalCount, one: "știre", many: "știri"))
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)

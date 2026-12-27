@@ -227,7 +227,7 @@ private struct CustomSourceRow: View {
         case .ok(let fresh)?: parts.append("\(fresh) în flux")
         default: break
         }
-        parts.append(count == 1 ? "1 articol indexat" : "\(count) articole indexate")
+        parts.append(RomanianCount.format(count, one: "articol indexat", many: "articole indexate"))
         if source.isWordPress { parts.append("WordPress: căutare, autor, dată") }
         return parts.joined(separator: " · ")
     }

@@ -85,8 +85,11 @@ struct RevisionDiffSheet: View {
         .background(Theme.canvas)
         .task(id: article.id) {
             let loaded = await model.revisionSnapshot(for: article)
+            // Two long versions compared word by word take a moment: not on the main thread.
+            let diff = await Task.detached(priority: .userInitiated) { loaded?.bodyDiff() }.value
+            guard !Task.isCancelled else { return }
             snapshot = loaded
-            diffState.wrappedValue = loaded?.bodyDiff()
+            diffState.wrappedValue = diff
             loadedState.wrappedValue = true
         }
     }

@@ -11,8 +11,9 @@ import StiriCore
 ///   failed ones.
 /// - The last few days stay in `BriefingDayCache`; changing window or outlets there is local.
 ///
-/// Requests run only while the page is on screen and the app in front (`setActivity`); leaving
-/// cancels them, coming back asks the outlets that had not answered. There is no timer.
+/// A day being read goes on to its end behind another app or in the Dock; leaving the page (or the
+/// Mac falling asleep) cancels it, and coming back asks the outlets that had not answered. The pages
+/// behind the lines are read only with the page in front. There is no timer.
 @Observable
 @MainActor
 final class BriefingModel {
@@ -62,6 +63,9 @@ final class BriefingModel {
     @ObservationIgnored private var todayStories: [RankedStory]?
     @ObservationIgnored private var isShown = false
     @ObservationIgnored private var allowsNetwork = false
+    @ObservationIgnored private var isInFront = false
+    @ObservationIgnored private let postponed = PostponedPages()
+    @ObservationIgnored private let reading = LongReading("Briefing")
     /// Changes with the day, so late answers for another day are dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var fetches: [NewsSource: (id: Int, task: Task<Void, Never>)] = [:]
@@ -124,6 +128,7 @@ final class BriefingModel {
         guard clamped != briefing.day || clamped != day else { return }
         cancelAll()
         generation += 1
+        postponed.clear()
         hydrated = []
         retried = []
         subsiteCounts = [:]
@@ -219,14 +224,17 @@ final class BriefingModel {
     // MARK: Activity
 
     /// - Parameters:
-    ///   - isShown: Briefing is the page in the window.
-    ///   - allowsNetwork: and the app is in front. Losing either cancels every request at once.
-    func setActivity(isShown: Bool, allowsNetwork: Bool) {
-        let appeared = isShown && !self.isShown, resumed = allowsNetwork && !self.allowsNetwork
+    ///   - isShown: Briefing is the page in a window that can be seen.
+    ///   - allowsNetwork: Briefing is the page, seen or not, and the Mac is awake. Losing it cancels
+    ///     every request at once.
+    ///   - isInFront: and the person works in it.
+    func setActivity(isShown: Bool, allowsNetwork: Bool, isInFront: Bool) {
+        let appeared = isShown && !self.isShown, resumed = allowsNetwork && !self.allowsNetwork || isInFront && !self.isInFront
         let stopped = !allowsNetwork && self.allowsNetwork
         self.isShown = isShown
         self.allowsNetwork = allowsNetwork
-        if stopped { cancelNetwork() }
+        self.isInFront = isInFront
+        if stopped { cancelNetwork() } else if !isInFront { postponed.pause() }
         if appeared {
             if inputError == nil { inputText = day.title }
             load()
@@ -238,8 +246,7 @@ final class BriefingModel {
     }
 
     /// Minimized, hidden or asleep: only the day on the page stays in memory.
-    func enterDeepIdle() {
-        cancelNetwork()
+    func releaseMemory() {
         cache.removeAll(except: pastDay)
         updateWorking()
     }
@@ -263,6 +270,7 @@ final class BriefingModel {
         notes = [:]
         hydrationTask?.cancel()
         hydrationTask = nil
+        postponed.pause()
         hydrated.subtract(hydrating)
         hydrating = []
         refreshStatuses()
@@ -375,6 +383,7 @@ final class BriefingModel {
     private func updateWorking() {
         // Archives waiting for the app to come back to the front count too: "no news" would be wrong.
         let isWaiting = !isToday && !allowsNetwork && !cache.missingSources(on: day, from: selection.sources(in: feed().sources)).isEmpty
+        reading.isOn = !fetches.isEmpty
         let working = localTask != nil || rankTask != nil || buildTask != nil || !fetches.isEmpty || isWaiting
         if working != isWorking { isWorking = working }
     }
@@ -430,8 +439,7 @@ final class BriefingModel {
     ) async -> (DailyBriefing, [String: Int]) {
         let briefing = DailyBriefingBuilder().build(stories: stories, targetDate: day.start, period: period, selectedSourceIDs: selection.sourceIDs,
                                                     subsites: selection.subsites, availableSources: sources, hideClickbait: hideClickbait)
-        let window = period.window(on: day)
-        let counts = ProTVEcosystemRegistry.counts(in: stories.lazy.flatMap(\.allArticles).filter { window.contains($0.publishedAt) })
+        let counts = ProTVEcosystemRegistry.counts(in: stories.lazy.flatMap(\.allArticles).filter { period.covers($0, on: day) })
         return (briefing, counts)
     }
 
@@ -441,30 +449,39 @@ final class BriefingModel {
     /// headline, exact time, summary and byline (4 at once), each page once. Today's lines come
     /// from the feeds, which the app already completes in the background.
     private func hydrateLines() {
-        guard allowsNetwork, !isToday, briefing.day == day, hydrationTask == nil else { return }
+        guard allowsNetwork, isInFront, !isToday, briefing.day == day else { return }
+        let generation = generation
+        postponed.start { [weak self] article in _ = await self?.read([article], isPatient: true, generation: generation) }
+        guard hydrationTask == nil else { return }
         let lines = briefing.sections.flatMap(\.items).map(\.article).filter { article in
             !hydrated.contains(article.id)
                 && (ArticleHydrator.needsHydration(article, authors: true) || ArticleHydrator.wantsExactTime(article))
         }.prefix(Self.hydrationBatch)
         guard !lines.isEmpty else { return }
-        let ids = Set(lines.map(\.id)), articles = Array(lines), generation = generation
+        let ids = Set(lines.map(\.id)), articles = Array(lines)
         hydrated.formUnion(ids)
         hydrating = ids
         hydrationID += 1
         let id = hydrationID
-        hydrationTask = Task { [weak self, hydrator, store] in
-            // `hydrated` decides what is read; the hydrator would skip pages of a cancelled pass.
+        hydrationTask = Task { [weak self, hydrator] in
+            // `hydrated` decides what is read; the hydrator would skip pages that failed before.
             await hydrator.reset()
-            await hydrator.hydrate(articles, authors: true, relevance: nil) { [weak self] result in
-                let article = result.article
-                let authors = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
-                await self?.applyHydrated(article, authors: authors, generation: generation)
-            }
+            let unread = await self?.read(articles, isPatient: false, generation: generation)
             guard let self, !Task.isCancelled, id == self.hydrationID else { return }
             self.hydrating = []
             self.hydrationTask = nil
+            self.postponed.add(articles.filter { unread?.postponed.contains($0.id) == true })
             // Exact times may move lines to another window; new ones are read next.
             self.build()
+        }
+    }
+
+    /// Reads the pages of a few lines and applies what they say.
+    private func read(_ lines: [Article], isPatient: Bool, generation: Int) async -> UnreadPages {
+        await hydrator.hydrate(lines, authors: true, relevance: nil, isPatient: isPatient) { [weak self, store] result in
+            let article = result.article
+            let authors = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
+            await self?.applyHydrated(article, authors: authors, generation: generation)
         }
     }
 

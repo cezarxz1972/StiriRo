@@ -69,9 +69,9 @@ public enum TextDiffEngine {
         public var summary: String { TextDiffEngine.summary(stats) }
     }
 
-    /// Word-level diffs beyond this many token comparisons fall back to whole-paragraph
-    /// replacement, keeping the cost bounded on pathological input.
-    static let maxEditDistance = 4000
+    /// Paragraphs with more different words than this are shown as replaced, which keeps the
+    /// cost bounded (at most about 20 MB for a moment).
+    static let maxEditDistance = 1500
 
     // MARK: Entry points
 
@@ -289,7 +289,8 @@ public enum TextDiffEngine {
 
         var found = false
         outer: for d in 0...maxD {
-            trace.append(v)
+            // Only the diagonals this step can read: the memory grows with the distance, not with it times the text.
+            trace.append(Array(v[(offset - d - 1)...(offset + d + 1)]))
             var k = -d
             while k <= d {
                 var x: Int
@@ -311,15 +312,15 @@ public enum TextDiffEngine {
         var edits: [Edit] = []
         var x = n, y = m
         for d in stride(from: trace.count - 1, through: 0, by: -1) {
-            let frontier = trace[d]
+            let frontier = trace[d], middle = d + 1
             let k = x - y
             let previousK: Int
-            if k == -d || (k != d && frontier[offset + k - 1] < frontier[offset + k + 1]) {
+            if k == -d || (k != d && frontier[middle + k - 1] < frontier[middle + k + 1]) {
                 previousK = k + 1
             } else {
                 previousK = k - 1
             }
-            let previousX = d == 0 ? 0 : frontier[offset + previousK]
+            let previousX = d == 0 ? 0 : frontier[middle + previousK]
             let previousY = previousX - previousK
             while x > previousX, y > previousY {
                 x -= 1; y -= 1

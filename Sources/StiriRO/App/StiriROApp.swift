@@ -26,6 +26,7 @@ struct StiriROApp: App {
             ContentView()
                 .environment(model)
                 .environment(\.isAppIdle, model.isAppIdle)
+                .environment(\.pictureRetry, model.pictureRetry)
                 .environment(\.animationsPaused, model.activity != .active)
         }
         .defaultSize(width: 1280, height: 860)
@@ -39,6 +40,7 @@ struct StiriROApp: App {
             SettingsView()
                 .environment(model)
                 .environment(\.isAppIdle, model.isAppIdle)
+                .environment(\.pictureRetry, model.pictureRetry)
                 .environment(\.animationsPaused, model.activity != .active)
         }
     }

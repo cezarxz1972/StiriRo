@@ -3,7 +3,7 @@ import Foundation
 /// "Ultimele știri" (`/ultimele-stiri/?page=N`): every story Știrile ProTV ever published, whatever
 /// its section, newest first, 48 a page, with headline, exact time, picture and a mark for video.
 ///
-/// Checked live in December 2026: 12,384 pages, back to 29 July 2008. It is what makes a day of 2012
+/// Checked live in December 2026: 12,384 pages, back to 28 July 2008. It is what makes a day of 2012
 /// as easy to read as yesterday. The monthly sitemaps start in 2017 and hold addresses only, and the
 /// six big sections miss a third of the old stories (show-buzz, bizar, socant, regional pages, and
 /// those published at the root of the site). robots.txt leaves it open to programs.
@@ -41,7 +41,9 @@ public actor ProTVTimeline {
     }
 
     /// The first day on the list.
-    public static let firstDay = CalendarDay.literal(2008, 7, 29)
+    public static let firstDay = CalendarDay.literal(2008, 7, 28)
+    /// The middle of the list's last page: where `calendar` starts counting.
+    static let calendarStart = CalendarDay.literal(2008, 7, 29)
     static let path = "ultimele-stiri"
     /// Pages of the list on `measuredDay`.
     static let measuredPages = 12_384
@@ -64,7 +66,7 @@ public actor ProTVTimeline {
 
     /// Pages between the end of the list and the story published at `date`.
     static func pagesFromEnd(_ date: Date) -> Double {
-        let day = date.timeIntervalSince(firstDay.start) / 86_400
+        let day = date.timeIntervalSince(calendarStart.start) / 86_400
         guard day > 0 else { return 0 }
         var low = 0, high = calendar.count - 1
         guard day < Double(calendar[high]) else {
@@ -200,7 +202,7 @@ public actor ProTVTimeline {
     // MARK: Calendar
 
     static let calendarStep = 50
-    /// Days from `firstDay` to the middle story of every fiftieth page, counted from the last page.
+    /// Days from `calendarStart` to the middle story of every fiftieth page, counted from the last page.
     static let calendar: [Int] = [
         0, 39, 61, 80, 100, 121, 149, 180, 206, 233, 263, 296, 324, 354, 387, 420, 451, 482, 519, 553,
         583, 616, 648, 680, 712, 744, 775, 801, 828, 855, 884, 912, 941, 972, 1005, 1038, 1071, 1107, 1144, 1183,
@@ -245,8 +247,8 @@ enum ProTVCards {
                   ProTVArchiveService.isStory(url), let heading = heading(in: card) else { return nil }
             let title = HTMLText.plainText(heading)
             guard title.count >= 3, seen.insert(URLCanonicalizer.canonical(url)).inserted else { return nil }
-            let printed = value(after: "datetime=\"", in: card).flatMap(RomanianDateParser.parse).map { found -> RomanianDateParser.Result in
-                let settled = ProTVArchiveService.settled(VerifiedDate(date: found.date, precision: DatePrecision(found.precision)), of: url)
+            let printed = value(after: "datetime=\"", in: card).flatMap(RomanianDateParser.parse).flatMap { found -> RomanianDateParser.Result? in
+                guard let settled = ProTVArchiveService.settled(VerifiedDate(date: found.date, precision: DatePrecision(found.precision)), of: url) else { return nil }
                 return settled.precision == .day ? .init(date: settled.date, precision: .day) : found
             }
             // The largest of the sizes offered that a card needs, else the plain picture.
