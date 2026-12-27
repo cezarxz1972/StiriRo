@@ -25,6 +25,7 @@ struct OldPagesReaderTests {
         ("<p>Reporter: Marius Ţuca</p><p>Operator: Liviu Hagiu</p><p>Editor web: Dana Costache</p>", "Marius Ţuca"),
         ("<p>Reporteri: Ana-Maria Pop, Ion Ene</p>", "Ana-Maria Pop, Ion Ene"),
         ("<p>Editor web: Dana Costache</p>", "Dana Costache"),
+        ("<p>Reporter: Ionuţ Suciu<br>Car Digi Sport Oradea<br>Editor web: Călin Țenche</p>", "Ionuţ Suciu"),
     ])
     func staffLine(line: String, author: String) {
         let article = Self.digi24(line)
@@ -40,6 +41,13 @@ struct OldPagesReaderTests {
     func interview(line: String) {
         #expect(StaffLine.staff(line) == nil)
         #expect(StaffLine.byline(html: "<p>\(line)</p>") == nil)
+    }
+
+    @Test("An account's name is written as a person's, a site's stays")
+    func accountName() {
+        #expect(AuthorNormalizer.normalize("adelin.dumitru") == "Adelin Dumitru")
+        #expect(AuthorNormalizer.normalize("hotnews.ro") == "hotnews.ro")
+        #expect(AuthorNormalizer.normalize("R.V.") == "R.V.")
     }
 
     @Test("The editor's initials under a signed story do not replace its reporter")

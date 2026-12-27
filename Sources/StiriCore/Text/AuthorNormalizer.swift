@@ -17,6 +17,8 @@ public enum AuthorNormalizer {
     /// What stands where a name would, on pages without one (Digi24 until 2020: "Data publicării: 26.05.2014 23:48").
     private static let dateLabels = ["data publicarii", "data actualizarii", "data articolului", "ultima actualizare", "publicat", "actualizat"]
 
+    private static let domains: Set<String> = ["ro", "com", "net", "org", "eu", "info", "tv", "md", "news"]
+
     public static func normalize(_ raw: String?) -> String? {
         guard let raw else { return nil }
         var name = HTMLText.plainText(raw)
@@ -56,6 +58,10 @@ public enum AuthorNormalizer {
         if name.allSatisfy({ $0.isNumber || $0.isPunctuation || $0.isWhitespace }) { return nil }
         // cXense / Parse.ly ids ("717", "c0d5469e40"): one token mixing digits, no spaces.
         if !name.contains(" "), name.contains(where: \.isNumber) { return nil }
+        // An account's name ("adelin.dumitru", Digi24 2012), not a site's ("hotnews.ro").
+        if let account = name.wholeMatch(of: /(\p{Ll}{2,})\.(\p{Ll}{2,})/), !domains.contains(String(account.output.2)) {
+            return "\(account.output.1.capitalized) \(account.output.2.capitalized)"
+        }
         return name
     }
 

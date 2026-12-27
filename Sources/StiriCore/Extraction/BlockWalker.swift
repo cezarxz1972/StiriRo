@@ -176,8 +176,9 @@ enum BlockWalker {
         let dashed = lines.filter { $0.count <= 160 && $0.contains(/^[–-]\s+\S/) }.count >= 2
         let numbered = lines.filter { $0.contains(/^\d{1,2}[.)]\s+\S/) }.count >= 2
         func close() {
-            let text = paragraph.joined(separator: " ")
+            let text = paragraph.joined(separator: " "), isStaff = paragraph.count > 1 && StaffLine.staff(lines: paragraph) != nil
             paragraph = []
+            guard !isStaff else { return }
             if text.count > 1, isRelatedLabel(text) || !isBoilerplate(text) { output.append(.paragraph(text)) }
         }
         for line in lines {

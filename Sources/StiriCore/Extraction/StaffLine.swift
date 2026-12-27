@@ -35,14 +35,25 @@ enum StaffLine {
         return staff
     }
 
+    /// The same for the lines of one paragraph. A short line that says nobody's part ("Car Digi Sport
+    /// Oradea", the crew's van, under the reporter) is not a name of the line above it.
+    static func staff(lines: [String]) -> [(role: String, names: String)]? {
+        var kept: [String] = []
+        for line in lines.map(HTMLText.collapseWhitespace) where !line.isEmpty {
+            if let above = kept.last, !line.contains(":"), line.count <= 40, !above.hasSuffix(","), !above.hasSuffix("/") { continue }
+            kept.append(line)
+        }
+        return staff(kept.joined(separator: " / "))
+    }
+
     /// The reporters such lines name; without one, whoever put the story on the site.
     static func byline(html: String) -> String? {
         guard MarkupScan.contains("Reporter", in: html) || MarkupScan.contains("Redactor", in: html) || MarkupScan.contains("Editor web", in: html)
                 || MarkupScan.contains("Corespondent", in: html) || MarkupScan.contains("Autor", in: html) else { return nil }
         var found: [(role: String, names: String)] = []
         for match in MarkupScan.matches(of: /<p\b[^>]*>(.*?)<\/p>/.dotMatchesNewlines().ignoresCase(), startingWith: "<p", in: html) where match.output.1.contains(":") {
-            let lines = String(match.output.1).replacing(/<br\s*\/?>/.ignoresCase(), with: " / ")
-            found += staff(HTMLText.plainText(lines)) ?? []
+            let lines = String(match.output.1).split(separator: /<br\s*\/?>/.ignoresCase()).map { HTMLText.plainText(String($0)) }
+            found += staff(lines: lines) ?? []
         }
         for roles in [writers, editors] {
             // "Editor : G.M." links to the full name, which the other layers read.
