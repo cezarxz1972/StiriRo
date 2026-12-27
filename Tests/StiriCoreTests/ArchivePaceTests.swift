@@ -15,10 +15,10 @@ struct ArchivePaceTests {
         return gate
     }
 
-    @Test("Forty pages in five minutes, some of them kept for what the person waits for")
+    @Test("So many pages in five minutes, some of them kept for what the person waits for")
     func allowance() async {
         let gate = SiteGate(), start = Date(timeIntervalSince1970: 1_000_000)
-        for second in 0..<40 { await gate.recordRequest(Self.page, now: start.addingTimeInterval(Double(second))) }
+        for second in 0..<32 { await gate.recordRequest(Self.page, now: start.addingTimeInterval(Double(second))) }
         let now = start.addingTimeInterval(60)
         // The first page leaves the window after five minutes.
         #expect(await gate.pause(for: Self.page, now: now) == 240)
@@ -42,7 +42,7 @@ struct ArchivePaceTests {
 
     @Test("Waiting for its turn does not use up a page's own time")
     func waitIsNotSlowness() async throws {
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data("ok".utf8)) }, gate: await Self.gate(40, ago: 299.3))
+        let paced = PacedFetcher(client: RouteStub { _ in (200, Data("ok".utf8)) }, gate: await Self.gate(32, ago: 299.3))
         #expect(try await paced.data(from: Self.page, within: .milliseconds(300)) == Data("ok".utf8))
         // A slow site still does.
         let slow = PacedFetcher(client: RouteStub { _ in try? await Task.sleep(for: .seconds(20)); return (200, Data()) }, gate: SiteGate())
@@ -52,7 +52,7 @@ struct ArchivePaceTests {
     @Test("A long wait is announced, with the time it ends")
     func announced() async {
         let end = Date.now.addingTimeInterval(200)
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(40, ago: 100))
+        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(32, ago: 100))
         let (waits, continuation) = AsyncStream.makeStream(of: Date.self)
         let reading = Task {
             await PacedFetcher.$onWait.withValue({ _, until in continuation.yield(until) }) { _ = try? await paced.data(from: Self.page) }
@@ -66,16 +66,36 @@ struct ArchivePaceTests {
 
     @Test("Readings that only complete a page do not wait at all")
     func impatience() async {
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(30, ago: 10))
+        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(20, ago: 10))
         await #expect(throws: PacedFetcher.Impatient.self) { try await paced.waitForTurn(Self.page, spare: PacedFetcher.courtesy, patience: 2) }
         #expect(await paced.expectedWait(for: Self.page) == 0)
+    }
+
+    @Test("A site that asked for its browser check: search and day say so, and until when")
+    func refused() async {
+        let gate = SiteGate()
+        await gate.recordBrowserCheck(Self.page)
+        let said = await gate.refusal(for: Self.page)
+        #expect(said?.hasPrefix("site-ul cere o verificare în browser; NewsRo revine după ") == true)
+        #expect(await gate.refusal(for: URL(string: "https://www.digi24.ro/a")!) == nil)
+        let paced = PacedFetcher(client: HTTPClient(gate: gate), gate: gate)
+        // The month files are refused like the pages: the reason is the site's, not a "timeout".
+        let service = ArchiveSearchService(client: paced, sitemaps: SitemapDiskCache(directory: nil, client: paced), health: SourceHealthTracker())
+        let query = SearchQuery(text: "klaus iohannis", sources: [.protv], period: .year(2022))
+        let ledger = await service.harvest(query, sources: [.protv], maxPages: 3, deep: true) { _ in }
+        #expect(ledger.status(.protv).state == .failed(said ?? ""))
+        let day = await DateArchiveService(client: paced).articles(on: CalendarDay.literal(2012, 5, 14), sources: [.protv])
+        #expect(day.statuses[.protv] == .refused(said ?? "", found: 0))
+        #expect(day.statuses[.protv]?.isFailure == true)
+        await gate.recordAnswer(Self.page)
+        #expect(await gate.refusal(for: Self.page) == nil)
     }
 
     @Test("While the site asks for a pause, the search reads the month files first and says what it waits for")
     func search() async throws {
         let map = Data(ArchiveFixtures.urlset([("https://stirileprotv.ro/stiri/politic/klaus-iohannis-despre-buget.html", "2022-05-14T10:00:00+03:00")]).utf8)
         let site = RouteStub { $0.contains("/sitemap/2022.") ? (200, map) : nil }
-        let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(40, ago: 20)), sitemaps: SitemapDiskCache(directory: nil, client: site),
+        let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(32, ago: 20)), sitemaps: SitemapDiskCache(directory: nil, client: site),
                                            perSourceTimeout: .milliseconds(200), health: SourceHealthTracker())
         let query = SearchQuery(text: "klaus iohannis", sources: [.protv], period: .year(2022))
         let (updates, continuation) = AsyncStream.makeStream(of: ArchiveHarvestUpdate.self)

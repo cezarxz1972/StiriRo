@@ -213,7 +213,13 @@ extension ArchiveSearchService {
         if let first = endpoints.first { await record(source, endpoint: first, status: status, count: 0, error: failure ?? "Indisponibil") }
         // A site that wants a person to pass a check is left alone (`SiteGate`), and says so.
         let check = HTTPClient.HTTPError.browserCheckReason
-        return .failed(failure?.contains(check) == true ? check : Self.noAnswer)
+        guard failure?.contains(check) == true else { return .failed(Self.noAnswer) }
+        return .failed(await refusal(for: endpoints.first?.url) ?? check)
+    }
+
+    private func refusal(for url: URL?) async -> String? {
+        guard let url else { return nil }
+        return await client.refusal(for: url)
     }
 
     private func remember(_ url: URL, _ page: LoadedPage) {
@@ -233,12 +239,7 @@ extension ArchiveSearchService {
         var lastPage: Int?, hasMore: Bool?
         var display = route.author
         if endpoint.format == .html {
-            var html = String(decoding: data, as: UTF8.self)
-            // Agerpres shows today's stories above and beside every page, also past the last one.
-            if listing.agerpresSection != nil, let main = html.range(of: "zone-category_left_top") {
-                let end = html.range(of: "zone-category_right_top", range: main.upperBound..<html.endIndex)?.lowerBound ?? html.endIndex
-                html = String(html[main.upperBound..<end])
-            }
+            let html = String(decoding: data, as: UTF8.self)
             if let pagerRule = listing.pager {
                 let pager = ListingPager(html: html, parameter: pagerRule.parameter, path: pagerRule.path)
                 // Observator sends an unknown topic to its homepage.
@@ -325,7 +326,7 @@ extension ArchiveSearchService {
             return all
         }
         guard !Task.isCancelled else { return .failure(FetchOutcome.cancelledReason) }
-        guard results.contains(where: { $0 != nil }) else { return .failure(Self.noAnswer) }
+        guard results.contains(where: { $0 != nil }) else { return .failure(await refusal(for: jobs.first?.1) ?? Self.noAnswer) }
         position.page += 1
         if from + perPage >= volumes.count { position.isDone = true }
         let articles = results.compactMap { $0 }.flatMap { $0 }.filter { article in

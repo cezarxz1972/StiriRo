@@ -10,6 +10,8 @@ public protocol HTTPFetching: Sendable {
     func get(_ url: URL, within limit: Duration) async throws -> HTTPClient.Response
     /// About how long before a request for this address may start.
     func expectedWait(for url: URL) async -> TimeInterval
+    /// Why this site is not asked at all for now ("site-ul cere o verificare în browser…"), nil when it is.
+    func refusal(for url: URL) async -> String?
 }
 
 extension HTTPClient: HTTPFetching {}
@@ -29,6 +31,8 @@ extension HTTPFetching {
     }
 
     public func expectedWait(for url: URL) async -> TimeInterval { 0 }
+
+    public func refusal(for url: URL) async -> String? { nil }
 
     /// Default: the whole body, cut (stubs and simple clients).
     public func prefix(_ url: URL, maxBytes: Int) async throws -> Data {

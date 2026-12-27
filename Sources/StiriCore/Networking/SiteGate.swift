@@ -6,7 +6,7 @@ import Foundation
 ///   `cf-mitigated: challenge`), NewsRo does not try to get past it. All requests to that site stop
 ///   for a cooldown that doubles with every further refusal, then a single one is let through to see
 ///   whether the site answers normally again. The person can open the site and pass the check there.
-/// - **Allowance:** stirileprotv.ro asks for its check after some fifty pages in a few minutes,
+/// - **Allowance:** stirileprotv.ro asks for its check after a few dozen pages in a few minutes,
 ///   however slowly they follow each other. Every page counts, but only unhurried readings
 ///   (archives, thumbnails and bylines read ahead) wait when it runs low; what the person opens never does.
 /// - **Crawl delay:** pages of sites whose robots.txt asks for a pause are requested that far apart.
@@ -19,8 +19,8 @@ public actor SiteGate {
     static let crawlDelays: [String: TimeInterval] = ["agerpres.ro": 1]
 
     /// Most pages asked of a site within a window (measured Dec 2026: 53 pages, 6 s apart, were too
-    /// many; five minutes later it answered again).
-    static let allowances: [String: (pages: Int, window: TimeInterval)] = ["stirileprotv.ro": (40, 300)]
+    /// many, and once about 25 within a minute and a half; five minutes later it answered again).
+    static let allowances: [String: (pages: Int, window: TimeInterval)] = ["stirileprotv.ro": (32, 300)]
 
     /// Whether the site asks crawlers to go slowly, so optional background reads skip it.
     public nonisolated static func asksForCrawlDelay(_ url: URL) -> Bool { crawlDelays[site(of: url)] != nil }
@@ -77,6 +77,13 @@ public actor SiteGate {
 
     /// Pictures wait for the site's pages to work again; they are never the trial.
     public func isBlocked(_ url: URL) -> Bool { blocks[Self.site(of: url)] != nil }
+
+    /// Why this site is not asked now, and until when, in words for the person; nil when it may be.
+    public func refusal(for url: URL, now: Date = .now) -> String? {
+        guard let block = blocks[Self.site(of: url)] else { return nil }
+        let check = HTTPClient.HTTPError.browserCheckReason
+        return block.until > now ? "\(check); NewsRo revine după \(ArchiveProgress.time(block.until))" : check
+    }
 
     /// - Parameter isRateLimit: the check came as "429 Too Many Requests", which passes sooner.
     func recordBrowserCheck(_ url: URL, isRateLimit: Bool = false, now: Date = .now) {

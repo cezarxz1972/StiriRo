@@ -314,7 +314,7 @@ struct EditionSourceChip: View {
             switch status {
             case .loading:
                 Spinner(.mini)
-            case .failed, .partial:
+            case .failed, .partial, .refused:
                 Button("Reîncearcă", action: retry)
                     .buttonStyle(.link)
                     .font(.caption.weight(.semibold))
@@ -338,6 +338,7 @@ struct EditionSourceChip: View {
         case .found(let n): "\(source.displayName): \(n) știri în arhivă"
         case .partial(let n): "\(source.displayName): doar \(n) știri încărcate (timp depășit)"
         case .failed: "\(source.displayName): arhiva nu a răspuns acum"
+        case .refused(let reason, _): "\(source.displayName): \(reason)"
         case .empty: "\(source.displayName): nicio știre în arhiva publică pentru această zi"
         case .unavailable(let reason): "\(source.displayName): \(reason)"
         case nil: source.displayName

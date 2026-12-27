@@ -5,13 +5,13 @@ import Foundation
 /// Going through years of an archive takes hundreds of pages. Asked for all at once, sites answer
 /// with a check meant for a person (seen on stirileprotv.ro in Dec 2026 after some 60 pages in half
 /// a minute), and NewsRo then has to leave the whole site alone for a while (`SiteGate`). So after a
-/// first handful, which a search needs at once, pages follow one per second (one every two on
+/// first handful, which a search needs at once, pages follow one per second (one every five on
 /// stirileprotv.ro), and none goes over what the site allows in a few minutes (`SiteGate.allowances`,
 /// counted over the whole app). An answer of "busy, later" (429, 503) is asked for once more after a
 /// while. Articles the person opens do not go through here and never wait.
 public actor PacedFetcher: HTTPFetching {
     /// Sites that want more time between pages.
-    static let slowerSites: [String: TimeInterval] = ["stirileprotv.ro": 2]
+    static let slowerSites: [String: TimeInterval] = ["stirileprotv.ro": 5]
 
     private let client: any HTTPFetching
     private let burst: Double
@@ -34,7 +34,7 @@ public actor PacedFetcher: HTTPFetching {
     public static let visibleCourtesy = 8
 
     /// - Parameter spare: pages of a site's allowance this reader leaves to others.
-    public init(client: any HTTPFetching = HTTPClient(timeout: 10), burst: Int = 12, interval: TimeInterval = 1, gate: SiteGate = .shared,
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), burst: Int = 10, interval: TimeInterval = 1, gate: SiteGate = .shared,
                 spare: Int = 0, retryAfter: TimeInterval = 5) {
         self.client = client
         self.burst = Double(max(1, burst))
@@ -106,6 +106,8 @@ public actor PacedFetcher: HTTPFetching {
     }
 
     public func expectedWait(for url: URL) async -> TimeInterval { await gate.pause(for: url, spare: spare) }
+
+    public func refusal(for url: URL) async -> String? { await gate.refusal(for: url) }
 
     public func prefix(_ url: URL, maxBytes: Int) async throws -> Data {
         let client = client

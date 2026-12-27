@@ -177,7 +177,7 @@ private struct BriefingSourceChip: View {
         switch briefing.statuses[source] {
         case .loading:
             Spinner(.mini)
-        case .failed, .partial:
+        case .failed, .partial, .refused:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(isPicked ? Color.white : Color.orange)
@@ -200,6 +200,7 @@ private struct BriefingSourceChip: View {
         case .loading: "\(name): se încarcă arhiva"
         case .partial(let count): "\(name): doar \(count) știri încărcate, timpul a expirat"
         case .failed: "\(name): arhiva nu a răspuns"
+        case .refused(let reason, _): "\(name): \(reason)"
         case .unavailable(let reason): "\(name): \(reason)"
         case .found, .empty, nil: name
         }

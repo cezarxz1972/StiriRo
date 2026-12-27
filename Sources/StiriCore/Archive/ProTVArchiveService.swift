@@ -135,11 +135,6 @@ public enum ProTVArchiveService {
         }
     }
 
-    /// `/stiri/politic/?page=N`: every story of a section, 48 a page, exact times, back to 2008.
-    public static func sectionURL(_ section: String, page: Int) -> URL? {
-        URL(string: "\(base)/stiri/\(section)/" + (page > 1 ? "?page=\(page)" : ""))
-    }
-
     /// About where a day is in the video archive, so that finding it takes a few pages, not ten: 2017 begins about page 7020, and every earlier year takes 754.
     static func videoArchivePage(of day: Date, now: Date) -> Int {
         let turn = firstSitemapMonth.start, year = 365.25 * 24 * 3600

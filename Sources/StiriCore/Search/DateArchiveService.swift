@@ -10,12 +10,14 @@ public enum SourceArchiveStatus: Sendable, Equatable {
     case empty
     /// Unreachable, timed out or unreadable.
     case failed
+    /// The site asks for a pause; what it gave before that, and until when NewsRo leaves it alone.
+    case refused(String, found: Int)
     /// The outlet has no public archive for this day (e.g. before its archive starts).
     case unavailable(String)
 
     public var isFailure: Bool {
         switch self {
-        case .failed, .partial: true
+        case .failed, .partial, .refused: true
         default: false
         }
     }
@@ -77,6 +79,8 @@ public actor DateArchiveService {
     private var observatorStarts: [URL: Date] = [:]
     /// Agerpres listing pages seen: section → [(page, median day)].
     private var agerpresAnchors: [String: [(page: Int, day: CalendarDay)]] = [:]
+    /// The first page known to be past a section's end.
+    private var agerpresEnds: [String: Int] = [:]
 
     /// - Parameters:
     ///   - store: keeps what is found, and which days are complete; nil in tests.
@@ -116,7 +120,7 @@ public actor DateArchiveService {
                         await withTimeout(self.timeout(for: source)) { await self.fetch(source, day: day, now: now, into: box) }
                     }
                     let articles = await box.articles
-                    let status: SourceArchiveStatus
+                    var status: SourceArchiveStatus
                     switch note {
                     case nil:   // timed out
                         status = articles.isEmpty ? .failed : await box.isListed ? .found(articles.count) : .partial(articles.count)
@@ -124,6 +128,7 @@ public actor DateArchiveService {
                     case .some(.some(let explained)):
                         status = articles.isEmpty ? explained : (explained == .failed ? .partial(articles.count) : .found(articles.count))
                     }
+                    if status.isFailure, let reason = await self.client.refusal(for: source.homepageURL) { status = .refused(reason, found: articles.count) }
                     await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: status))
                     if let store, !articles.isEmpty {
                         await store.storeDayArchive(articles)
@@ -363,14 +368,8 @@ public actor DateArchiveService {
     // MARK: Agerpres (weekday digest, then section listings)
 
     private func agerpres(_ day: CalendarDay, now: Date, into box: PartialArticles) async -> SourceArchiveStatus? {
-        var reached = false
-        if !day.isWeekend {
-            let digest = await agerpresDigest(day)
-            if let digest {
-                reached = true
-                await box.add(digest)
-            }
-        }
+        guard day >= DateArchiveProvider.agerpresFirstDay else { return .unavailable("arhiva publică începe în decembrie 2017") }
+        if !day.isWeekend, let digest = await agerpresDigest(day) { await box.add(digest) }
         // Section listings complete the digest (and cover weekends and holidays).
         let today = CalendarDay(containing: now)
         let sections = DateArchiveProvider.agerpresSections
@@ -385,20 +384,25 @@ public actor DateArchiveService {
             }
             return all
         }
-        if results.contains(where: { $0 != nil }) { reached = true }
-        return reached ? nil : .failed
+        // A section that did not answer leaves the day incomplete ("Reîncearcă").
+        return results.contains { $0 == nil } ? .failed : nil
     }
 
     /// nil = unreachable; [] = no digest that day.
     private func agerpresDigest(_ day: CalendarDay) async -> [Article]? {
         var number = DateArchiveProvider.agerpresEstimate(for: day)
         var tried = Set<Int>()
-        for _ in 0..<5 {
+        for _ in 0..<6 {
             guard !Task.isCancelled, tried.insert(number).inserted,
                   let url = DateArchiveProvider.agerpresDigestURL(number: number) else { break }
             guard let data = try? await client.data(from: url) else { return nil }
             let html = String(decoding: data, as: UTF8.self)
-            guard let covered = DateArchiveProvider.agerpresDigestDay(html: html) else { return nil }
+            guard let covered = DateArchiveProvider.agerpresDigestDay(html: html) else {
+                // A number that was never used (601): the next one, then the one before.
+                guard let next = [number + 1, number - 1, number + 2].first(where: { $0 > 0 && !tried.contains($0) }), tried.count < 4 else { return nil }
+                number = next
+                continue
+            }
             if covered == day { return DateArchiveProvider.agerpresArticles(html: html, day: day) }
             let correction = DateArchiveProvider.weekdaysBetween(covered, day)
             // Holidays have no digest: neighbours on both sides mean there is none for this day.
@@ -409,24 +413,39 @@ public actor DateArchiveService {
     }
 
     /// Interpolation search over `/<section>/<page>` (newest first) for the pages showing `day`,
-    /// then the neighbouring pages while they still show it. At most ~9 requests per section.
+    /// then the neighbouring pages while they still show it. At most ~11 requests per section.
+    /// nil = the day's place was not found (unreachable, or too many tries); [] = no story that day.
     private func agerpresSection(_ section: String, day: CalendarDay, today: CalendarDay) async -> [Article]? {
         var observed = agerpresAnchors[section] ?? []
-        var low = 1, high = 20_000
+        var end = agerpresEnds[section]
+        var low = 1, high = (end ?? 20_001) - 1
         // Earlier observations narrow the bounds.
         for anchor in observed {
             if anchor.day > day { low = max(low, anchor.page + 1) } else if anchor.day < day { high = min(high, anchor.page - 1) }
         }
         var hit: (page: Int, items: [(day: CalendarDay, article: Article)])?
-        var reachedAny = false
-        for _ in 0..<6 {
-            guard !Task.isCancelled, low <= high else { break }
-            let page = DateArchiveProvider.nextListingPage(target: day, today: today, observed: observed,
+        var isSettled = false
+        for _ in 0..<10 {
+            guard !Task.isCancelled else { break }
+            guard low <= high else { isSettled = true; break }
+            var page = DateArchiveProvider.nextListingPage(target: day, today: today, observed: observed,
                                                            pagesPerDay: DateArchiveProvider.agerpresPagesPerDay(section),
                                                            bounds: low...high)
-            guard let items = await agerpresPage(section, page: page) else { break }
-            reachedAny = true
-            guard let median = DateArchiveProvider.medianDay(items.map(\.day)) else { high = page - 1; continue }
+            // Up against the end of the list, which holds no dates to go by: halfway.
+            if let end, page == high, page == end - 1, low < high { page = (low + high + 1) / 2 }
+            // "404": the site has no such section, and asking again will not bring it.
+            guard let url = DateArchiveProvider.agerpresSectionURL(section, page: page) else { return [] }
+            let answer: Data
+            do { answer = try await client.data(from: url) } catch {
+                if HTTPClient.isGone(error) { return [] }
+                break
+            }
+            let items = Self.agerpresItems(answer, section: section)
+            guard let median = DateArchiveProvider.medianDay(items.map(\.day)), median >= DateArchiveProvider.agerpresFirstDay else {
+                end = page
+                high = page - 1
+                continue
+            }
             observed.append((page, median))
             if items.contains(where: { $0.day == day }) {
                 hit = (page, items)
@@ -435,7 +454,8 @@ public actor DateArchiveService {
             if median > day { low = page + 1 } else { high = page - 1 }
         }
         agerpresAnchors[section] = Array(observed.suffix(24))
-        guard let hit else { return reachedAny ? [] : nil }
+        agerpresEnds[section] = end
+        guard let hit else { return isSettled || low > high ? [] : nil }
         var articles = hit.items.filter { $0.day == day }.map(\.article)
         // Newer pages (lower numbers) while the day continues at their bottom, older ones while
         // it continues at their top.
@@ -455,7 +475,11 @@ public actor DateArchiveService {
     private func agerpresPage(_ section: String, page: Int) async -> [(day: CalendarDay, article: Article)]? {
         guard let url = DateArchiveProvider.agerpresSectionURL(section, page: page),
               let data = try? await client.data(from: url) else { return nil }
-        return DateArchiveProvider.agerpresListing(html: String(decoding: data, as: UTF8.self), section: section)
+        return Self.agerpresItems(data, section: section)
+    }
+
+    private static func agerpresItems(_ data: Data, section: String) -> [(day: CalendarDay, article: Article)] {
+        DateArchiveProvider.agerpresListing(html: String(decoding: data, as: UTF8.self), section: section)
     }
 }
 

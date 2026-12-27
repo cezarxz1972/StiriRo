@@ -269,8 +269,9 @@ struct SearchResultsView: View {
         switch search.sourceStatuses[source] {
         case .loading: return .loading
         case .found, .empty, .unavailable: return .complete
-        case .partial: return .failed("timp depășit, rezultate parțiale")
-        case .failed: return .failed("arhiva nu a răspuns")
+        case .partial: return .failed("Timp depășit, rezultate parțiale")
+        case .failed: return .failed("Arhiva nu a răspuns")
+        case .refused(let reason, _): return .failed(reason)
         case nil: return nil
         }
     }
@@ -283,6 +284,7 @@ struct SearchResultsView: View {
         let notes: [(NewsSource, String, Bool)] = search.query.activeSources.compactMap { source in
             switch search.sourceStatuses[source] {
             case .failed: (source, "\(source.displayName): arhiva nu a răspuns acum", true)
+            case .refused(let reason, _): (source, "\(source.displayName): \(reason)", true)
             case .partial(let count): (source, "\(source.displayName): doar \(count) știri încărcate (timp depășit)", true)
             case .unavailable(let reason): (source, "\(source.displayName): \(reason)", false)
             case .empty: (source, "\(source.displayName): nicio știre în arhiva publică pentru această zi", false)
@@ -385,7 +387,7 @@ struct FilterChip: View {
         case .loading: "Se caută…"
         case .complete: "✓ complet: toate rezultatele acestei surse"
         case .hasMore: "+ mai multe pagini disponibile"
-        case .failed(let reason): "Sursa nu a răspuns: \(reason)"
+        case .failed(let reason): reason
         case .idle, nil: ""
         }
     }

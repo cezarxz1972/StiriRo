@@ -254,6 +254,33 @@ struct DateArchiveEngineTests {
         #expect(stub.requests(containing: "agerpres.ro/politic/").count <= 12)
     }
 
+    @Test("Agerpres: a list that ends, with stand-in dates of 2001 and today's stories past its end")
+    func agerpresEnd() async throws {
+        // Ten stories a day and thirty a page, back to 12 December 2017; then pages of 2001, then none.
+        let first = CalendarDay.literal(2017, 12, 12), days = DateArchiveProvider.daysBetween(first, F.today)
+        let stub = RouteStub { url in
+            guard url.contains("/politic/"), let page = Int(url.split(separator: "/").last ?? "") else { return nil }
+            func links(_ day: CalendarDay, _ count: Int) -> String {
+                (0..<count).map { "<a href=\"/politic/\(day.year)/\(String(format: "%02d/%02d", day.month, day.day))/o-stire-politica-\(page)-\($0)--\(page * 100 + $0)\">O știre politică din arhivă, numărul \($0)</a>" }.joined()
+            }
+            let main = (0..<3).map { offset in
+                let back = (page - 1) * 3 + offset
+                return back <= days ? links(F.today.adding(days: -back), 10) : back < days + 600 ? links(CalendarDay.literal(2001, 1, 1), 10) : ""
+            }.joined()
+            return (200, Data((links(F.today, 5) + "<div class=\"zone-category_left_top\">" + main + "</div><div class=\"zone-category_right_top\">" + links(F.today, 5)).utf8))
+        }
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        for day in [F.day(2018, 3, 18), F.day(2017, 12, 12), F.day(2019, 5, 26)] {
+            let result = await service.articles(on: day, sources: [.agerpres], now: F.now)
+            #expect(result.articles.count == 10, "\(day)")
+            #expect(result.statuses[.agerpres] == .found(10))
+        }
+        let before = await service.articles(on: F.day(2017, 11, 14), sources: [.agerpres], now: F.now)
+        #expect(before.statuses[.agerpres] == .unavailable("arhiva publică începe în decembrie 2017"))
+        // Three days, one section that answers: far fewer pages than going back one by one.
+        #expect(stub.requests(containing: "agerpres.ro/politic/").count < 45)
+    }
+
     @Test("Agerpres on a weekend: no digest, the section listing still answers")
     func agerpresWeekend() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
@@ -377,10 +404,16 @@ struct DateArchiveBlocksTests {
         let target = F.day(2023, 12, 5)
         let first = DateArchiveProvider.nextListingPage(target: target, today: F.today, observed: [], pagesPerDay: 1.4, bounds: 1...20_000)
         #expect((1500...1600).contains(first))
+        // Twice as many pages a day as thought: the day is at 2,200, and the next try goes a little past it.
         let observedDay = F.today.adding(days: -(first - 1) / 2)
         let second = DateArchiveProvider.nextListingPage(target: target, today: F.today, observed: [(first, observedDay)],
                                                          pagesPerDay: 1.4, bounds: (first + 1)...20_000)
-        #expect((2190...2230).contains(second))
+        #expect((2300...2700).contains(second))
+        let secondDay = F.today.adding(days: -(second - 1) / 2)
+        // With a page on each side, the third lands on it.
+        let third = DateArchiveProvider.nextListingPage(target: target, today: F.today, observed: [(first, observedDay), (second, secondDay)],
+                                                        pagesPerDay: 1.4, bounds: (first + 1)...(second - 1))
+        #expect((2195...2225).contains(third))
         #expect(DateArchiveProvider.nextListingPage(target: target, today: F.today, observed: [], pagesPerDay: 1.4, bounds: 1...50) == 50)
     }
 

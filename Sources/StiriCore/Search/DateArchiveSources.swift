@@ -197,7 +197,12 @@ extension DateArchiveProvider {
     }
 
     /// The listing's own articles (links under `/<section>/YYYY/MM/DD/`), with their day.
-    public static func agerpresListing(html: String, section: String) -> [(day: CalendarDay, article: Article)] {
+    public static func agerpresListing(html page: String, section: String) -> [(day: CalendarDay, article: Article)] {
+        // Today's stories stand above and beside every page, also past the last one.
+        var html = page[...]
+        if let main = page.range(of: "zone-category_left_top") {
+            html = page[main.upperBound..<(page.range(of: "zone-category_right_top", range: main.upperBound..<page.endIndex)?.lowerBound ?? page.endIndex)]
+        }
         var seen = Set<String>()
         var items: [(CalendarDay, Article)] = []
         for match in html.matches(of: /<a\b[^>]*?href="([^"]+)"[^>]*>(.*?)<\/a>/.dotMatchesNewlines()) {
@@ -226,14 +231,29 @@ extension DateArchiveProvider {
     /// to be too new (below) and too old (above).
     public static func nextListingPage(target: CalendarDay, today: CalendarDay, observed: [(page: Int, day: CalendarDay)],
                                        pagesPerDay: Double, bounds: ClosedRange<Int>) -> Int {
-        // Rate from the observation closest to the target (pages per day back from today).
-        var rate = pagesPerDay
-        if let best = observed.filter({ $0.day < today }).min(by: { abs(daysBetween($0.day, target)) < abs(daysBetween($1.day, target)) }) {
-            let span = Double(daysBetween(best.day, today))
-            if span > 0 { rate = max(0.05, Double(best.page - 1) / span) }
+        let seen = observed.filter { $0.day != target }.sorted { $0.page < $1.page }
+        let newer = seen.filter { $0.day > target }, older = seen.filter { $0.day < target }
+        func within(_ estimate: Double) -> Int { min(max(Int(estimate.rounded()), bounds.lowerBound), bounds.upperBound) }
+        // Between the closest page on each side: in proportion.
+        if let before = newer.last, let after = older.first, before.page < after.page {
+            return within(Double(before.page) + Double((after.page - before.page) * daysBetween(target, before.day)) / Double(daysBetween(after.day, before.day)))
         }
-        let estimate = 1 + Int((Double(daysBetween(target, today)) * rate).rounded())
-        return min(max(estimate, bounds.lowerBound), bounds.upperBound)
+        // On one side only: on from the closest page at the pace measured last (a section can be
+        // three times as full one year as another), a little further than that, to have both sides.
+        func rate(_ a: (page: Int, day: CalendarDay), _ b: (page: Int, day: CalendarDay)) -> Double? {
+            let days = daysBetween(b.day, a.day)
+            return days > 0 && b.page > a.page ? max(0.05, Double(b.page - a.page) / Double(days)) : nil
+        }
+        if let closest = newer.last {
+            let previous = newer.dropLast().last ?? (page: 1, day: today)
+            return within(Double(closest.page) + Double(daysBetween(target, closest.day)) * (rate(previous, closest) ?? pagesPerDay) * 1.5)
+        }
+        if let closest = older.first {
+            let next = older.dropFirst().first
+            let pace = next.flatMap { rate(closest, $0) } ?? rate((page: 1, day: today), closest) ?? pagesPerDay
+            return within(Double(closest.page) - Double(daysBetween(closest.day, target)) * pace * 1.5)
+        }
+        return within(1 + Double(daysBetween(target, today)) * pagesPerDay)
     }
 
     /// Whole days from `a` to `b` (negative when `b` is earlier).

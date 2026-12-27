@@ -79,6 +79,11 @@ public actor ProTVArchive {
         timeline = ProTVTimeline(client: client)
     }
 
+    private func refusal() async -> String? {
+        guard let url = ProTVTimeline.url(page: 1) else { return nil }
+        return await client.refusal(for: url)
+    }
+
     /// Every story of the period that fits, newest first.
     /// - Parameters:
     ///   - days: both ends included.
@@ -116,7 +121,7 @@ public actor ProTVArchive {
             result.pages = report.pages
             result.isComplete = report.isComplete
         } catch HTTPClient.HTTPError.browserCheck {
-            result.failure = HTTPClient.HTTPError.browserCheckReason
+            result.failure = await refusal() ?? HTTPClient.HTTPError.browserCheckReason
         } catch {
             if !Task.isCancelled { result.failure = ArchiveSearchService.noAnswer }
         }

@@ -106,9 +106,12 @@ public enum ArchiveProgress {
     }
 
     /// "site-ul cere o pauză, continuă la 05:53"
-    static func waiting(until date: Date) -> String {
+    static func waiting(until date: Date) -> String { "site-ul cere o pauză, continuă la " + time(date) }
+
+    /// The first full minute after a moment: "05:53".
+    static func time(_ date: Date) -> String {
         let time = Calendar.current.dateComponents([.hour, .minute], from: date.addingTimeInterval(59))
-        return "site-ul cere o pauză, continuă la " + String(format: "%02d:%02d", time.hour ?? 0, time.minute ?? 0)
+        return String(format: "%02d:%02d", time.hour ?? 0, time.minute ?? 0)
     }
 
     /// One outlet's archive of one day: "Arhivă Știrile ProTV · 14 mai 2012 · pagina 10118 · 18 articole găsite".

@@ -167,6 +167,8 @@ public struct HTTPClient: Sendable {
         return http
     }
 
+    public func refusal(for url: URL) async -> String? { await gate.refusal(for: url) }
+
     public func get(_ url: URL, validators: HTTPValidators? = nil, policy: FetchPolicy = .standard) async throws -> Response {
         let request = Self.request(for: url, validators: validators, policy: policy)
         let (data, http) = try await send(request, to: url, forced: policy == .forceRefresh)

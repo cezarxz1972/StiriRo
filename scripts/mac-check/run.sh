@@ -149,6 +149,40 @@ if launch; then
   quit
 fi
 
+echo "An old day…"
+if launch; then
+  sleep 20
+  ui press "Ediție pe dată"; sleep 2
+  shot 20-editie-alegere
+  ui type "Data ediției" "11 martie 2011"; ui key 36
+  # 11 March 2011, midnight to midnight in Bucharest.
+  protv_2011() { sql "SELECT count(*) FROM catalog WHERE outlet = 'protv' AND published >= 1299794400 AND published < 1299880800" }
+  has_2011() { (( $(protv_2011) > 40 )) }
+  eventually 90 has_2011; sleep 4
+  shot 21-editie-2011
+  ui dump > "$REPORT/ui-editie-2011.txt" 2>&1
+  say "- știri ProTV din 11 martie 2011: $(protv_2011)"
+  if has_2011; then
+    pass "Ediție pe dată aduce știrile ProTV din 2011"
+  elif grep -q "verificare în browser" "$REPORT/ui-editie-2011.txt"; then
+    say "- ⚠️ stirileprotv.ro cere o verificare în browser de la acest Mac din cloud, iar aplicația o spune"
+  else
+    flunk "Ediție pe dată aduce știrile ProTV din 2011"
+  fi
+  # Menus are opened with the mouse: the accessibility call would only return once they close.
+  ui press-end "Microsite-uri Știrile ProTV"; sleep 1; shot 22-microsite-uri; ui key 53; sleep 1
+  ui press-end "Exportă"; sleep 1; shot 23-export; ui key 53; sleep 1
+  ui press-end "Mai multe"; sleep 1; shot 24-mai-multe; ui key 53; sleep 1
+  ui press "Briefing"; sleep 3
+  ui type "Data ediției" "11 martie 2011"; ui key 36; sleep 8
+  shot 25-briefing-2011
+  ui dump > "$REPORT/ui-briefing-2011.txt" 2>&1
+  memory "cu o zi din 2011 în Ediție și Briefing" old-day
+  quit
+else
+  flunk "aplicația pornește pentru o zi veche"
+fi
+
 echo "Archive search…"
 if launch; then
   sleep 20

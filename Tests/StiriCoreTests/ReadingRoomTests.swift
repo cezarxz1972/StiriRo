@@ -19,7 +19,7 @@ struct ReadingRoomTests {
 
     // MARK: Bylines
 
-    @Test("Bylines of ProTV stories never use up its forty pages; the rest waits, other sites go on")
+    @Test("Bylines of ProTV stories never use up its allowance; the rest waits, other sites go on")
     func bylines() async throws {
         let gate = SiteGate()
         let site = RouteStub { address in
@@ -31,21 +31,21 @@ struct ReadingRoomTests {
         let digi = (0..<5).map { Self.article("https://www.digi24.ro/stiri/actualitate/o-stire-destul-de-lunga-\($0)-2633\($0)", source: .digi24) }
         await service.enqueue(protv + digi, priority: .background)
         await service.drain { _ in }
-        // Sixteen pages are left for an archive, and what is on screen may use half of those.
-        #expect(site.requests(containing: "stirileprotv.ro").count == 24)
+        // Sixteen of the 32 pages are left for an archive, and what is on screen may use half of those.
+        #expect(site.requests(containing: "stirileprotv.ro").count == 16)
         #expect(site.requests(containing: "digi24.ro").count == 5)
-        #expect(await service.pendingIDs == protv.dropFirst(24).map(\.id))
+        #expect(await service.pendingIDs == protv.dropFirst(16).map(\.id))
         #expect(await gate.pause(for: protv[0].url) == 0)
         // It says when to go on instead of asking again and again.
         let next = try #require(await service.nextStart())
         #expect((200...301).contains(next.timeIntervalSinceNow))
         await service.drain { _ in }
-        #expect(site.requestCount == 29)
+        #expect(site.requestCount == 21)
 
         await service.enqueue(Array(protv.suffix(12)), priority: .visible)
         await service.drain { _ in }
         #expect(site.requests(containing: "stirileprotv.ro").suffix(8) == protv.suffix(12).prefix(8).map(\.url.absoluteString)[...])
-        #expect(site.requestCount == 37)
+        #expect(site.requestCount == 29)
     }
 
     @Test("A site that asks for its browser check is left alone, and its stories stay queued")

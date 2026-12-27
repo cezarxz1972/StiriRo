@@ -18,11 +18,12 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var method: ExtractionMethod
     /// Extractor version that produced this value; nil in caches written before versioning.
     /// Cached articles from an older extractor are extracted again (e.g. to pick up Digi24's
-    /// 720p stream instead of the original upload, or to drop Observator's „Videoclipul zilei").
+    /// 720p stream instead of the original upload, to drop Observator's „Videoclipul zilei", or to
+    /// tell a page that names only the day from one published at midnight).
     public var formatVersion: Int?
 
     /// Bump when extraction output changes in a way cached articles should pick up.
-    public static let currentFormatVersion = 5
+    public static let currentFormatVersion = 6
 
     /// The page's own date, with how much of it is known.
     public var verifiedDate: VerifiedDate? { publishedAt.map { VerifiedDate(date: $0, precision: publishedPrecision ?? .second) } }
