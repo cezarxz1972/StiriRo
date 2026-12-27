@@ -135,8 +135,10 @@ public actor ArticleStore {
         }
         if version < 13 {
             // v13: the part of stirileprotv.ro a story belongs to, and the past days already read
-            // whole. One nullable column and one table; nothing is removed.
+            // whole. One nullable column and one table; nothing is removed but a label that had
+            // been taken for a reporter's name.
             try addArchiveColumns(db)
+            try removeDateBylines(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")

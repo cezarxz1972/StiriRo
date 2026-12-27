@@ -138,10 +138,11 @@ public enum PromoImageFilter {
     static let fragments = [
         "google-play", "googleplay", "google_play", "play-store", "playstore", "play_store", "app-store", "app_store",
         "appstore", "apple-store", "applestore", "get-it-on", "getiton", "get_it_on", "appgallery", "app-gallery",
-        "badge", "placeholder", "sprite", "favicon", "store-btn", "download-app", "descarca-aplicatia",
-        // The card Știrile ProTV shares for stories without a picture of their own.
-        "stirileprotv-og",
-    ]
+        "badge", "sprite", "favicon", "store-btn", "download-app", "descarca-aplicatia",
+    ] + outletCards
+    /// What an outlet shares for a story without a picture of its own: Știrile ProTV's card, and
+    /// HotNews's, a file named only after its size.
+    static let outletCards = ["placeholder", "stirileprotv-og", "/1200x630."]
     static let tokens: Set<String> = ["logo", "logos", "avatar", "avatars", "icon", "icons", "ico", "huawei", "spacer"]
     /// A file named only after a store ("…/google.png", "…/apple.svg").
     static let storeStems: Set<String> = ["google", "apple", "huawei", "android", "ios"]
@@ -163,7 +164,7 @@ public enum PromoImageFilter {
     /// The picture an outlet shares for every story that has none.
     public static func isOutletCard(_ url: URL) -> Bool {
         let path = url.path().lowercased()
-        return ["stirileprotv-og", "placeholder"].contains(where: path.contains)
+        return outletCards.contains(where: path.contains)
     }
 
     /// An `<img>` tag announcing a store or app download in its alt / title / class.

@@ -180,18 +180,22 @@ struct ReadingRoomTests {
     }
 
     @Test("Two copies of the app: the second waits for the database instead of going without")
-    func busyDatabase() async throws {
+    func busyDatabase() throws {
         let file = TestFolder.root.appending(path: "busy-\(UUID().uuidString).sqlite").path(percentEncoded: false)
-        let first = try SQLiteDatabase(path: file)
-        try first.execute("CREATE TABLE t (x INTEGER)")
-        try first.execute("BEGIN EXCLUSIVE")
-        let second = Task.detached { () -> Bool in
-            guard let database = try? SQLiteDatabase(path: file) else { return false }
-            return (try? database.execute("INSERT INTO t VALUES (1)")) != nil
+        let isHeld = DispatchSemaphore(value: 0)
+        // A thread of its own: on a busy test machine a task may wait longer for its turn than the database waits.
+        Thread.detachNewThread {
+            let first = try? SQLiteDatabase(path: file)
+            try? first?.execute("CREATE TABLE t (x INTEGER)")
+            try? first?.execute("BEGIN EXCLUSIVE")
+            isHeld.signal()
+            Thread.sleep(forTimeInterval: 0.3)
+            try? first?.execute("COMMIT")
         }
-        try await Task.sleep(for: .milliseconds(300))
-        try first.execute("COMMIT")
-        #expect(await second.value)
+        isHeld.wait()
+        let second = try SQLiteDatabase(path: file)
+        try second.execute("INSERT INTO t VALUES (1)")
+        #expect(try second.query("SELECT count(*) FROM t") { $0.double(0) } == [1])
     }
 }
 

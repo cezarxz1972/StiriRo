@@ -49,6 +49,28 @@ extension ArticleStore {
         }
     }
 
+    /// Digi24's pages until 2020 name no reporter, and "Data publicării: 26.05.2014 23:48" stood in
+    /// that place: such stories lose the byline "Data publicării", and nothing else.
+    static func removeDateBylines(_ db: SQLiteDatabase) throws {
+        try db.transaction {
+            try db.execute("DELETE FROM authors WHERE author IN ('Data publicării', 'Data actualizării')")
+            try db.execute("UPDATE catalog SET author_norm = '' WHERE author_norm IN ('data publicarii', 'data actualizarii')")
+            let decoder = JSONDecoder(), encoder = JSONEncoder()
+            for table in ["catalog", "articles", "saved", "history"] {
+                let rows = try db.query("SELECT id, json FROM \(table) WHERE instr(json, CAST('\"author\":\"Data ' AS BLOB)) > 0") { row -> (String, Data)? in
+                    guard let id = row.text(0), let data = row.blob(1) else { return nil }
+                    return (id, data)
+                }
+                for (id, data) in rows {
+                    guard var article = try? decoder.decode(Article.self, from: data), AuthorNormalizer.normalize(article.author) == nil else { continue }
+                    article.author = nil
+                    guard let json = try? encoder.encode(article) else { continue }
+                    try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(id)])
+                }
+            }
+        }
+    }
+
     // MARK: Days
 
     /// Indexed stories of one outlet on one Bucharest calendar day, newest first.

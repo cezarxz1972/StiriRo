@@ -217,7 +217,9 @@ struct DateCertaintyTests {
                     "https://cdn.example.ro/uploads/avatar/123.jpg",
                     "https://cdn.example.ro/img/placeholder.jpg",
                     "https://cdn.example.ro/img/icons/share.png",
-                    "https://cdn.example.ro/img/sprite.png"] {
+                    "https://cdn.example.ro/img/sprite.png",
+                    "https://stirileprotv.ro/build/stirileprotv26/static/Stirileprotv-og.png",
+                    "https://hotnews.ro/wp-content/uploads/2024/06/1200x630.png"] {
             #expect(PromoImageFilter.isPromo(bad), "\(bad)")
         }
         for good in ["https://observatornews.ro/images/2026/05/17/ambulanta-tura-noapte-612345.jpg",

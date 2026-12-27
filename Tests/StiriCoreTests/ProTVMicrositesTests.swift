@@ -83,6 +83,7 @@ struct ProTVMicrositesTests {
             let store = try ArticleStore(fileURL: file)
             await store.indexMetadata([old, recent, other])
             await store.save(recent)
+            await store.save(other)
             await store.upsertCustomSource(CustomSource(id: "custom:test", name: "Sursa mea", feedURL: URL(string: "https://exemplu.ro/feed")!,
                                                         siteURL: URL(string: "https://exemplu.ro")!))
             await store.upsertSmartFolder(SmartFolder(name: "Buget", query: "buget"))
@@ -92,6 +93,12 @@ struct ProTVMicrositesTests {
             try db.execute("DROP INDEX catalog_subsite")
             try db.execute("ALTER TABLE catalog DROP COLUMN subsite_id")
             try db.execute("DROP TABLE archive_days")
+            // What older versions had taken for the reporter of a Digi24 page of those years.
+            try db.execute("INSERT OR REPLACE INTO authors (id, author, checked) VALUES (?, 'Data publicării', 1)", [.text(other.id)])
+            for table in ["catalog", "saved"] {
+                try db.execute("UPDATE \(table) SET json = CAST(json_set(CAST(json AS TEXT), '$.author', 'Data publicării') AS BLOB) WHERE id = ?", [.text(other.id)])
+            }
+            try db.execute("UPDATE catalog SET author_norm = 'data publicarii' WHERE id = ?", [.text(other.id)])
             try db.execute("PRAGMA user_version = 12")
         }
         for _ in 0..<2 {   // Opening it again changes nothing more.
@@ -103,7 +110,10 @@ struct ProTVMicrositesTests {
             #expect(found.first.map { CalendarDay(containing: $0.publishedAt) } == CalendarDay.literal(2009, 5, 14))
             #expect(await store.searchIndex(SearchQuery(text: "telefon"), limit: 10).map(\.article.publishedAt) == [exact])
             #expect(await store.searchIndex(SearchQuery(text: "harghita"), limit: 10).map(\.article.effectiveDatePrecision) == [.second])
-            #expect(await store.savedEntries().map(\.article.id) == [recent.id])
+            #expect(Set(await store.savedEntries().map(\.article.id)) == [recent.id, other.id])
+            #expect(await store.savedEntries().allSatisfy { $0.article.author == nil })
+            #expect(await store.searchIndex(SearchQuery(text: "harghita"), limit: 10).map(\.article.author) == [nil])
+            #expect(await store.searchIndex(SearchQuery(text: "publicarii"), limit: 10).isEmpty)
             #expect(await store.customSources().map(\.name) == ["Sursa mea"])
             #expect(await store.smartFolders().map(\.name) == ["Buget"])
         }
