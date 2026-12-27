@@ -128,7 +128,7 @@ public enum ProTVArchiveService {
                 return CalendarDay(year: year, month: month, day: day)
             }
             var article = ArticleListingParser.article(url: url, title: title, summary: "", imageURL: picture.flatMap { URL(string: String($0)) },
-                                                       published: min(day?.start.addingTimeInterval(12 * 3600) ?? now, now), author: SignOff.journalist(in: title),
+                                                       published: min(day?.start.addingTimeInterval(12 * 3600) ?? now, now), author: SignOff.journalist(in: title, isClip: true),
                                                        source: .protv, precision: day == nil ? .unknown : .day)
             article.hasVideo = true
             return article

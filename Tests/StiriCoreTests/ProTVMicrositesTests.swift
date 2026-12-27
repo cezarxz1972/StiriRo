@@ -79,11 +79,14 @@ struct ProTVMicrositesTests {
         let old = Self.article("https://stirileprotv.ro/stiri/politic/o-stire-din-2009.html", title: "Premierul a prezentat bugetul pe 2009", at: midnight)
         let recent = Self.article("https://stirileprotv.ro/stiri/ilikeit/un-telefon-din-2015.html", title: "Un telefon nou, lansat la București", at: exact)
         let other = Self.article("https://www.digi24.ro/stiri/actualitate/o-stire-destul-de-lunga-1234", title: "Drumuri închise în Harghita", source: .digi24, at: midnight)
+        let desk = Self.article("https://hotnews.ro/analiza-indicii-bvb-au-inchis-pe-plus-761096", title: "Indicii BVB au închis pe plus", source: .hotnews, at: exact)
+        let signed = Self.article("https://hotnews.ro/ce-a-facut-bursa-luni-761097", title: "Ce a făcut bursa luni", source: .hotnews, at: exact).withAuthor("Dan Popa")
         do {
             let store = try ArticleStore(fileURL: file)
-            await store.indexMetadata([old, recent, other])
+            await store.indexMetadata([old, recent, other, desk, signed])
             await store.save(recent)
             await store.save(other)
+            await store.save(desk)
             await store.upsertCustomSource(CustomSource(id: "custom:test", name: "Sursa mea", feedURL: URL(string: "https://exemplu.ro/feed")!,
                                                         siteURL: URL(string: "https://exemplu.ro")!))
             await store.upsertSmartFolder(SmartFolder(name: "Buget", query: "buget"))
@@ -99,6 +102,12 @@ struct ProTVMicrositesTests {
                 try db.execute("UPDATE \(table) SET json = CAST(json_set(CAST(json AS TEXT), '$.author', 'Data publicării') AS BLOB) WHERE id = ?", [.text(other.id)])
             }
             try db.execute("UPDATE catalog SET author_norm = 'data publicarii' WHERE id = ?", [.text(other.id)])
+            // And the section taken for the reporter of a HotNews story its desk signed.
+            try db.execute("INSERT OR REPLACE INTO authors (id, author, checked) VALUES (?, 'Burse', 1)", [.text(desk.id)])
+            for table in ["catalog", "saved"] {
+                try db.execute("UPDATE \(table) SET json = CAST(json_set(CAST(json AS TEXT), '$.author', 'Burse') AS BLOB) WHERE id = ?", [.text(desk.id)])
+            }
+            try db.execute("UPDATE catalog SET author_norm = 'burse' WHERE id = ?", [.text(desk.id)])
             try db.execute("PRAGMA user_version = 12")
         }
         for _ in 0..<2 {   // Opening it again changes nothing more.
@@ -110,7 +119,9 @@ struct ProTVMicrositesTests {
             #expect(found.first.map { CalendarDay(containing: $0.publishedAt) } == CalendarDay.literal(2009, 5, 14))
             #expect(await store.searchIndex(SearchQuery(text: "telefon"), limit: 10).map(\.article.publishedAt) == [exact])
             #expect(await store.searchIndex(SearchQuery(text: "harghita"), limit: 10).map(\.article.effectiveDatePrecision) == [.second])
-            #expect(Set(await store.savedEntries().map(\.article.id)) == [recent.id, other.id])
+            #expect(Set(await store.savedEntries().map(\.article.id)) == [recent.id, other.id, desk.id])
+            #expect(await store.searchIndex(SearchQuery(text: "indicii"), limit: 10).map(\.article.author) == [nil])
+            #expect(await store.searchIndex(SearchQuery(text: "Dan Popa", mode: .author), limit: 10).map(\.article.id) == [signed.id])
             #expect(await store.savedEntries().allSatisfy { $0.article.author == nil })
             #expect(await store.searchIndex(SearchQuery(text: "harghita"), limit: 10).map(\.article.author) == [nil])
             #expect(await store.searchIndex(SearchQuery(text: "publicarii"), limit: 10).isEmpty)

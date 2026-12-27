@@ -167,9 +167,21 @@ struct ProTVArchiveAndVideoTests {
     @Test("Interview lines name nobody", arguments: [
         "Corespondent ProTV: „De aici a fost șocată anul trecut”", "Reporter: Și ea când se întorcea?", "Reporter: De ce a fost aprobat masterplanul?",
         "Material realizat de Știrile ProTV", "de la București la Iași",
+        // Someone the story is about, or no one at all (live pages of 2010 and 2018).
+        "Costurile proiectului prezentat de Impact Developer & Contractor", "Pensia va fi reprezentată de Numărul Total de Puncte acumulat",
+        "Ion Popescu, reporter Antena 1, a fost agresat", "Colegul nostru Ion Popescu a votat împotrivă, a spus deputatul",
+        "Reporter: Ion Popescu, ce părere aveți?", "Andreea Esca, prezentatoarea Știrilor PRO TV, a fost premiată",
     ])
     func notSignOffs(_ text: String) {
         #expect(SignOff.journalist(in: text) == nil)
+    }
+
+    @Test("Whoever presents a programme signs its clips, not the stories that mention it")
+    func presenters() {
+        let text = "Știrile ProTV de la ora 19:00, prezentate de Andreea Esca"
+        #expect(SignOff.journalist(in: text) == nil && SignOff.journalist(in: text, isClip: true) == "Andreea Esca")
+        #expect(SignOff.journalist(in: "Proiectul prezentat de Impact Construct", isClip: true) == nil)
+        #expect(SignOff.journalist(in: "Reporter: Ion Popescu, cameraman: Dan Ionescu") == "Ion Popescu")
     }
 
     // MARK: Videos

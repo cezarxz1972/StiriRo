@@ -71,6 +71,31 @@ extension ArticleStore {
         }
     }
 
+    /// Stories HotNews signs as a desk had the section taken for the reporter ("Burse", "Coronavirus",
+    /// "Top News"). They lose that byline, and their page is read again when they are seen.
+    static func removeSectionBylines(_ db: SQLiteDatabase) throws {
+        let sections = AuthorNormalizer.hotNewsSections.sorted()
+        let marks = Array(repeating: "?", count: sections.count).joined(separator: ",")
+        let ids = try db.query("SELECT id FROM catalog WHERE outlet = ? AND author_norm IN (\(marks))",
+                               [.text(NewsSource.hotnews.rawValue)] + sections.map(SQLiteDatabase.Value.text)) { $0.text(0) }.compactMap { $0 }
+        guard !ids.isEmpty else { return }
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        try db.transaction {
+            for id in ids {
+                try db.execute("DELETE FROM authors WHERE id = ?", [.text(id)])
+                try db.execute("UPDATE catalog SET author_norm = '' WHERE id = ?", [.text(id)])
+                for table in ["catalog", "articles", "saved", "history"] {
+                    guard let data = try db.query("SELECT json FROM \(table) WHERE id = ?", [.text(id)], { $0.blob(0) }).first ?? nil,
+                          var article = try? decoder.decode(Article.self, from: data),
+                          let author = article.author, AuthorNormalizer.hotNewsSections.contains(RomanianText.normalize(author)) else { continue }
+                    article.author = nil
+                    guard let json = try? encoder.encode(article) else { continue }
+                    try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(id)])
+                }
+            }
+        }
+    }
+
     /// Kanal D's stories found in its sitemaps carried the day of their last edit (`KanalDDates`).
     /// They stay in the index without a day; times read from pages and feeds are kept.
     static func forgetKanalDDays(_ db: SQLiteDatabase) throws {

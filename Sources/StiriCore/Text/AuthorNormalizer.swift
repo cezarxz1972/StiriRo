@@ -44,6 +44,8 @@ public enum AuthorNormalizer {
             name.removeSubrange(range)
         }
         name = HTMLText.collapseWhitespace(name.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:-–—[]()").union(.whitespaces)))
+        // "R.V." keeps its last point.
+        if name.count <= 8, name.contains("."), name.wholeMatch(of: /(?:\p{Lu}\. ?)+\p{Lu}/) != nil { name += "." }
         guard name.count >= 2, name.count <= 80 else { return nil }
         let lower = name.lowercased(), folded = RomanianText.foldKeepingPunctuation(lower)
         if dateLabels.contains(where: { folded == $0 || folded.hasPrefix($0 + " ") || folded.hasPrefix($0 + ":") }) { return nil }
@@ -69,10 +71,24 @@ public enum AuthorNormalizer {
     }
 
     /// HotNews (and some WordPress themes) sign wire stories with the section they ran in.
-    static let sectionNames: Set<String> = [
+    static let sectionNames = hotNewsSections.union([
         "stiri", "stirile", "redactie", "politic", "politica", "esential", "international", "externe", "extern", "intern",
         "actualitate", "economie", "economic", "sport", "social", "cultura", "sanatate", "educatie", "justitie", "opinii",
         "life", "monden", "tech", "stiinta", "administratie locala", "video", "live", "ultima ora",
+    ])
+
+    /// HotNews's sections with more than 250 stories (its REST list, December 2026).
+    static let hotNewsSections: Set<String> = [
+        "skip to content", "finante banci", "finante", "razboi in ucraina", "presa regionala 2007", "arhiva noiembrie 2007", "coronavirus",
+        "subiectele zilei", "companii", "auto", "it", "media si publicitate", "energie", "burse", "fun", "business", "film", "radio tv", "telecom",
+        "prin oras", "faze tari", "showbiz", "archive", "vedete", "magazin", "top news", "mediu", "utile", "doctorh actualitate", "horoscop",
+        "eurofonduri", "muzica", "spatiul", "consumator", "smart woman", "infrastructura", "asigurari si pensii private", "superliga",
+        "regional europe", "diaspora", "imobiliar", "gadget", "noticias", "stiintele vietii", "economia", "opinii analize", "tehnologie",
+        "industrie feroviara", "uncategorized", "press review", "cariere", "acasa", "opinia specialistilor deloitte", "sociedad", "perspektiva",
+        "politics", "defense", "blogul pwc romania", "terra", "fotbal", "alegeri prezidentiale 2025", "alegeri parlamentare 2016",
+        "alegeri 2024", "pariuri publicitate", "copii parinti", "minte corp", "natural", "facem romania bine", "science", "dosare juridice",
+        "meet your mep", "arheologie", "deportes", "tenis", "bucharest", "russia report", "startup cafe", "intreaba un medic", "style report",
+        "haute culture", "recomandare de lectura",
     ]
 
     static func isOwnName(_ folded: String, of source: CustomSource) -> Bool {

@@ -139,6 +139,7 @@ public actor ArticleStore {
             // been taken for a reporter's name.
             try addArchiveColumns(db)
             try removeDateBylines(db)
+            try removeSectionBylines(db)
             try forgetKanalDDays(db)
         }
         if version < schemaVersion {

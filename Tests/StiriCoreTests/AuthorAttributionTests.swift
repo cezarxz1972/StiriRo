@@ -39,6 +39,32 @@ struct AuthorAttributionTests {
         let reporter = #"<meta name="author" content="agerpres.ro"><p>AGERPRES/(A - autor: Ion Popescu, editor: Maria Ionescu, editor online: Ana Pop)</p>"#
         #expect(AuthorExtractor.author(html: reporter, url: url) == "Ion Popescu")
         #expect(AuthorExtractor.author(html: #"<meta name="author" content="agerpres.ro">"#, url: url) == "agerpres.ro")
+        let semicolon = #"<p>AGERPRES/(AS - autor: George Coman; editor: Mariana Nica, editor online: Anda Badea)</p>"#
+        #expect(AuthorExtractor.author(html: semicolon, url: url) == "George Coman")
+    }
+
+    @Test("HotNews: a story signed by the desk is not signed by its section")
+    func hotNewsSection() {
+        let paragraph = String(repeating: "<p>Indicii bursei au închis pe plus, pe fondul unei lichidități modeste.</p>", count: 6)
+        let html = """
+        <meta name="parsely-author" content="Redactia Hotnews" /><main class="post-761096 category-burse autori-userid-4"><a href="https://hotnews.ro/c/burse">Burse</a>
+        <h1>Analiza WBS</h1><a href="https://hotnews.ro/autor/redactia-hotnews-4">Redactia Hotnews</a>\(paragraph)</main>
+        """
+        #expect(AuthorExtractor.author(html: html, url: URL(string: "https://hotnews.ro/x-761096")!) == "Redactia Hotnews")
+        // A small box around the name is still read.
+        #expect(AuthorExtractor.author(html: #"<div class="box-autor">Text de <a href="/echipa/12">Ana Pop</a></div>"#, url: URL(string: "https://exemplu.ro/x")!) == "Ana Pop")
+    }
+
+    @Test("Kanal D: a story signed with initials does not take the name on another story's card")
+    func initialsOnly() {
+        let card = #"<div class="card"><a href="/alta-stire-2">Altă știre</a><a class="author-name" href="/autor/diana-bostan/">Diana Bostan</a></div>"#
+        let html = #"<meta property="article:author" content=" R.V."><h1>Cutremur</h1><p>Autor: <a href="/autor/r.v./">R.V.</a></p>"# + card
+        let url = URL(string: "https://www.kanald.ro/cutremur-20022939")!
+        #expect(AuthorExtractor.author(html: html, url: url) == "R.V.")
+        #expect(AuthorExtractor.author(html: html.replacing("R.V.", with: "D.B."), url: url) == "Diana Bostan")
+        // Menus and side columns name others.
+        let menu = #"<nav><a href="/autor/ion-pop/">Ion Pop</a></nav><aside><a href="/autor/ana-ene/">Ana Ene</a></aside><p>de <a href="/autor/diana-bostan/">D.B.</a></p>"#
+        #expect(AuthorExtractor.linkAuthors(html: menu) == ["Diana Bostan"])
     }
 
     @Test("Kanal D and HotNews meta tags")
@@ -90,7 +116,7 @@ struct AuthorAttributionTests {
             #expect(AuthorNormalizer.isDesk(desk), "\(desk)")
         }
         #expect(AuthorNormalizer.best(["Redacția Digi24", "M.I.", "Maria Isopescu"]) == "Maria Isopescu")
-        #expect(AuthorNormalizer.best(["Redacția Digi24", "M.I."]) == "M.I")
+        #expect(AuthorNormalizer.best(["Redacția Digi24", "M.I."]) == "M.I.")
         #expect(AuthorNormalizer.split("Ion Popescu, Maria Ionescu") == ["Ion Popescu", "Maria Ionescu"])
         #expect(AuthorNormalizer.split("Ion Pop și Ana Ene") == ["Ion Pop", "Ana Ene"])
     }
