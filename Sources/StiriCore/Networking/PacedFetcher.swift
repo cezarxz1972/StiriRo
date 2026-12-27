@@ -29,9 +29,14 @@ public actor PacedFetcher: HTTPFetching {
     static let noticeableWait: TimeInterval = 5
 
     /// Pages left for the archive the person waits for by readings that only complete a page.
-    public static let courtesy = 16
+    public static let courtesy = 20
     /// The same for what a card on screen lacks (byline, picture).
-    public static let visibleCourtesy = 8
+    public static let visibleCourtesy = 16
+    /// Pages of a site's allowance a long reading leaves free, so that the person's next search
+    /// there starts at once.
+    public static let keptForSearches = 14
+    /// Set around a long reading: how many pages it leaves free.
+    @TaskLocal static var leftFree = 0
 
     /// - Parameter spare: pages of a site's allowance this reader leaves to others.
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), burst: Int = 10, interval: TimeInterval = 1, gate: SiteGate = .shared,
@@ -62,7 +67,7 @@ public actor PacedFetcher: HTTPFetching {
     ///   - spare: pages of the site's allowance to leave to others (at least this reader's own).
     ///   - patience: longest wait for the allowance; past it `Impatient` is thrown.
     public func waitForTurn(_ url: URL, spare: Int = 0, patience: TimeInterval = .infinity) async throws {
-        let spare = max(spare, self.spare)
+        let spare = max(spare, self.spare, Self.leftFree)
         guard await gate.pause(for: url, spare: spare) <= patience else { throw Impatient() }
         let pause = reserve(url)
         do {
@@ -105,7 +110,7 @@ public actor PacedFetcher: HTTPFetching {
         return try await patiently(url) { try await client.get(url, within: limit) }
     }
 
-    public func expectedWait(for url: URL) async -> TimeInterval { await gate.pause(for: url, spare: spare) }
+    public func expectedWait(for url: URL) async -> TimeInterval { await gate.pause(for: url, spare: max(spare, Self.leftFree)) }
 
     public func refusal(for url: URL) async -> String? { await gate.refusal(for: url) }
 

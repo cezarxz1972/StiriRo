@@ -147,7 +147,8 @@ public enum ProTVArchiveService {
     /// The site's 20,000 topics.
     public static let topicListURL = URL(string: "\(base)/sitemap-tags.xml")!
 
-    /// Topics that answer a search, best first.
+    /// Topics that answer a search, best first: the site lists its topics with the most used ahead
+    /// ("traian-basescu" long before "elena-basescu" or the bare "basescu"), and that order is kept.
     struct Topics: Sendable, Equatable {
         /// Topics that carry every word, whatever the order ("basescu" → `traian-basescu`).
         var whole: [String] = []
@@ -161,19 +162,17 @@ public enum ProTVArchiveService {
     static func topics(in known: [String], words: [String]) -> Topics {
         guard !words.isEmpty else { return Topics() }
         let wanted = Set(words)
-        var whole: [(slug: String, parts: Int)] = [], partial: [(slug: String, parts: Int)] = []
+        var whole: [String] = [], partial: [(slug: String, parts: Int)] = []
         for slug in known {
             let parts = slug.split(separator: "-").map(String.init)
             if words.allSatisfy({ word in parts.contains { $0 == word || (word.count >= 5 && $0.hasPrefix(word)) } }) {
-                whole.append((slug, parts.count))
+                whole.append(slug)
             } else if parts.allSatisfy({ $0.count >= 3 && wanted.contains($0) }) {
                 partial.append((slug, parts.count))
             }
         }
-        let typed = words.joined(separator: "-")
-        whole.sort { ($0.slug == typed ? 0 : 1, $0.parts, $0.slug) < ($1.slug == typed ? 0 : 1, $1.parts, $1.slug) }
         partial.sort { (-$0.parts, $0.slug) < (-$1.parts, $1.slug) }
-        return Topics(whole: whole.prefix(3).map(\.slug), isListed: !whole.isEmpty, partial: partial.prefix(2).map(\.slug))
+        return Topics(whole: Array(whole.prefix(3)), isListed: !whole.isEmpty, partial: partial.prefix(2).map(\.slug))
     }
 
     /// Slugs of `/stiri-despre/<slug>/` addresses in the topic list.

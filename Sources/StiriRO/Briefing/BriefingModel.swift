@@ -472,7 +472,7 @@ final class BriefingModel {
         guard hydrationTask == nil else { return }
         let lines = briefing.sections.flatMap(\.items).map(\.article).filter { article in
             !hydrated.contains(article.id)
-                && (ArticleHydrator.needsHydration(article, authors: true) || ArticleHydrator.wantsExactTime(article))
+                && (ArticleHydrator.listNeedsPage(article) || ArticleHydrator.wantsExactTime(article))
         }.prefix(Self.hydrationBatch)
         guard !lines.isEmpty else { return }
         let ids = Set(lines.map(\.id)), articles = Array(lines)

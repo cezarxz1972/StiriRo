@@ -114,6 +114,8 @@ public struct ArchiveHarvestLedger: Sendable {
 extension ArchiveSearchService {
     /// Shown next to an outlet that did not answer in time or asked us to slow down.
     static let noAnswer = "Sursa nu a răspuns (timp depășit sau limită de cereri)"
+    /// Steps of a deep reading that may use a site's whole allowance.
+    static let firstSteps = 3
 
     /// Reads every outlet's archive concurrently (pages in order within an outlet), reporting each
     /// page through `onUpdate` as it lands. An outlet stops early once it runs out; cancelling the
@@ -142,11 +144,16 @@ extension ArchiveSearchService {
                     for count in 1...maxPages {
                         if Task.isCancelled { break }
                         let current = local
-                        var step = await PacedFetcher.$onWait.withValue({ _, until in
-                            var status = current.status(source)
-                            status.note = ArchiveProgress.waiting(until: until)
-                            await onUpdate(ArchiveHarvestUpdate(source: source, articles: [], status: status))
-                        }) { await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints) }
+                        // The first pages of a deep reading are what was asked for; the long rest
+                        // leaves room for the next search.
+                        let leftFree = deep && count > Self.firstSteps ? PacedFetcher.keptForSearches : 0
+                        var step = await PacedFetcher.$leftFree.withValue(leftFree) {
+                            await PacedFetcher.$onWait.withValue({ _, until in
+                                var status = current.status(source)
+                                status.note = ArchiveProgress.waiting(until: until)
+                                await onUpdate(ArchiveHarvestUpdate(source: source, articles: [], status: status))
+                            }) { await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints) }
+                        }
                         // One slow answer does not end a long reading.
                         if step.state == .failed(Self.noAnswer), count > 1, !Task.isCancelled {
                             try? await Task.sleep(for: .seconds(2))

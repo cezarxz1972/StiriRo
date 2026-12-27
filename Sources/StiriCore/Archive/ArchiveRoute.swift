@@ -171,7 +171,10 @@ enum ArchivePlanner {
             }
             for (index, slug) in topics.whole.enumerated() {
                 var route = topic(slug)
-                route.isDeep = isAuthor || index > 0
+                // Every topic with all the words belongs to the quick reading: the first is often
+                // the words as typed, which may hold little or nothing of the years asked for
+                // ("basescu" beside "traian-basescu").
+                route.isDeep = isAuthor
                 route.turns = index == 0 ? 3 : 1
                 // Stories from before the author pages, filed by the site under the reporter's name.
                 if isAuthor { route.taggedPerson = AuthorNormalizer.name(fromAuthorSlug: slug) }

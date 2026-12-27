@@ -25,6 +25,7 @@ struct SearchFilterBar<Trailing: View>: View {
                     TogglePill(title: "Cercetare profundă", symbol: "square.stack.3d.down.right", isOn: search.isResearchOn) {
                         search.setResearch(!search.isResearchOn)
                     }
+                    .help("Citește mai adânc în arhive. La Știrile ProTV pornește doar de aici și durează: site-ul dă doar câteva zeci de pagini la 5 minute.")
                     .help("Citește mai adânc arhivele surselor: mai multe pagini și anii trecuți. Pornește singură pentru autori și pentru perioade trecute.")
                 }
                 Spacer(minLength: 0)

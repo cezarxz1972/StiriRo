@@ -105,8 +105,9 @@ public enum ArchiveProgress {
         return parts.joined(separator: " · ")
     }
 
-    /// "site-ul cere o pauză, continuă la 05:53"
-    static func waiting(until date: Date) -> String { "site-ul cere o pauză, continuă la " + time(date) }
+    /// "limită de pagini, ca site-ul să nu blocheze aplicația: continuă la 05:53"
+    static func waiting(until date: Date) -> String { waitingText + time(date) }
+    static let waitingText = "limită de pagini, ca site-ul să nu blocheze aplicația: continuă la "
 
     /// The first full minute after a moment: "05:53".
     static func time(_ date: Date) -> String {

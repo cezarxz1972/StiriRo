@@ -353,7 +353,7 @@ final class DateEditionModel {
         // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
         let candidates = shownStories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
             !hydrated.contains(lead.id)
-                && (ArticleHydrator.needsHydration(lead, authors: true, images: true) || ArticleHydrator.wantsExactTime(lead))
+                && (ArticleHydrator.listNeedsPage(lead, images: true) || ArticleHydrator.wantsExactTime(lead))
         }
         guard !candidates.isEmpty else { return }
         let ids = candidates.map(\.id)
