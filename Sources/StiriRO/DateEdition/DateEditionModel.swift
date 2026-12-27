@@ -253,7 +253,7 @@ final class DateEditionModel {
             self.notes = [:]
             self.task = nil
             self.isLoading = false
-            self.ingest(result.articles, generation: generation)
+            self.ingest(result.articles, dropped: result.dropped, generation: generation)
             let found = result.articles
             Task { [store] in await store?.storeDayArchive(found) }
         }
@@ -263,11 +263,14 @@ final class DateEditionModel {
         guard generation == self.generation else { return }
         statuses[update.source] = update.status
         notes[update.source] = update.status == .loading ? update.note : nil
-        ingest(update.articles, generation: generation)
+        ingest(update.articles, dropped: update.dropped, generation: generation)
     }
 
-    private func ingest(_ batch: [Article], generation: Int) {
-        guard generation == self.generation, !batch.isEmpty else { return }
+    private func ingest(_ batch: [Article], dropped: Set<String> = [], generation: Int) {
+        guard generation == self.generation else { return }
+        let before = articles.count
+        if !dropped.isEmpty { articles.removeAll { dropped.contains($0.id) } }
+        guard !batch.isEmpty || articles.count != before else { return }
         articles = SearchMatcher.merge(local: articles, remote: batch)
         scheduleRank()
     }

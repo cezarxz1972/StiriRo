@@ -244,6 +244,55 @@ struct ProTVArchiveEngineTests {
         #expect(askedAgain == [0, 0, 0, 0, 0, 1])
     }
 
+    @Test("Ediție pe dată and Briefing let go of a story that was only edited on the day, also when the day is opened again")
+    func editedLaterInAnEdition() async throws {
+        let day = CalendarDay.literal(2023, 5, 14), site = SimulatedProTV(), base = "https://stirileprotv.ro/stiri/social/"
+        let names = ["publicata-in-ziua-ceruta", "publicata-cu-o-zi-inainte", "trimisa-la-prima-pagina", "mutata-la-o-stire-din-lista"]
+        let ids = names.map { "\(base)\($0).html" }
+        let map = Data(ArchiveFixtures.urlset(ids.map { ($0, "2023-05-14T10:53:44+03:00") }).utf8)
+        let listed = site.all(from: day, to: day)
+        let target = try #require(listed.sorted().first)
+        let client = site.client { address in
+            switch address {
+            case let x where x.hasSuffix("/sitemap/2023.05.xml"): (200, map)
+            case let x where x.contains(names[0]): (200, Self.page("O știre publicată în ziua cerută", "2023-05-14T09:12:00+03:00", at: x))
+            case let x where x.contains(names[1]): (200, Self.page("O știre publicată cu o zi înainte", "2023-05-13T21:29:00+03:00", at: x))
+            case let x where x.contains(names[2]): (200, Data("<html><head><link rel=\"canonical\" href=\"https://stirileprotv.ro/\"></head></html>".utf8))
+            case let x where x.contains(names[3]): (200, Self.page("O știre din listă", "2023-05-14T08:00:00+03:00", at: target))
+            default: (404, Data())
+            }
+        }
+        let store = try ArticleStore(fileURL: TestFolder.root.appending(path: "editie-\(UUID().uuidString).sqlite"))
+        // The index already had one of them on this day: the page shows it before the site answers.
+        let url = try #require(URL(string: ids[1]))
+        await store.indexMetadata([ArticleListingParser.article(url: url, title: SitemapParser.title(fromSlug: url), summary: "", imageURL: nil,
+                                                                published: day.start.addingTimeInterval(39_224), author: nil, source: .protv, precision: .day)])
+        let service = DateArchiveService(client: client, store: store, protv: ProTVArchive(client: client, store: store))
+        // A page that fills as the updates come, as the edition and the briefing do.
+        let shown = Mutex(BriefingDayCache.Day())
+        let local = await store.articles(on: day)
+        #expect(Self.ids(local) == [ids[1]])
+        shown.withLock { $0.add(local) }
+        let result = await service.articles(on: day, sources: [.protv], now: Self.now) { update in
+            shown.withLock { page in
+                page.remove(update.dropped)
+                page.add(update.articles)
+            }
+        }
+        let expected = listed.union([ids[0]])
+        #expect(Self.ids(result.articles) == expected && result.statuses[.protv] == .found(expected.count))
+        #expect(result.dropped == Set(ids[1...]))
+        #expect(shown.withLock { Self.ids($0.articles) } == expected)
+        // Kept so in the index, where the day is read from next time.
+        #expect(Self.ids(await store.articles(on: day)) == expected)
+        let asked = client.requestCount
+        let again = await service.articles(on: day, sources: [.protv], now: Self.now)
+        #expect(Self.ids(again.articles) == expected && client.requestCount == asked)
+        let fresh = await service.articles(on: day, sources: [.protv], isFresh: true, now: Self.now.addingTimeInterval(1200))
+        #expect(Self.ids(fresh.articles) == expected)
+        #expect(Self.ids(await store.articles(on: day)) == expected)
+    }
+
     @Test("What this Mac already has shows first, without waiting for the site")
     func local() async throws {
         let store = try ArticleStore(fileURL: TestFolder.root.appending(path: "tiers-\(UUID().uuidString).sqlite"))

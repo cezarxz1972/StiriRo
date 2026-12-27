@@ -39,10 +39,14 @@ public actor ProTVArchive {
         public var note: String?
         /// The site's own lists were read to the end; only saved copies are still looked for.
         public var isListed = false
+        /// Stories given before that turned out to be of another day, or lost.
+        public var dropped: Set<String> = []
     }
 
     public struct Result: Sendable {
         public var articles: [Article] = []
+        /// Stories given on the way that turned out to be of another day, or lost.
+        public var dropped: Set<String> = []
         /// The ways that gave at least one of the stories.
         public var tiers: Set<Tier> = []
         /// Pages asked of stirileprotv.ro.
@@ -155,7 +159,7 @@ public actor ProTVArchive {
                 }
             }
         }
-        result.articles = await collector.articles
+        (result.articles, result.dropped) = await collector.found()
         result.tiers = await collector.tiers
         return result
     }
@@ -185,7 +189,9 @@ public actor ProTVArchive {
             let ids = Set(known.map(\.id))
             doubtful.removeAll { ids.contains($0.id) }
         }
-        for story in doubtful where gone.contains(story.id) { await collector.remove(story.id) }
+        let known = doubtful.filter { gone.contains($0.id) }
+        for story in known { await collector.remove(story.id) }
+        if !known.isEmpty { await collector.report(day: nil, note: nil) }
         doubtful.removeAll { gone.contains($0.id) }
         // Advertising last.
         let queue = (doubtful.filter { !$0.isNoise } + doubtful.filter(\.isNoise)).prefix(Self.settledLimit)
@@ -204,11 +210,13 @@ public actor ProTVArchive {
                     if found.id != story.id {
                         gone.insert(story.id)
                         await store?.forgetDate(of: story.id)
+                        await collector.report(day: nil, note: nil)
                     }
                 case .gone:
                     gone.insert(story.id)
                     await collector.remove(story.id)
                     await store?.forgetDate(of: story.id)
+                    await collector.report(day: nil, note: nil)
                 case .undated, .unanswered: break
                 }
             }
@@ -302,6 +310,8 @@ public actor ProTVArchive {
         private var listed: Set<String> = []
         private(set) var tiers: Set<Tier> = []
         private var isListed = false
+        /// Every story ever given to `onUpdate`.
+        private var given: Set<String> = []
 
         init(filter: Filter, onUpdate: (@Sendable (Progress) async -> Void)?) {
             self.filter = filter
@@ -317,6 +327,19 @@ public actor ProTVArchive {
             articles.filter { $0.effectiveDatePrecision == .day && !listed.contains($0.id) && CalendarDay(containing: $0.publishedAt) >= ProTVArchiveService.firstSitemapMonth }
         }
         func remove(_ id: String) { byID[id] = nil }
+
+        /// What fits now, and what was given before and no longer does.
+        func found() -> (articles: [Article], dropped: Set<String>) {
+            let articles = articles, ids = Set(articles.map(\.id))
+            given.formUnion(ids)
+            return (articles, given.subtracting(ids))
+        }
+
+        func report(day: CalendarDay?, note: String?) async {
+            guard let onUpdate else { return }
+            let (articles, dropped) = found()
+            await onUpdate(Progress(articles: articles, day: day, note: note, isListed: isListed, dropped: dropped))
+        }
 
         func add(_ batch: [Article], tier: Tier, day: CalendarDay?, note: String?) async {
             var isChanged = false
@@ -335,12 +358,12 @@ public actor ProTVArchive {
                 }
                 if filter.accepts(article) { tiers.insert(tier) }
             }
-            if isChanged || note != nil { await onUpdate?(Progress(articles: articles, day: day, note: note, isListed: isListed)) }
+            if isChanged || note != nil { await report(day: day, note: note) }
         }
 
         func finishLists(isComplete: Bool, note: String) async {
             isListed = isComplete
-            await onUpdate?(Progress(articles: articles, day: nil, note: note, isListed: isListed))
+            await report(day: nil, note: note)
         }
     }
 }

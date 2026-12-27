@@ -360,8 +360,11 @@ final class BriefingModel {
     private func ingest(_ update: DateArchiveUpdate, id: Int, generation: Int) {
         guard generation == self.generation, fetches[update.source]?.id == id else { return }
         notes[update.source] = update.status == .loading ? update.note : nil
-        guard !update.articles.isEmpty else { return }
-        cache.update(day) { $0.add(update.articles) }
+        guard !update.articles.isEmpty || !update.dropped.isEmpty else { return }
+        cache.update(day) { entry in
+            entry.remove(update.dropped)
+            entry.add(update.articles)
+        }
         rank(after: .milliseconds(200))
     }
 
@@ -370,6 +373,7 @@ final class BriefingModel {
         fetches[source] = nil
         notes[source] = nil
         cache.update(day) { entry in
+            entry.remove(result.dropped)
             entry.add(result.articles)
             entry.statuses[source] = result.statuses[source] ?? .failed
         }

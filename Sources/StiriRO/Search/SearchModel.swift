@@ -640,6 +640,7 @@ final class SearchModel {
                 await self?.ingestDay(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
+            for id in result.dropped { self.pool[id] = nil }
             result.articles.forEach(self.merge)
             self.sourceStatuses = result.statuses
             self.dayNotes = [:]
@@ -655,7 +656,8 @@ final class SearchModel {
         guard generation == self.generation, dateQuery != nil else { return }
         sourceStatuses[update.source] = update.status
         dayNotes[update.source] = update.status == .loading ? update.note : nil
-        guard !update.articles.isEmpty else { return }
+        guard !update.articles.isEmpty || !update.dropped.isEmpty else { return }
+        for id in update.dropped { pool[id] = nil }
         update.articles.forEach(merge)
         recompute()
     }

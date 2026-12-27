@@ -27,6 +27,14 @@ public struct BriefingDayCache: Sendable {
             needsRanking = true
         }
 
+        /// Lets go of stories that turned out to be of another day.
+        public mutating func remove(_ ids: Set<String>) {
+            guard !ids.isEmpty else { return }
+            let before = articles.count
+            articles.removeAll { ids.contains($0.id) }
+            if articles.count != before { needsRanking = true }
+        }
+
         /// Replaces articles whose page was read, in the list and inside their stories, without
         /// ranking again (lines do not jump around).
         public mutating func patch(_ updated: [String: Article]) {

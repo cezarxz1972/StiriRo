@@ -28,6 +28,8 @@ public struct DateArchiveResult: Sendable {
     public var day: CalendarDay
     public var articles: [Article] = []
     public var statuses: [NewsSource: SourceArchiveStatus] = [:]
+    /// See `DateArchiveUpdate.dropped`.
+    public var dropped: Set<String> = []
 
     public init(day: CalendarDay) { self.day = day }
 }
@@ -40,6 +42,9 @@ public struct DateArchiveUpdate: Sendable {
     public var status: SourceArchiveStatus
     /// What is being read right now ("pagina 10118"), for the progress line.
     public var note: String?
+    /// Stories that do not belong to the day after all: their own page says another one, or the site
+    /// no longer has them. Whoever took them from an earlier batch or from the index lets them go.
+    public var dropped: Set<String> = []
 }
 
 /// Fetches all outlets' archives for one day concurrently, each in its own task with a strict
@@ -107,19 +112,19 @@ public actor DateArchiveService {
         }
         let store = store
         let isPast = day < today.adding(days: -Self.settledAfter)
-        let outcomes = await withTaskGroup(of: (NewsSource, [Article], SourceArchiveStatus).self) { group in
+        let outcomes = await withTaskGroup(of: (NewsSource, [Article], SourceArchiveStatus, Set<String>).self) { group in
             for source in sources {
                 group.addTask {
                     if isPast, !isFresh, let known = await store?.archivedDay(day, source: source, now: now) {
                         let status = SourceArchiveStatus.found(known.count)
                         await onUpdate?(DateArchiveUpdate(source: source, articles: known, status: status))
-                        return (source, known, status)
+                        return (source, known, status, [])
                     }
                     let box = PartialArticles(day: day, source: source, onUpdate: onUpdate)
                     let note = await PacedFetcher.$onWait.withValue({ _, until in await box.add([], note: ArchiveProgress.waiting(until: until)) }) {
                         await withTimeout(self.timeout(for: source)) { await self.fetch(source, day: day, now: now, into: box) }
                     }
-                    let articles = await box.articles
+                    let articles = await box.articles, dropped = await box.dropped
                     var status: SourceArchiveStatus
                     switch note {
                     case nil:   // timed out
@@ -129,20 +134,21 @@ public actor DateArchiveService {
                         status = articles.isEmpty ? explained : (explained == .failed ? .partial(articles.count) : .found(articles.count))
                     }
                     if status.isFailure, let reason = await self.client.refusal(for: source.homepageURL) { status = .refused(reason, found: articles.count) }
-                    await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: status))
+                    await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: status, dropped: dropped))
                     if let store, !articles.isEmpty {
                         await store.storeDayArchive(articles)
                         if isPast, case .found = status { await store.recordArchiveDay(day, source: source, now: now) }
                     }
-                    return (source, articles, status)
+                    return (source, articles, status, dropped)
                 }
             }
-            var all: [(NewsSource, [Article], SourceArchiveStatus)] = []
+            var all: [(NewsSource, [Article], SourceArchiveStatus, Set<String>)] = []
             for await outcome in group { all.append(outcome) }
             return all
         }
-        for (source, articles, status) in outcomes {
+        for (source, articles, status, dropped) in outcomes {
             result.articles += articles
+            result.dropped.formUnion(dropped)
             result.statuses[source] = status
         }
         result.articles = SearchMatcher.merge(local: [], remote: result.articles)
@@ -173,9 +179,9 @@ public actor DateArchiveService {
         case .protv:
             guard day >= ProTVTimeline.firstDay else { return .unavailable("arhiva publică începe în iulie 2008") }
             let result = await protv.fetchProTVArticles(forDateRange: day...day, now: now) { progress in
-                await box.add(progress.articles, note: progress.note, isListed: progress.isListed)
+                await box.add(progress.articles, note: progress.note, isListed: progress.isListed, dropped: progress.dropped)
             }
-            await box.add(result.articles)
+            await box.add(result.articles, dropped: result.dropped)
             return result.isComplete ? nil : .failed
         case .kanald:
             guard day >= CalendarDay.literal(2017, 1, 1) else { return .unavailable("arhiva publică începe în 2017") }
@@ -491,6 +497,7 @@ actor PartialArticles {
     private var byID: [String: Article] = [:]
     private var order: [String] = []
     private(set) var isListed = false
+    private(set) var dropped: Set<String> = []
 
     init(day: CalendarDay, source: NewsSource, onUpdate: (@Sendable (DateArchiveUpdate) async -> Void)?) {
         self.day = day
@@ -501,11 +508,20 @@ actor PartialArticles {
     var articles: [Article] { order.compactMap { byID[$0] } }
 
     /// Strict day filter, then merge: a real title (REST, news sitemap) replaces a slug one.
-    /// - Parameter isListed: the outlet's own lists were read to the end.
-    func add(_ batch: [Article], note: String? = nil, isListed: Bool = false) async {
+    /// - Parameters:
+    ///   - isListed: the outlet's own lists were read to the end.
+    ///   - dropped: stories of earlier batches that are not of this day after all.
+    func add(_ batch: [Article], note: String? = nil, isListed: Bool = false, dropped: Set<String> = []) async {
         if isListed { self.isListed = true }
         let strict = DateArchiveProvider.filter(batch, to: day)
-        guard !strict.isEmpty || note != nil else { return }
+        let isNews = !dropped.isSubset(of: self.dropped)
+        guard !strict.isEmpty || note != nil || isNews else { return }
+        if isNews {
+            self.dropped.formUnion(dropped)
+            order.removeAll(where: dropped.contains)
+            for id in dropped { byID[id] = nil }
+        }
+        self.dropped.subtract(strict.map(\.id))
         for article in strict {
             if let existing = byID[article.id] {
                 byID[article.id] = existing.merged(with: article)
@@ -514,6 +530,6 @@ actor PartialArticles {
                 byID[article.id] = article
             }
         }
-        await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: .loading, note: note))
+        await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: .loading, note: note, dropped: dropped))
     }
 }
