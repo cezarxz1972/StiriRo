@@ -252,7 +252,7 @@ else
 fi
 
 # The headline archive is off until the person turns it on; then it fills by itself.
-titles() { sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories$1" 2>/dev/null || echo 0 }
+titles() { sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories${1:-}" 2>/dev/null || echo 0 }
 check "arhiva de titluri este oprită din start" test "$(titles)" -eq 0
 defaults write "$BUNDLE_ID" titleArchiveOn -bool true
 if launch; then
