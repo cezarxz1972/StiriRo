@@ -8,6 +8,7 @@ public actor ArticleImageResolver {
     public static let shared = ArticleImageResolver()
 
     private let client: any HTTPFetching
+    private let gate: SiteGate
     private var resolved: [URL: URL] = [:]
     private var misses = NegativeCache<URL>()
     private var inFlight: [URL: Task<Result, Never>] = [:]
@@ -22,11 +23,13 @@ public actor ArticleImageResolver {
         case found(URL)
         case none
         case failed(permanent: Bool)
+        /// Not asked, or stopped: the card asks again next time.
         case cancelled
     }
 
-    public init(client: any HTTPFetching = HTTPClient(timeout: 10)) {
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), gate: SiteGate = .shared) {
         self.client = client
+        self.gate = gate
     }
 
     /// - Parameter failed: a thumbnail that did not load; the page's image is returned only when
@@ -38,9 +41,11 @@ public actor ArticleImageResolver {
         if let running = inFlight[articleURL] {
             task = running
         } else {
-            let client = client, breaker = breaker, host = DownloadQueue.host(articleURL)
+            let client = client, gate = gate, breaker = breaker, host = DownloadQueue.host(articleURL)
             task = Task<Result, Never> {
                 guard await breaker.blockedUntil(host) == nil else { return .failed(permanent: false) }
+                // A picture never takes the last pages a site allows from the archive being read.
+                guard await gate.pause(for: articleURL, spare: PacedFetcher.visibleCourtesy) == 0 else { return .cancelled }
                 do {
                     let data = try await client.data(from: articleURL)
                     await breaker.recordSuccess(host)

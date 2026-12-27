@@ -46,6 +46,24 @@ struct BackupTests {
                             accentHex: "#112233", isWordPress: true, isEnabled: false, addedAt: now)
     }
 
+    @Test("A story dated only by its day comes back without an hour, in the list and in the Reader")
+    func dayOnly() async throws {
+        let (store, a) = try Self.temporaryStore(), (other, b) = try Self.temporaryStore()
+        defer { [a, b].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let day = try #require(CalendarDay(year: 2009, month: 5, day: 14)).start
+        var story = Self.article("protv-2009", source: .protv, title: "O știre din 2009")
+        story.publishedAt = day
+        story.datePrecision = .day
+        await store.storeExtracted(ExtractedArticle(title: story.title, publishedAt: day, publishedPrecision: .day, blocks: Self.blocks, method: .sourceRules),
+                                   for: story)
+        await store.save(story, at: Self.now)
+
+        let backup = try BackupCodec.decode(try BackupCodec.encode(await store.backup(settings: .init(), now: Self.now)))
+        _ = try await other.importBackup(backup, mode: .merge, now: Self.now)
+        #expect(await other.savedEntries().first?.article.effectiveDatePrecision == .day)
+        #expect(await other.extracted(id: story.id)?.verifiedDate == VerifiedDate(date: day, precision: .day))
+    }
+
     @Test("Export, then import into an empty app: everything is back, readable and searchable")
     func roundTrip() async throws {
         let (store, a) = try Self.temporaryStore(), (other, b) = try Self.temporaryStore()

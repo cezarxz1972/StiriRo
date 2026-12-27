@@ -56,6 +56,8 @@ PID=0
 if ! launch; then flunk "aplicația pornește"; exit 1; fi
 sleep 25
 check "aplicația pornește și rămâne deschisă" running
+thrifty() { ps eww -o command= -p "$PID" | grep -q "MallocSpaceEfficient=1" }
+check "alocatorul economic este pornit" thrifty
 shot 1-pornire
 check "fereastra principală se deschide" ui exists "Astăzi"
 sleep 35
@@ -87,7 +89,7 @@ echo "Latest…"
 ui press "Latest"; sleep 25   # the rows' pages are read meanwhile
 shot 4b-latest
 ui dump > "$REPORT/ui-latest.txt" 2>&1
-check "Latest arată ora publicării" grep -qE "acum [0-9]+ (sec|min)|acum o oră" "$REPORT/ui-latest.txt"
+check "Latest arată ora publicării" grep -qE "acum ([0-9]+ (sec|min|ore|de ore)|o oră)" "$REPORT/ui-latest.txt"
 check "nicio știre din capul listei nu este fără oră" test "$(grep -c "Ora publicării nu este" "$REPORT/ui-latest.txt")" = 0
 check "Latest arată și ora actualizării" grep -q "Actualizat [0-9]" "$REPORT/ui-latest.txt"
 check "nicio știre Digi24 nu are ora ultimei editări drept oră de publicare" test "$(sql "SELECT count(*) FROM catalog WHERE outlet = 'digi24' AND json_extract(json,'\$.datePrecision') = 'second' AND json_extract(json,'\$.outletUpdatedAt') IS NULL")" = 0
@@ -133,20 +135,56 @@ fi
 quit() { osascript -e "tell application id \"$BUNDLE_ID\" to quit"; eventually 20 stopped || kill -9 "$PID" }
 echo "Without accessibility…"
 quit
-if launch; then
+plain() { # plain <name> <text>
+  launch || return
   sleep 60
-  memory "fără accesibilitate, după un minut" plain-start
+  memory "$2, după un minut" $1-start
   for step in 1 2 3; do ui scroll 60; sleep 2; done
   sleep 6
-  memory "fără accesibilitate, după derulare" plain-scroll
+  memory "$2, după derulare" $1-scroll
   ui scroll -400; sleep 1
   ui click 45 75; sleep 12
-  shot 8-articol-fara-accesibilitate
-  memory "fără accesibilitate, cu un articol deschis" plain-article
+  shot 8-articol-$1
+  memory "$2, cu un articol deschis" $1-article
   ui scroll 200; sleep 2
-  shot 9-sfarsit-articol
-  memory "fără accesibilitate, la capătul articolului" plain-article-end
+  shot 9-sfarsit-articol-$1
+  memory "$2, la capătul articolului" $1-article-end
   quit
+}
+plain plain "fără accesibilitate"
+
+echo "An old day…"
+if launch; then
+  sleep 20
+  ui press "Ediție pe dată"; sleep 2
+  shot 20-editie-alegere
+  ui type "Data ediției" "11 martie 2011"; ui key 36
+  # 11 March 2011, midnight to midnight in Bucharest.
+  protv_2011() { sql "SELECT count(*) FROM catalog WHERE outlet = 'protv' AND published >= 1299794400 AND published < 1299880800" }
+  has_2011() { (( $(protv_2011) > 40 )) }
+  eventually 90 has_2011; sleep 4
+  shot 21-editie-2011
+  ui dump > "$REPORT/ui-editie-2011.txt" 2>&1
+  say "- știri ProTV din 11 martie 2011: $(protv_2011), dintre care din copii salvate (Wayback Machine): $(sql "SELECT count(*) FROM catalog WHERE outlet = 'protv' AND json_extract(json,'\$.archivedCopyURL') IS NOT NULL")"
+  if has_2011; then
+    pass "Ediție pe dată aduce știrile ProTV din 2011"
+  elif grep -q "verificare în browser" "$REPORT/ui-editie-2011.txt"; then
+    say "- ⚠️ stirileprotv.ro cere o verificare în browser de la acest Mac din cloud, iar aplicația o spune"
+  else
+    flunk "Ediție pe dată aduce știrile ProTV din 2011"
+  fi
+  # Menus are opened with the mouse: the accessibility call would only return once they close.
+  ui press-end "Microsite-uri Știrile ProTV"; sleep 1; shot 22-microsite-uri; ui key 53; sleep 1
+  ui press-end "Exportă"; sleep 1; shot 23-export; ui key 53; sleep 1
+  ui press-end "Mai multe"; sleep 1; shot 24-mai-multe; ui key 53; sleep 1
+  ui press "Briefing"; sleep 3
+  ui type "Data ediției" "11 martie 2011"; ui key 36; sleep 8
+  shot 25-briefing-2011
+  ui dump > "$REPORT/ui-briefing-2011.txt" 2>&1
+  memory "cu o zi din 2011 în Ediție și Briefing" old-day
+  quit
+else
+  flunk "aplicația pornește pentru o zi veche"
 fi
 
 echo "Archive search…"
@@ -181,10 +219,6 @@ if launch; then
   shot 14-pe-surse
   ui click 60 92; sleep 1   # closes the popover
   ui press "Oprește" >/dev/null 2>&1; sleep 5
-  # The headline archive fills by itself, Știrile ProTV first.
-  TITLES=$(sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories WHERE source = 0" 2>/dev/null)
-  say "- titluri ProTV adunate: ${TITLES:-0}"
-  check "arhiva de titluri se adună" test "${TITLES:-0}" -gt 1000
   ui key 43 cmd; sleep 3
   ui scroll 25; sleep 1
   shot 16-arhiva-de-titluri
@@ -216,6 +250,21 @@ if launch; then
 else
   flunk "aplicația pornește pentru căutare"
 fi
+
+# The headline archive is off until the person turns it on; then it fills by itself.
+titles() { sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories${1:-}" 2>/dev/null || echo 0 }
+check "arhiva de titluri este oprită din start" test "$(titles)" -eq 0
+defaults write "$BUNDLE_ID" titleArchiveOn -bool true
+if launch; then
+  many_titles() { [[ "$(titles)" -gt 1000 ]] }
+  eventually 180 many_titles
+  say "- titluri adunate după pornirea arhivei: $(titles), dintre care $(titles " WHERE source = 0") de la Știrile ProTV"
+  check "arhiva de titluri se adună" many_titles
+  quit
+else
+  flunk "aplicația pornește cu arhiva de titluri"
+fi
+defaults delete "$BUNDLE_ID" titleArchiveOn
 
 # Who allocated what is still in use. Recording the call stacks costs memory: no figures from here.
 echo "Call stacks…"

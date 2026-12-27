@@ -102,7 +102,7 @@ public enum ReaderCleanup {
         let trimmed = HTMLText.collapseWhitespace(text)
         // Trim a promo tail first, so "…a declarat el. Urmărește-ne pe Google News" keeps its sentence.
         let stripped = strippingPromoTail(trimmed)
-        guard stripped.count > 1, !isBoilerplate(stripped), !isOrphanFiller(stripped) else { return nil }
+        guard stripped.count > 1, !isBoilerplate(stripped), !isOrphanFiller(stripped), StaffLine.staff(stripped) == nil else { return nil }
         return stripped
     }
 
@@ -166,6 +166,7 @@ public enum ReaderCleanup {
         "vezi si", "update", "loading", "se incarca", "advertorial", "continut sponsorizat", "foto galerie",
         "playlist", "urmatorul articol", "articolul anterior", "inapoi", "mai mult", "mai multe", "detalii",
         "facebook", "twitter", "whatsapp", "telegram", "x", "linkedin", "copiaza link", "copiaza linkul",
+        "profimedia", "shutterstock", "inquam photos", "getty images", "hepta",
     ]
 
     /// Cross-promo, audience prompts, polls, tags, comment placeholders and footers.

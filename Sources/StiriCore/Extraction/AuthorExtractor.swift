@@ -7,7 +7,8 @@ import SwiftSoup
 ///    `sailthru.author`, `dc.creator` (names only; numeric / hex ids and profile URLs rejected).
 /// 3. Author-archive links (`/autor/…`, `/autori/…`, `/author/…`): the link `title`, its text,
 ///    or, when the text is only initials ("M.I."), the name in the link's slug.
-/// 4. Agerpres credit line "AGERPRES/(AS - autor: Ion Pop, editor: Maria Nica, editor online: …)".
+/// 4. Agerpres credit line "AGERPRES/(AS - autor: Ion Pop, editor: Maria Nica, editor online: …)", and
+///    Digi24's until 2020 (`StaffLine`).
 /// 5. Source-specific HTML selectors, then generic ones (`[rel=author]`, `.author`).
 /// 6. When all of that names only the desk: the journalist named in the story (`SignOff`).
 ///
@@ -25,10 +26,10 @@ public enum AuthorExtractor {
     /// Fast path for enrichment: regex over the raw HTML; the DOM is parsed only when none of the
     /// regex layers names a journalist.
     public static func author(html: String, url: URL) -> String? {
-        let fast = jsonLDAuthors(html: html) + metaAuthors(html: html) + linkAuthors(html: html) + [agerpresCredit(html: html)]
+        let fast = jsonLDAuthors(html: html) + metaAuthors(html: html) + linkAuthors(html: html) + [agerpresCredit(html: html), StaffLine.byline(html: html)]
         if let named = AuthorNormalizer.best(fast), !AuthorNormalizer.isDesk(named), !AuthorNormalizer.isInitials(named) { return named }
         let selectors = (try? SwiftSoup.parse(html, url.absoluteString)).map { selectorAuthors(document: $0, url: url) } ?? []
-        return best(fast + selectors, html: html)
+        return best(fast + selectors, html: html, url: url)
     }
 
     /// Same layers on an already parsed document (used by `ArticleExtractor`).
@@ -38,24 +39,45 @@ public enum AuthorExtractor {
         }
         let html = (try? document.outerHtml()) ?? ""
         let links = linkAuthors(html: html)
-        return best([structuredAuthor] + metas + links + [agerpresCredit(html: html)] + selectorAuthors(document: document, url: url),
-                    html: html)
+        return best([structuredAuthor] + metas + links + [agerpresCredit(html: html), StaffLine.byline(html: html)] + selectorAuthors(document: document, url: url),
+                    html: html, url: url)
     }
 
     /// The byline; when it is only the desk, the journalist the story itself names (`SignOff`).
-    private static func best(_ candidates: [String?], html: String) -> String? {
-        let byline = AuthorNormalizer.best(candidates)
+    private static func best(_ candidates: [String?], html: String, url: URL) -> String? {
+        let byline = AuthorNormalizer.best(agreeing(candidates))
         if let byline, !AuthorNormalizer.isDesk(byline), !AuthorNormalizer.isInitials(byline) { return byline }
-        return SignOff.journalist(html: html) ?? byline
+        return SignOff.journalist(html: html, url: url) ?? byline
+    }
+
+    /// A story signed "R.V." is by nobody whose initials are others: that name stands on the page
+    /// for another story.
+    static func agreeing(_ candidates: [String?]) -> [String?] {
+        let names = candidates.map { $0.flatMap(AuthorNormalizer.normalize) }
+        func letters(_ text: some StringProtocol) -> [Character] { Array(RomanianText.normalize(String(text)).filter(\.isLetter)) }
+        guard let initials = names.lazy.compactMap({ $0 }).first(where: { $0.contains(".") && AuthorNormalizer.isInitials($0) }).map(letters) else { return candidates }
+        return names.map { name in
+            guard let name, !AuthorNormalizer.isDesk(name), !AuthorNormalizer.isInitials(name) else { return name }
+            var rest = initials[...]
+            for word in name.split(whereSeparator: { !$0.isLetter }) where rest.first == letters(word).first { rest.removeFirst() }
+            return rest.isEmpty ? name : nil
+        }
     }
 
     static let metaNames = ["author", "article:author", "dc.creator", "parsely-author", "sailthru.author", "cXenseParse:author"]
 
     static func selectorAuthors(document: Document, url: URL) -> [String?] {
         let rules = ExtractionRules.rules(for: NewsSource(articleURL: url))
-        let generic = ["[rel=author]", "[itemprop=author] [itemprop=name]", "[itemprop=author]", ".byline", ".author-name", ".author", "[class*=autor] a", "a[href*=/autor/]", "a[href*=/author/]"]
-        return (rules.author + generic).map { selector in try? document.select(selector).first()?.text() }
+        let generic = ["[rel=author]", "[itemprop=author] [itemprop=name]", "[itemprop=author]", ".byline", ".author-name", ".author", authorBox, "a[href*=/autor/]", "a[href*=/author/]"]
+        return (rules.author + generic).map { selector in
+            guard selector == authorBox else { return try? document.select(selector).first()?.text() }
+            // HotNews puts "autori-userid-4" on the box of the whole story, whose first link is a section.
+            let box = try? document.select(selector).first { ((try? $0.text().count) ?? 0) <= 200 }
+            return try? box?.select("a").first()?.text()
+        }
     }
+
+    private static let authorBox = "[class*=autor]"
 
     static func jsonLDAuthors(html: String) -> [String?] {
         var names: [String?] = []
@@ -95,26 +117,35 @@ public enum AuthorExtractor {
         return names
     }
 
-    /// Names from author-archive links: `title` attribute, link text, or the slug when the text
-    /// is only initials.
+    /// The name in the story's author link: `title` attribute, link text, or the slug when the text
+    /// is only initials. The first link outside menus, side columns and the footer is the story's; the
+    /// ones after it stand on the cards of other stories.
     static func linkAuthors(html: String) -> [String?] {
         guard MarkupScan.contains("/autor", in: html) || MarkupScan.contains("/author/", in: html) else { return [] }
-        var names: [String?] = []
         let pattern = /<a\b([^>]*?href="[^"]*\/(?:autor|autori|author)\/([^"?#]+)[^"]*"[^>]*)>(.*?)<\/a>/.dotMatchesNewlines().ignoresCase()
-        for match in MarkupScan.matches(of: pattern, startingWith: "<a", in: html, limit: 6) {
+        let asides: [[(open: String.Index, close: String.Index)]] = [
+            blocks(MarkupScan.starts(of: "<nav", in: html), MarkupScan.starts(of: "</nav", in: html)),
+            blocks(MarkupScan.starts(of: "<aside", in: html), MarkupScan.starts(of: "</aside", in: html)),
+            blocks(MarkupScan.starts(of: "<footer", in: html), MarkupScan.starts(of: "</footer", in: html)),
+        ]
+        for match in MarkupScan.matches(of: pattern, startingWith: "<a", in: html, limit: 6)
+        where !asides.joined().contains(where: { $0.open < match.range.lowerBound && match.range.lowerBound < $0.close }) {
             let attributes = String(match.output.1)
             let slug = String(match.output.2)
             let text = HTMLText.plainText(String(match.output.3))
             if let title = attributes.firstMatch(of: /title="([^"]+)"/)?.output.1,
                let name = AuthorNormalizer.normalize(String(title)), !AuthorNormalizer.isInitials(name) {
-                names.append(name)
-            } else if let name = AuthorNormalizer.normalize(text), !AuthorNormalizer.isInitials(name), text.count < 60 {
-                names.append(name)
-            } else {
-                names.append(AuthorNormalizer.name(fromAuthorSlug: slug))
+                return [name]
             }
+            if let name = AuthorNormalizer.normalize(text), !AuthorNormalizer.isInitials(name), text.count < 60 { return [name] }
+            if let name = AuthorNormalizer.name(fromAuthorSlug: slug) ?? AuthorNormalizer.normalize(text) { return [name] }
         }
-        return names
+        return []
+    }
+
+    /// Each opening tag with the closing one that follows it; an unclosed one encloses nothing.
+    private static func blocks(_ opens: [String.Index], _ closes: [String.Index]) -> [(open: String.Index, close: String.Index)] {
+        opens.compactMap { open in closes.first { $0 > open }.map { (open, $0) } }
     }
 
     /// Agerpres credit line: the reporter ("autor:") first, else the editor.
@@ -122,7 +153,7 @@ public enum AuthorExtractor {
         guard let match = MarkupScan.matches(of: /AGERPRES\s*\/\s*\(([^)]{3,200})\)/, startingWith: "AGERPRES", in: html,
                                              ignoringCase: false, limit: 1).first else { return nil }
         let credit = HTMLText.plainText(String(match.output.1))
-        let parts = credit.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let parts = credit.split(whereSeparator: { $0 == "," || $0 == ";" }).map { $0.trimmingCharacters(in: .whitespaces) }
         func value(_ label: String) -> String? {
             for part in parts {
                 let folded = RomanianText.foldKeepingPunctuation(part)

@@ -5,11 +5,22 @@ private struct AppIdleKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct PictureRetryKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
 private struct AnimationsPausedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
 extension EnvironmentValues {
+    /// Changes when pictures that did not load are worth asking for again (⌘R, back online): the ones
+    /// on screen try once more by themselves.
+    var pictureRetry: Int {
+        get { self[PictureRetryKey.self] }
+        set { self[PictureRetryKey.self] = newValue }
+    }
+
     /// True unless the app is `.active`: the window is behind another app, or minimized, hidden
     /// or occluded. Spinners and other repeating animations freeze (0 % GPU).
     var animationsPaused: Bool {

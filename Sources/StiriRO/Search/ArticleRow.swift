@@ -17,6 +17,7 @@ struct ArticleRow<DateLabel: View>: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     SourceWordmark(source: article.source, size: 11)
+                    SubsiteTag(article: article)
                     if isNew {
                         Text("NOU")
                             .font(.system(size: 10, weight: .heavy))

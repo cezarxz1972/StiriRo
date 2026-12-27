@@ -80,22 +80,32 @@ struct SystemEventsObserver: View {
         }
     }
 
-    /// Another Wi-Fi, a phone hotspot or a cable: recognised by its interface and router.
+    /// Another Wi-Fi, a phone hotspot or a cable (recognised by its interface and router), and the
+    /// connection coming back.
     private func observeNetwork() async {
         let monitor = NWPathMonitor()
-        let (paths, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // nil: offline.
+        let (paths, continuation) = AsyncStream<String?>.makeStream(bufferingPolicy: .bufferingNewest(8))
         monitor.pathUpdateHandler = { path in
-            guard path.status == .satisfied else { return }
+            guard path.status == .satisfied else {
+                continuation.yield(nil)
+                return
+            }
             let interface = path.availableInterfaces.first?.name ?? ""
             continuation.yield("\(interface) \(path.gateways.map { "\($0)" }.sorted())")
         }
         continuation.onTermination = { _ in monitor.cancel() }
         monitor.start(queue: DispatchQueue(label: "ro.stiri.app.network"))
-        var current: String?
-        for await network in paths where network != current {
-            let isFirst = current == nil
+        var current: String?, wasOffline = false
+        for await path in paths {
+            guard let network = path else {
+                wasOffline = true
+                continue
+            }
+            let isOther = current != nil && network != current, isBack = wasOffline
             current = network
-            if !isFirst { await model.networkChanged() }
+            wasOffline = false
+            if isOther { await model.networkChanged() } else if isBack { await model.connectionReturned() }
         }
     }
 

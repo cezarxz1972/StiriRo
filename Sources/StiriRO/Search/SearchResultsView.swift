@@ -24,7 +24,7 @@ struct SearchResultsView: View {
 
     /// The timeline applies to keyword searches; a day archive is already one day.
     private func showsTimeline(_ search: SearchModel) -> Bool {
-        layoutState.wrappedValue == .timeline && search.dateQuery == nil && !search.query.isEmpty
+        layoutState.wrappedValue == .timeline && search.dateQuery == nil && !search.query.isEmpty && !search.query.isBrowsing
     }
 
     var body: some View {
@@ -60,7 +60,7 @@ struct SearchResultsView: View {
                                 Text(exact ?? RomanianDate.verifying)
                                     .monospacedDigit()
                                     .opacity(exact == nil ? 0.7 : 1)
-                                    .help(verified.map { RomanianDate.full($0.date) } ?? "Data publicării se verifică pe pagina articolului")
+                                    .help(RomanianDate.full(verified) ?? "Data publicării se verifică pe pagina articolului")
                             }
                             .onAppear { search.rowAppeared(article) }
                             if let snippet = search.snippets[article.id] {
@@ -102,6 +102,9 @@ struct SearchResultsView: View {
         if let failed = search.query.sources.first(where: { search.sourceProgress[$0]?.state.isFailed == true }) {
             EmptyState(title: "\(failed.displayName) nu a răspuns", symbol: "exclamationmark.triangle", message: "Arhiva acestei surse nu a putut fi citită acum.",
                        actionTitle: "Reîncearcă") { search.retry(failed) }
+        } else if let parts = ProTVEcosystemRegistry.title(of: search.query.subsites) {
+            EmptyState(title: "Niciun rezultat", symbol: "square.grid.2x2", message: "\(parts) nu are nimic pentru această căutare.",
+                       actionTitle: "Caută pe tot site-ul Știrile ProTV") { search.setSubsites([]) }
         } else if !search.query.sources.isEmpty {
             EmptyState(title: "Niciun rezultat", symbol: "magnifyingglass", message: "Sursa aleasă nu are nimic pentru această căutare.",
                        actionTitle: "Caută în toate sursele") { search.selectSource(nil) }
@@ -193,19 +196,22 @@ struct SearchResultsView: View {
                 .font(.system(size: 34, weight: .heavy))
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 8) {
-                if search.query.mode == .author {
+                if search.query.mode == .author, !search.query.isBrowsing {
                     AuthorChip(name: search.query.trimmed) { model.clearAuthorFilter() }
                 } else {
-                    Text("„\(search.query.trimmed)”")
+                    Text(search.query.isBrowsing ? search.title : "„\(search.title)”")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if search.query.mode != .author { DossierButton(text: search.query.trimmed) }
-                // Pins this query (or author filter) and the outlet chip as a live local folder.
-                Button("Salvează ca dosar inteligent", systemImage: "folder.badge.plus") { model.saveSearchAsSmartFolder() }
-                    .buttonStyle(.bordered)
-                    .help("Salvează căutarea în bara laterală, la „Dosare inteligente”: se actualizează local, fără interogări noi")
+                // A period without words is about nothing in particular.
+                if !search.query.isBrowsing {
+                    if search.query.mode != .author { DossierButton(text: search.query.trimmed) }
+                    // Pins this query (or author filter) and the outlet chip as a live local folder.
+                    Button("Salvează ca dosar inteligent", systemImage: "folder.badge.plus") { model.saveSearchAsSmartFolder() }
+                        .buttonStyle(.bordered)
+                        .help("Salvează căutarea în bara laterală, la „Dosare inteligente”: se actualizează local, fără interogări noi")
+                }
             }
         }
         .padding(.top, 22)
@@ -227,11 +233,14 @@ struct SearchResultsView: View {
                                    status: counted ? chipStatus(search, source) : nil) {
                             search.selectSource(source)
                         }
+                        if source == .protv, search.query.sources == [.protv] {
+                            SubsiteMenu(selection: search.query.subsites) { search.setSubsites($0) }
+                        }
                     }
                 }
             }
             SearchFilterBar(search: search) {
-                if search.dateQuery == nil && !search.query.isEmpty {
+                if search.dateQuery == nil && !search.query.isEmpty && !search.query.isBrowsing {
                     Picker("Afișare", selection: layoutState.projectedValue) {
                         ForEach(Layout.allCases) { Text($0.label).tag($0) }
                     }
@@ -260,8 +269,9 @@ struct SearchResultsView: View {
         switch search.sourceStatuses[source] {
         case .loading: return .loading
         case .found, .empty, .unavailable: return .complete
-        case .partial: return .failed("timp depășit, rezultate parțiale")
-        case .failed: return .failed("arhiva nu a răspuns")
+        case .partial: return .failed("Timp depășit, rezultate parțiale")
+        case .failed: return .failed("Arhiva nu a răspuns")
+        case .refused(let reason, _): return .failed(reason)
         case nil: return nil
         }
     }
@@ -274,15 +284,19 @@ struct SearchResultsView: View {
         let notes: [(NewsSource, String, Bool)] = search.query.activeSources.compactMap { source in
             switch search.sourceStatuses[source] {
             case .failed: (source, "\(source.displayName): arhiva nu a răspuns acum", true)
+            case .refused(let reason, _): (source, "\(source.displayName): \(reason)", true)
             case .partial(let count): (source, "\(source.displayName): doar \(count) știri încărcate (timp depășit)", true)
             case .unavailable(let reason): (source, "\(source.displayName): \(reason)", false)
             case .empty: (source, "\(source.displayName): nicio știre în arhiva publică pentru această zi", false)
             case .found, .loading, nil: nil
             }
         }
+        if let line = search.dayLine {
+            ArchiveProgressStrip(line: line, onStop: search.stopReading)
+        }
         if !notes.isEmpty || !loading.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
-                if !loading.isEmpty {
+                if loading.count > 1 {
                     HStack(spacing: 6) {
                         Spinner(.mini)
                         Text("Se încarcă: " + loading.map(\.displayName).joined(separator: ", "))
@@ -373,7 +387,7 @@ struct FilterChip: View {
         case .loading: "Se caută…"
         case .complete: "✓ complet: toate rezultatele acestei surse"
         case .hasMore: "+ mai multe pagini disponibile"
-        case .failed(let reason): "Sursa nu a răspuns: \(reason)"
+        case .failed(let reason): reason
         case .idle, nil: ""
         }
     }

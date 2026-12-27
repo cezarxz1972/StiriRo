@@ -161,12 +161,15 @@ struct AuthorTests {
     @Test("Bylines are normalized", arguments: [
         ("De Ion Popescu", "Ion Popescu"), ("Autor: Ana Ionescu", "Ana Ionescu"), ("  Redactor:   Maria  Pop ", "Maria Pop"),
         ("de către Vlad Ene", "Vlad Ene"), ("Scris de Dan Tudor | 12.12.2026", "Dan Tudor"), ("Decebal Marin", "Decebal Marin"),
+        ("Ion Pop Data actualizării: 27.05.2019 20:25", "Ion Pop"),
     ])
     func normalize(_ raw: String, _ expected: String) {
         #expect(AuthorNormalizer.normalize(raw) == expected)
     }
 
-    @Test("Non-names are rejected", arguments: ["", "https://digi24.ro/autor/x", "redactie@digi24.ro", "12.12.2026", "De"])
+    @Test("Non-names are rejected", arguments: ["", "https://digi24.ro/autor/x", "redactie@digi24.ro", "12.12.2026", "De",
+                                                       "Data publicării: 26.05.2014 23:48", "Data actualizării: 27.05.2019 20:25", "Data actualizarii",
+                                                       "Publicat: 12.12.2026 10:00", "Ultima actualizare 5 mai 2014"])
     func rejects(_ raw: String) {
         #expect(AuthorNormalizer.normalize(raw) == nil)
     }

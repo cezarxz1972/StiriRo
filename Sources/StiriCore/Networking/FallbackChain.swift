@@ -5,14 +5,45 @@ public protocol HTTPFetching: Sendable {
     func get(_ url: URL, validators: HTTPValidators?, policy: HTTPClient.FetchPolicy) async throws -> HTTPClient.Response
     /// The first `maxBytes` of a resource (cheap probes of large sitemaps).
     func prefix(_ url: URL, maxBytes: Int) async throws -> Data
+    /// A GET that gives up after `limit`. A reader that keeps a pace does not count the wait for its
+    /// turn: a site that is slow and one that must be left alone for a minute are not the same thing.
+    func get(_ url: URL, within limit: Duration) async throws -> HTTPClient.Response
+    /// About how long before a request for this address may start.
+    func expectedWait(for url: URL) async -> TimeInterval
+    /// Why this site is not asked at all for now ("site-ul cere o verificare în browser…"), nil when it is.
+    func refusal(for url: URL) async -> String?
 }
 
 extension HTTPClient: HTTPFetching {}
 
 extension HTTPFetching {
+    public func get(_ url: URL, within limit: Duration) async throws -> HTTPClient.Response {
+        try await withThrowingTaskGroup(of: HTTPClient.Response.self) { group in
+            group.addTask { try await self.get(url, validators: nil, policy: .standard) }
+            group.addTask {
+                try await Task.sleep(for: limit)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw CancellationError() }
+            return first
+        }
+    }
+
+    public func expectedWait(for url: URL) async -> TimeInterval { 0 }
+
+    public func refusal(for url: URL) async -> String? { nil }
+
     /// Default: the whole body, cut (stubs and simple clients).
     public func prefix(_ url: URL, maxBytes: Int) async throws -> Data {
         try await data(from: url).prefix(maxBytes)
+    }
+
+    public func data(from url: URL, within limit: Duration) async throws -> Data {
+        switch try await get(url, within: limit) {
+        case .data(let data, _): data
+        case .notModified: Data()
+        }
     }
 
     /// Body of a GET (empty on 304).
@@ -32,8 +63,17 @@ public enum FetchOutcome: Sendable {
 
     public static func attempt(_ client: any HTTPFetching, _ url: URL, validators: HTTPValidators? = nil,
                                policy: HTTPClient.FetchPolicy = .standard) async -> FetchOutcome {
+        await outcome { try await client.get(url, validators: validators, policy: policy) }
+    }
+
+    /// The same, given up after `limit` (`HTTPFetching.get(_:within:)`).
+    public static func attempt(_ client: any HTTPFetching, _ url: URL, within limit: Duration) async -> FetchOutcome {
+        await outcome { try await client.get(url, within: limit) }
+    }
+
+    private static func outcome(_ request: () async throws -> HTTPClient.Response) async -> FetchOutcome {
         do {
-            switch try await client.get(url, validators: validators, policy: policy) {
+            switch try await request() {
             case .notModified: return .notModified
             case .data(let data, let validators): return .data(data, validators, status: 200)
             }

@@ -106,7 +106,7 @@ struct MainWindowAnchor: NSViewRepresentable {
     }
 }
 
-/// Subtle toolbar controls: refresh, reader font size, filter, settings.
+/// Subtle toolbar controls: refresh and filter; the rest waits in one ••• menu.
 struct MainToolbar: ToolbarContent {
     @Environment(AppModel.self) private var model
 
@@ -122,11 +122,6 @@ struct MainToolbar: ToolbarContent {
                     .help("Înapoi la taburile deschise (\(model.tabs.count))")
                 }
 
-                Button("Deschide link în Reader", systemImage: "link.badge.plus") {
-                    model.showOpenLink()
-                }
-                .help("Deschide orice link în Reader, fără reclame (⇧⌘O)")
-
                 Button {
                     Task { await model.forceRefresh() }
                 } label: {
@@ -136,32 +131,34 @@ struct MainToolbar: ToolbarContent {
                 .help("Reîmprospătează acum, fără cache (⌘R)")
                 .disabled(model.isRefreshing)
 
-                FontSizeMenu()
                 FilterMenu()
-
-                SettingsLink {
-                    Label("Setări", systemImage: "gearshape")
-                }
-                .help("Setări (⌘,)")
+                MoreMenu()
             }
         }
     }
 }
 
-struct FontSizeMenu: View {
+/// "•••": what is needed once in a while (open a link, the reader's text size, settings).
+struct MoreMenu: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         Menu {
-            Button("Mărește textul", systemImage: "textformat.size.larger", action: model.increaseFont)
-            Button("Micșorează textul", systemImage: "textformat.size.smaller", action: model.decreaseFont)
-            Button("Dimensiune normală", action: model.resetFont)
+            Button("Deschide link în Reader…", systemImage: "link.badge.plus") { model.showOpenLink() }
+            Menu("Text cititor: \(Int((model.readerFontScale * 100).rounded()))%", systemImage: "textformat.size") {
+                Button("Mărește textul", systemImage: "textformat.size.larger", action: model.increaseFont)
+                Button("Micșorează textul", systemImage: "textformat.size.smaller", action: model.decreaseFont)
+                Button("Dimensiune normală", action: model.resetFont)
+            }
             Divider()
-            Text("Text cititor: \(Int((model.readerFontScale * 100).rounded()))%")
+            SettingsLink {
+                Label("Setări…", systemImage: "gearshape")
+            }
         } label: {
-            Label("Dimensiunea textului", systemImage: "textformat.size")
+            Label("Mai multe", systemImage: "ellipsis.circle")
         }
-        .help("Dimensiunea textului în cititor")
+        .menuIndicator(.hidden)
+        .help("Deschide un link, dimensiunea textului, setări")
     }
 }
 

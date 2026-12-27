@@ -104,7 +104,7 @@ struct ReaderView: View {
             }
             // The page's own publication date verifies an unknown one on every card and row.
             if let content = reader.content, content.method != .feedSummary {
-                model.notePublished(content.publishedAt, for: article)
+                model.notePublished(content.verifiedDate, for: article)
             }
             await reader.loadRevision(using: model)
             // One re-check of a stale cached body (recent or saved stories): newsroom edits to the
@@ -432,16 +432,16 @@ struct ReaderByline: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let date = content?.publishedAt ?? model.publishedDate(for: article)?.date
+        let date = content?.verifiedDate ?? model.publishedDate(for: article)
         let author = AuthorNormalizer.best([content?.author, model.author(for: article)])
         HStack(spacing: 6) {
             SourceMark(source: article.source, size: 18)
             if let author {
                 AuthorLink(name: author).fontWeight(.semibold).foregroundStyle(.primary)
-                if date != nil { Text("·") }
+                if RomanianDate.full(date) != nil { Text("·") }
             }
-            if let date {
-                Text(RomanianDate.full(date))
+            if let date = RomanianDate.full(date) {
+                Text(date)
             }
             if date != nil, let edited = model.outletEdit(for: article) {
                 Text("· Actualizat \(RomanianDate.stamp(edited))")

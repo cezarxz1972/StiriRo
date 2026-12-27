@@ -14,8 +14,12 @@ enum BlockWalker {
         return output
     }
 
-    /// "Citiţi şi:" on its own line and the headlines listed right under it (Agerpres). Only that
-    /// list goes away: on other sites the article continues below it.
+    /// Marks a paragraph that is only a link, until it is known what stands above it.
+    private static let linkMark = "\u{2060}"
+
+    /// "Citiţi şi:" on its own line and the headlines right under it, listed or each in a paragraph
+    /// of its own (Agerpres, HotNews). Only those go away: on other sites the article continues below.
+    /// Without that line a paragraph that is only a link belongs to the text, as many do.
     private static func droppingRelatedLists(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
         var output: [ArticleBlock] = []
         var inList = false
@@ -25,6 +29,10 @@ enum BlockWalker {
                 continue
             }
             if inList, case .listItem = block { continue }
+            if case .paragraph(let text) = block, text.hasPrefix(linkMark) {
+                if !inList { output.append(.paragraph(String(text.dropFirst()))) }
+                continue
+            }
             inList = false
             output.append(block)
         }
@@ -74,9 +82,12 @@ enum BlockWalker {
         switch tag {
         case "p":
             appendImages(in: child, baseURL: baseURL, into: &output)
-            output += textBlocks(lines(of: child.getChildNodes()))
+            var text = textBlocks(lines(of: child.getChildNodes()))
+            if text.count == 1, case .paragraph(let line) = text[0], isHeadlineLink(child, baseURL: baseURL) { text = [.paragraph(linkMark + line)] }
+            output += text
             appendEmbeds(in: child, into: &output)
         case "h2", "h3", "h4":
+            guard !isHeadlineLink(child, baseURL: baseURL) else { return }
             append(text(of: child), as: ArticleBlock.heading, into: &output)
         case "blockquote":
             append(text(of: child), as: ArticleBlock.quote, into: &output)
@@ -165,8 +176,9 @@ enum BlockWalker {
         let dashed = lines.filter { $0.count <= 160 && $0.contains(/^[–-]\s+\S/) }.count >= 2
         let numbered = lines.filter { $0.contains(/^\d{1,2}[.)]\s+\S/) }.count >= 2
         func close() {
-            let text = paragraph.joined(separator: " ")
+            let text = paragraph.joined(separator: " "), isStaff = paragraph.count > 1 && StaffLine.staff(lines: paragraph) != nil
             paragraph = []
+            guard !isStaff else { return }
             if text.count > 1, isRelatedLabel(text) || !isBoilerplate(text) { output.append(.paragraph(text)) }
         }
         for line in lines {
@@ -208,6 +220,14 @@ enum BlockWalker {
         } else if own >= 60 {
             output += blocks
         }
+    }
+
+    /// A subheading that is only a link names another story (up to eleven in a row on Digi24, 2015).
+    private static func isHeadlineLink(_ line: Element, baseURL: URL) -> Bool {
+        guard let link = try? line.select("a[href]").first(), let whole = try? line.text(), let own = try? link.text(),
+              own.split(separator: " ").count >= 4, own.count >= whole.count - 3,
+              let target = URL(string: (try? link.attr("href")) ?? "", relativeTo: baseURL)?.absoluteURL else { return false }
+        return target.host() != nil && target.path() != baseURL.path()
     }
 
     private static func text(of element: Element) -> String {

@@ -145,7 +145,7 @@ struct DateCertaintyTests {
                               rawCategory: nil, isNoise: false, datePrecision: .unknown)
         await store.upsert([article])
         let real = Date(timeIntervalSince1970: 1_797_180_000)
-        let updated = await store.recordPageFacts(for: article, publishedAt: real, author: "Ion Popescu")
+        let updated = await store.recordPageFacts(for: article, publishedAt: VerifiedDate(date: real, precision: .second), author: "Ion Popescu")
         #expect(updated.hasVerifiedDate)
         #expect(await store.storedDate(id: article.id)?.date == real)
         let cached = try #require(await store.cachedArticles(now: found).first { $0.id == article.id })
@@ -217,7 +217,9 @@ struct DateCertaintyTests {
                     "https://cdn.example.ro/uploads/avatar/123.jpg",
                     "https://cdn.example.ro/img/placeholder.jpg",
                     "https://cdn.example.ro/img/icons/share.png",
-                    "https://cdn.example.ro/img/sprite.png"] {
+                    "https://cdn.example.ro/img/sprite.png",
+                    "https://stirileprotv.ro/build/stirileprotv26/static/Stirileprotv-og.png",
+                    "https://hotnews.ro/wp-content/uploads/2024/06/1200x630.png"] {
             #expect(PromoImageFilter.isPromo(bad), "\(bad)")
         }
         for good in ["https://observatornews.ro/images/2026/05/17/ambulanta-tura-noapte-612345.jpg",

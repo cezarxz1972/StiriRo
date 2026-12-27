@@ -167,9 +167,21 @@ struct ProTVArchiveAndVideoTests {
     @Test("Interview lines name nobody", arguments: [
         "Corespondent ProTV: „De aici a fost șocată anul trecut”", "Reporter: Și ea când se întorcea?", "Reporter: De ce a fost aprobat masterplanul?",
         "Material realizat de Știrile ProTV", "de la București la Iași",
+        // Someone the story is about, or no one at all (live pages of 2010 and 2018).
+        "Costurile proiectului prezentat de Impact Developer & Contractor", "Pensia va fi reprezentată de Numărul Total de Puncte acumulat",
+        "Ion Popescu, reporter Antena 1, a fost agresat", "Colegul nostru Ion Popescu a votat împotrivă, a spus deputatul",
+        "Reporter: Ion Popescu, ce părere aveți?", "Andreea Esca, prezentatoarea Știrilor PRO TV, a fost premiată",
     ])
     func notSignOffs(_ text: String) {
         #expect(SignOff.journalist(in: text) == nil)
+    }
+
+    @Test("Whoever presents a programme signs its clips, not the stories that mention it")
+    func presenters() {
+        let text = "Știrile ProTV de la ora 19:00, prezentate de Andreea Esca"
+        #expect(SignOff.journalist(in: text) == nil && SignOff.journalist(in: text, isClip: true) == "Andreea Esca")
+        #expect(SignOff.journalist(in: "Proiectul prezentat de Impact Construct", isClip: true) == nil)
+        #expect(SignOff.journalist(in: "Reporter: Ion Popescu, cameraman: Dan Ionescu") == "Ion Popescu")
     }
 
     // MARK: Videos
@@ -235,13 +247,13 @@ struct ProTVArchiveAndVideoTests {
         #expect(found.first?.videoDuration == 165)
     }
 
-    @Test("Pages of one site are spaced out after the first ones, ProTV's twice as far; other sites do not wait")
+    @Test("Pages of one site are spaced out after the first ones, ProTV's further apart; other sites do not wait")
     func pace() async {
         let paced = PacedFetcher(client: PagedStub(), burst: 3, interval: 1)
         let page = URL(string: "https://stirileprotv.ro/autor/sabrina-saghin/")!, now = Self.now
         var waits: [TimeInterval] = []
         for _ in 0..<5 { waits.append(await paced.reserve(page, now: now)) }
-        #expect(waits == [0, 0, 0, 2, 4])
+        #expect(waits == [0, 0, 0, 5, 10])
         let other = URL(string: "https://www.digi24.ro/cautare?q=x")!
         waits = []
         for _ in 0..<5 { waits.append(await paced.reserve(other, now: now)) }

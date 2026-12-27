@@ -58,10 +58,9 @@ round() { # round <name> <text>
 }
 
 say "## Consum în fundal, $(git rev-parse --short HEAD)"
-defaults delete "$BUNDLE_ID" titleArchiveOn 2>/dev/null
+defaults write "$BUNDLE_ID" titleArchiveOn -bool true
 round titluri "cu arhiva de titluri"
-defaults write "$BUNDLE_ID" titleArchiveOn -bool false
-round fara "fără arhiva de titluri"
 defaults delete "$BUNDLE_ID" titleArchiveOn
+round fara "fără arhiva de titluri"
 cat "$SUMMARY" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 exit $FAILED

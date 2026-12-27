@@ -28,7 +28,12 @@ extension TitleArchive {
         var pause: Duration = .zero
     }
 
-    enum Outcome: Sendable, Equatable { case finished, stopped, refused }
+    /// `waiting`: the site wants no more pages for now; the list goes on from there at its next turn.
+    enum Outcome: Sendable, Equatable { case finished, stopped, refused, waiting }
+
+    /// A site that asks for a longer pause than this (Știrile ProTV, most of the time) is come back
+    /// to, and the lists of the others are read meanwhile.
+    static let patience: TimeInterval = 5
 
     /// Lists that still grow are read again after a day.
     static let reread: TimeInterval = 24 * 3600
@@ -58,23 +63,21 @@ extension TitleArchive {
 
         var quick: [Job] = [], long: [Job] = []
 
-        // Știrile ProTV: a file per month since 2017, before that its sections, back to 2008.
+        // Știrile ProTV: a file per month since 2017, before that the list of everything, back to 2008.
         var protv = sitemaps(.protv, ProTVArchiveService.sitemapVolumes(for: .allTime, now: now))
         let turn = ProTVArchiveService.firstSitemapMonth.start
-        for (section, pages) in ProTVArchiveService.allSections {
-            protv.append(Job(key: "sectiune-protv-\(section)", source: .protv, label: section, kind: .listing(.init(
-                endpoints: { page in ProTVArchiveService.sectionURL(section, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (.page, section), fullPage: 40,
-                estimate: { ProTVArchiveService.sectionPage(of: $0, pages: pages, now: $1) }), before: turn, until: nil), isLong: true, closed: turn))
-        }
+        protv.append(Job(key: "lista-protv", source: .protv, label: "Ultimele știri", kind: .listing(.init(
+            endpoints: { page in ProTVTimeline.url(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+            pager: (.page, ProTVTimeline.path), fullPage: 40,
+            estimate: { ProTVTimeline.estimate(before: $0, now: $1) }), before: turn, until: nil), isLong: true, closed: turn))
         protv += wayback(.protv)
 
-        quick += sitemaps(.digi24, SitemapVolume.months(from: CalendarDay.literal(2012, 6, 1), period: .allTime, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) })
+        quick += sitemaps(.digi24, SitemapVolume.months(from: DateArchiveProvider.digi24FirstDay, period: .allTime, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) })
         quick.append(Job(key: "sitemap-observator", source: .observator, label: "arhiva", kind: .observator, isLong: false))
         // robots.txt asks for ten seconds between requests.
         quick += sitemaps(.kanald, ArchivePlanner.kanalDVolumes(for: .allTime, now: now), pause: .seconds(10))
 
-        for month in SitemapVolume.months(from: CalendarDay.literal(2015, 1, 1), period: .allTime, now: now, url: { _ in URL(string: "https://hotnews.ro") }) {
+        for month in SitemapVolume.months(from: CalendarDay.literal(2008, 1, 1), period: .allTime, now: now, url: { _ in URL(string: "https://hotnews.ro") }) {
             let window = WordPressSite.window(.customRange(from: month.first, to: month.last))
             long.append(Job(key: "luna-hotnews-\(month.first.year)-\(month.first.month)", source: .hotnews, label: ArchiveSearchService.span(month.first, month.last), kind: .listing(.init(
                 endpoints: { page in
@@ -107,6 +110,13 @@ extension TitleArchive {
 
     // MARK: Reading
 
+    /// How long the site of this list wants to be left alone before its next page.
+    private func turn(_ job: Job) async -> TimeInterval {
+        if case .wayback = job.kind { return 0 }
+        guard let url = URL(string: Self.base(job.source)) else { return 0 }
+        return await client.expectedWait(for: url)
+    }
+
     /// Reads one page at a time until cancelled.
     /// - Parameters:
     ///   - mayRun: whether a quick (false) or a long (true) list may be read right now.
@@ -117,24 +127,50 @@ extension TitleArchive {
             let now = Date.now, jobs = Self.jobs(now: now)
             status.total = jobs.count
             status.done = jobs.count { isDone($0, now: now) }
-            var isComplete = true
-            for job in jobs {
+            var isComplete = true, isHeldBack = false
+            var left = jobs.filter { !isDone($0, now: now) }
+            while !left.isEmpty {
                 guard !Task.isCancelled else { return }
-                let site = Self.site(of: job)
-                guard !isDone(job, now: now) else { continue }
-                guard pausedUntil[site].map({ $0 <= .now }) ?? true, await mayRun(job.isLong) else { isComplete = false; continue }
+                // The first list whose site may be asked now, a quick one if there is any.
+                var waits: [String: TimeInterval] = [:], next: Int?
+                for (index, job) in left.enumerated() {
+                    let site = Self.site(of: job)
+                    if waits[site] == nil { waits[site] = await turn(job) }
+                    guard waits[site, default: 0] <= Self.patience else { continue }
+                    if next == nil || !job.isLong { next = index }
+                    if !job.isLong { break }
+                }
+                guard let next else {
+                    status.current = "\(left[0].source.displayName), își așteaptă rândul"
+                    try? await Task.sleep(for: .seconds(waits.values.min() ?? Self.patience))
+                    continue
+                }
+                let job = left.remove(at: next), site = Self.site(of: job)
+                guard pausedUntil[site].map({ $0 <= .now }) ?? true else { isComplete = false; continue }
+                guard await mayRun(job.isLong) else {
+                    isComplete = false
+                    if !job.isLong { isHeldBack = true }
+                    continue
+                }
                 switch await read(job, mayRun: mayRun) {
                 case .finished: status.done += 1
                 case .stopped: isComplete = false
+                case .waiting: left.insert(job, at: next)
                 case .refused:
                     isComplete = false
                     pausedUntil[site] = Date.now.addingTimeInterval(1800)
                 }
             }
             status.current = nil
-            // What may not be read now is looked at again in a few minutes; a whole archive only
-            // needs the newest lists, once in a while.
-            if round + 1 < rounds { try? await Task.sleep(for: .seconds(isComplete ? 3600 : 300)) }
+            guard round + 1 < rounds else { return }
+            if isHeldBack {
+                // The person searched: on with it soon after they finish.
+                repeat { try? await Task.sleep(for: .seconds(30)) } while !(await mayRun(false)) && !Task.isCancelled
+            } else {
+                // What may not be read now is looked at again in a few minutes; a whole archive only
+                // needs the newest lists, once in a while.
+                try? await Task.sleep(for: .seconds(isComplete ? 3600 : 300))
+            }
             guard !Task.isCancelled else { return }
         }
     }
@@ -172,15 +208,15 @@ extension TitleArchive {
         }
         guard !Task.isCancelled else { return nil }
         let began = ContinuousClock.now
-        let stories = await Self.stories(sitemap: data, volume: volume, source: source)
+        let stories = await Self.stories(sitemap: data, of: url, volume: volume, source: source)
         await rest(after: .now - began)
         return stories
     }
 
     /// Off the actor: a search never waits for a file to be read.
-    @concurrent static func stories(sitemap data: Data, volume: SitemapVolume, source: NewsSource) async -> [Story]? {
+    @concurrent static func stories(sitemap data: Data, of url: URL, volume: SitemapVolume, source: NewsSource) async -> [Story]? {
         guard let plain = Gzip.isGzip(data) ? Gzip.decompress(data) : data else { return nil }
-        let entries = SitemapParser.entries(plain)
+        let entries = SitemapParser.entries(plain, of: url)
         guard !entries.isEmpty else { return nil }
         return entries.compactMap { entry in
             guard isStory(entry.url, source: source) else { return nil }
@@ -243,6 +279,10 @@ extension TitleArchive {
             page = start.page
         }
         while !Task.isCancelled, await mayRun(job.isLong) {
+            guard await turn(job) <= Self.patience else {
+                add([], source: job.source, progress: (job.key, String(page)))
+                return .waiting
+            }
             status.current = "\(job.source.displayName), \(job.label), pagina \(page)"
             guard let endpoint = listing.endpoints(page).first else { return .refused }
             let data: Data

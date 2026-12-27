@@ -58,6 +58,9 @@ public enum DateArchiveProvider {
         return urls
     }
 
+    /// Its first files (June to November 2012) name programmes, and a story a week.
+    public static let digi24FirstDay = CalendarDay.literal(2012, 9, 16)
+
     // MARK: Observator
 
     public static let observatorIndex = URL(string: "https://observatornews.ro/o_cache/sitemap/sitemap.xml")!
@@ -100,8 +103,19 @@ public enum DateArchiveProvider {
 
     // MARK: Agerpres
 
-    /// Known digest: number 2274 is "Ştirile zilei - 11 decembrie 2026".
-    public static let agerpresAnchor = (number: 2274, day: CalendarDay.literal(2026, 12, 11))
+    /// Known digests: number 2274 is "Ştirile zilei - 11 decembrie 2026". Weekdays without one add
+    /// up to more than a hundred over the years, so there is an anchor every few months.
+    static let agerpresAnchors: [(number: Int, day: CalendarDay)] = [
+        (20, .literal(2017, 11, 14)), (200, .literal(2018, 8, 20)), (300, .literal(2019, 1, 16)), (400, .literal(2019, 6, 12)),
+        (500, .literal(2019, 11, 4)), (600, .literal(2020, 4, 2)), (700, .literal(2020, 8, 26)), (800, .literal(2021, 1, 18)),
+        (900, .literal(2021, 6, 9)), (1000, .literal(2021, 10, 28)), (1100, .literal(2022, 3, 23)), (1200, .literal(2022, 8, 17)),
+        (1400, .literal(2023, 6, 9)), (1600, .literal(2024, 3, 28)), (1800, .literal(2025, 1, 20)), (2000, .literal(2025, 11, 5)),
+        (2100, .literal(2026, 4, 3)), (2200, .literal(2026, 8, 27)), (2274, .literal(2026, 12, 11)),
+    ]
+
+    /// The oldest day of the section lists (page 4959 of "politic"): under it they hold stand-in
+    /// dates of 2001, and the digests of that autumn are plain text, with no links.
+    static let agerpresFirstDay = CalendarDay.literal(2017, 12, 12)
 
     public static func agerpresDigestURL(number: Int) -> URL? {
         URL(string: "https://agerpres.ro/stirile-zilei/\(number)")
@@ -122,8 +136,9 @@ public enum DateArchiveProvider {
 
     /// Estimated digest number for a weekday (one digest per weekday; holidays make it drift a
     /// little, which the service corrects from the digest's own title).
-    public static func agerpresEstimate(for day: CalendarDay, from known: (number: Int, day: CalendarDay) = agerpresAnchor) -> Int {
-        max(1, known.number + weekdaysBetween(known.day, day))
+    public static func agerpresEstimate(for day: CalendarDay) -> Int {
+        guard let known = agerpresAnchors.min(by: { abs(daysBetween($0.day, day)) < abs(daysBetween($1.day, day)) }) else { return 1 }
+        return max(1, known.number + weekdaysBetween(known.day, day))
     }
 
     /// The day a digest covers, from its title "Ştirile zilei - 5 decembrie 2023".
@@ -170,6 +185,7 @@ public enum DateArchiveProvider {
     /// Strict Bucharest-day filter for any article list (API timestamps, URL dates).
     public static func filter(_ articles: [Article], to day: CalendarDay) -> [Article] {
         articles.filter { article in
+            guard !isDigi24Show(article.url) else { return false }
             if let urlDay = urlDay(article.url) { return urlDay == day }
             // An unknown date is only when the item was found, not when it was published.
             return article.hasVerifiedDate && day.contains(article.publishedAt)
@@ -185,15 +201,24 @@ public enum DateArchiveProvider {
     /// Sitemaps also list section, tag and static pages; keep article-looking URLs only.
     static func isArticle(_ url: URL, source: NewsSource) -> Bool {
         let path = url.path()
-        guard path.count > 12, !(source == .protv && ProTVArchiveService.isForeign(url)) else { return false }
+        if source == .protv { return ProTVArchiveService.isStory(url) }
+        guard path.count > 12 else { return false }
         switch source {
         case .observator: return path.hasSuffix(".html")
-        case .digi24, .kanald: return path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
-        case .protv: return path.split(separator: "/").count >= 2 && !path.hasPrefix("/video/") && !path.hasPrefix("/stiri-despre/")
+        case .digi24: return !isDigi24Show(url) && path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
+        case .kanald: return path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
         case .hotnews: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/")
         case .agerpres: return true
         default: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/") && path.count > 1
         }
+    }
+
+    /// Digi24's month files of 2012–2018 also name every part of its programmes, national and regional: a quarter of
+    /// the addresses, nearly all of them until September 2012. They now lead to the programme's own page, which has
+    /// neither the part nor its date (Dec 2026).
+    static func isDigi24Show(_ url: URL) -> Bool {
+        let path = url.path()
+        return (path.hasPrefix("/emisiuni/") || path.hasPrefix("/emisiuni-regionale/")) && SiteGate.site(of: url) == "digi24.ro"
     }
 
     static func noon(of day: CalendarDay) -> Date { day.start.addingTimeInterval(12 * 3600) }

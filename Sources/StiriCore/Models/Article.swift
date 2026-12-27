@@ -75,6 +75,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// The person whose topic page on the outlet's site lists this story. Not a byline: before
     /// November 2020 Știrile ProTV signed everything "Redacția" and filed a reporter's stories there.
     public var taggedPerson: String?
+    /// The outlet no longer has the page: this is the copy the Wayback Machine kept, with the
+    /// page's own date and text. Optional so older caches decode.
+    public var archivedCopyURL: URL?
 
     public init(
         id: String,
@@ -96,7 +99,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         outletUpdatedAt: Date? = nil,
         hasVideo: Bool? = nil,
         videoDuration: TimeInterval? = nil,
-        videoURL: URL? = nil
+        videoURL: URL? = nil,
+        archivedCopyURL: URL? = nil
     ) {
         self.id = id
         self.source = source
@@ -118,6 +122,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.hasVideo = hasVideo
         self.videoDuration = videoDuration
         self.videoURL = videoURL
+        self.archivedCopyURL = archivedCopyURL
     }
 
     /// The article is known, or announces itself, to carry a video. What its page said wins over
@@ -157,6 +162,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
 
     /// The precision to reason with (legacy rows count as exact).
     public var effectiveDatePrecision: DatePrecision { datePrecision ?? .second }
+
+    /// The publication date with how much of it is known; nil when nothing printed one.
+    public var verifiedDate: VerifiedDate? { hasVerifiedDate ? VerifiedDate(date: publishedAt, precision: effectiveDatePrecision) : nil }
 
     /// A real publication date is known (from the feed, the listing or the page itself).
     public var hasVerifiedDate: Bool { effectiveDatePrecision != .unknown }
@@ -215,6 +223,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         result.videoDuration = primary.videoDuration ?? secondary.videoDuration
         result.videoURL = primary.videoURL ?? secondary.videoURL
         result.taggedPerson = primary.taggedPerson ?? secondary.taggedPerson
+        // Found on the outlet's own lists: the page is there after all.
+        result.archivedCopyURL = primary.archivedCopyURL == nil || secondary.archivedCopyURL == nil ? nil : primary.archivedCopyURL
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
         if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
             if secondary.hasVerifiedDate {
@@ -224,6 +234,28 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         }
         if let author = secondary.author { result = result.withAuthor(author) }
         if result.author == nil { result.author = secondary.author }
+        return result
+    }
+
+    /// This copy with what it lacks taken from one read earlier. What it says itself stays.
+    func completed(from known: Article) -> Article {
+        var result = self
+        if (isPlaceholderTitle && !known.isPlaceholderTitle) || (summary.isEmpty && !known.summary.isEmpty) {
+            let title = isPlaceholderTitle ? known.title : title
+            result = Article(id: id, source: source, title: title, summary: summary.isEmpty ? known.summary : summary, url: url, imageURL: imageURL,
+                             publishedAt: publishedAt, category: title == self.title ? category : known.category, rawCategory: rawCategory ?? known.rawCategory,
+                             isNoise: title == self.title ? isNoise : known.isNoise, author: author, previousTitle: previousTitle, previousSummary: previousSummary,
+                             contentUpdatedAt: contentUpdatedAt, datePrecision: datePrecision, bodyUpdatedAt: bodyUpdatedAt, outletUpdatedAt: outletUpdatedAt,
+                             hasVideo: hasVideo, videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL)
+            result.taggedPerson = taggedPerson
+        }
+        if imageURL == nil, let picture = known.imageURL, !PromoImageFilter.isPromo(picture) { result.imageURL = picture }
+        if hasVideo == nil {
+            result.hasVideo = known.hasVideo
+            result.videoDuration = known.videoDuration
+            result.videoURL = known.videoURL
+        }
+        result.taggedPerson = result.taggedPerson ?? known.taggedPerson
         return result
     }
 

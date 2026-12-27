@@ -123,8 +123,10 @@ public actor ImagePipeline {
         } onCancel: {
             Task { await self.loseInterest(in: key) }
         }
-        if !Task.isCancelled { finishInterest(in: key) }
-        if inFlight[key] == task, interest[key, default: 0] <= 0 {
+        // A newer load of the same picture keeps its own count.
+        guard inFlight[key] == task else { return result }
+        if !Task.isCancelled { interest[key, default: 1] -= 1 }
+        if interest[key, default: 0] <= 0 {
             inFlight[key] = nil
             interest[key] = nil
         }
@@ -226,10 +228,6 @@ public actor ImagePipeline {
     @concurrent
     private nonisolated static func decode(_ data: Data, maxPixelSize: Int) async -> DecodedImage? {
         ImageDownsampler.downsample(data, maxPixelSize: maxPixelSize)
-    }
-
-    private func finishInterest(in key: String) {
-        interest[key, default: 1] -= 1
     }
 
     /// The last interested caller went away (cell scrolled off): no decode; a queued load never

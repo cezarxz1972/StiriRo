@@ -1,7 +1,7 @@
 import Foundation
 import StiriCore
 
-/// „Briefing": what the page takes from the rest of the app, and its Markdown export.
+/// „Briefing": what the page takes from the rest of the app, and its exports.
 extension AppModel {
     /// Outlets offered as chips: the built-in and custom sources that are not hidden by „Filtru".
     var briefingSources: [NewsSource] { allSources.filter(enabledSources.contains) }
@@ -11,10 +11,11 @@ extension AppModel {
                            sources: briefingSources, hideClickbait: quickFilters.hideClickbait)
     }
 
-    /// Archive requests run only while Briefing is the page on screen and NewsRo is in front.
+    /// A day being read goes on while Briefing is the page, also behind another app or in the Dock.
     func updateBriefingActivity() {
-        let isShown = selection == .briefing && searchText.isEmpty && !isAppIdle
-        briefing.setActivity(isShown: isShown, allowsNetwork: isShown && isBackgroundWorkAllowed)
+        let isOpen = selection == .briefing && searchText.isEmpty
+        briefing.setActivity(isShown: isOpen && !isAppIdle, allowsNetwork: isOpen && !visibility.isSystemAsleep,
+                             isInFront: isOpen && isBackgroundWorkAllowed)
     }
 
     func copyBriefing() {
@@ -22,8 +23,12 @@ extension AppModel {
         showPill("Briefingul a fost copiat")
     }
 
-    func exportBriefing() {
-        exportMarkdown(briefingMarkdown(), fileName: briefing.briefing.exportName)
+    /// Markdown keeps the domains and the summaries of the page; a table or a printed page lists its stories.
+    func exportBriefing(_ format: PressReviewExporter.Format) {
+        let shown = briefing.briefing
+        guard format != .markdown else { return exportMarkdown(briefingMarkdown(), fileName: shown.exportName) }
+        exportPressReview(format, articles: shown.sections.flatMap(\.items).map(\.article),
+                          title: "Briefing \(shown.day.title) (\(shown.period.label))", name: shown.exportName)
     }
 
     private func briefingMarkdown() -> String {

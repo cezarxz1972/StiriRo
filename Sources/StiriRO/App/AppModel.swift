@@ -283,7 +283,7 @@ final class AppModel {
     @ObservationIgnored private var imageFlushTask: Task<Void, Never>?
     @ObservationIgnored private var memoryReliefTask: Task<Void, Never>?
     /// System / display sleep state (window state is sampled from AppKit on each event).
-    @ObservationIgnored private var visibility = AppVisibility()
+    @ObservationIgnored var visibility = AppVisibility()
     @ObservationIgnored private var idleDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var lastCatchUpAt: Date?
     @ObservationIgnored private var alertSchedule: BackgroundAlertSchedule?
@@ -299,6 +299,8 @@ final class AppModel {
         static let keepRunningForAlerts = "keepRunningForAlerts"
     }
 
+    /// Reads any day of the Știrile ProTV archive (Caută, Ediție pe dată, Briefing).
+    let protvArchive: ProTVArchive
     let titleArchive: TitleArchive?
     var titleArchiveStatus = TitleArchiveStatus()
     @ObservationIgnored var titleTask: Task<Void, Never>?
@@ -327,36 +329,37 @@ final class AppModel {
         contentService = ArticleContentService(store: store)
         feedService = FeedService(validatorCache: HTTPValidatorCache(store: store))
         enrichment = AuthorEnrichmentService(store: store)
+        // Long readings of an archive keep a modest pace, whatever they read.
+        let paced = PacedFetcher()
         // One archive reader for both pages, and one cache of past months for the search too, so
         // they share the sitemaps already downloaded.
         let sitemaps = SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory())
-        let archive = DateArchiveService(sitemaps: sitemaps)
-        dateEdition = DateEditionModel(store: store, archive: archive)
-        briefing = BriefingModel(store: store, archive: archive)
-        // Long readings of an archive keep a modest pace, whatever they read.
-        let paced = PacedFetcher()
+        let protvArchive = ProTVArchive(client: paced, store: store, sitemaps: sitemaps, recovery: ProTVRecovery(pages: paced))
+        let archive = DateArchiveService(sitemaps: sitemaps, store: store, protv: protvArchive)
+        self.protvArchive = protvArchive
+        dateEdition = DateEditionModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
+        briefing = BriefingModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
         let namesFile = ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "names.sqlite")
-        nameIndex = try? NameIndex(fileURL: namesFile, client: paced)
+        nameIndex = try? NameIndex(fileURL: namesFile, client: PacedFetcher(burst: 4, spare: PacedFetcher.courtesy))
         // Its own pace, without a quick start: it steps aside while the person searches.
         let titles = try? TitleArchive(fileURL: ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "titles.sqlite"),
-                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1))
+                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1, spare: PacedFetcher.courtesy))
         titleArchive = titles
         search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
-                             dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(24)))
+                             dateService: archive, hydrator: ArticleHydrator(client: HTTPClient(timeout: 10), maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true))
         onlineSearch = OnlineSearchModel { query in
             let saved = await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
             let known = Set(saved.map(\.id))
             let titles = await titles?.search(query, limit: OnlineSearchModel.localLimit) ?? []
             return saved + titles.filter { !known.contains($0.id) }
         }
-        storage = StorageModel(store: store)
+        storage = StorageModel(store: store, archive: archive)
         customSources = CustomSourcesModel(store: store)
         sync = SyncModel(store: store)
 
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
             Keys.hideNoise: true,
-            "titleArchiveOn": true,
             Keys.readerFontScale: 1.0,
         ])
         refreshInterval = RefreshInterval(rawValue: defaults.integer(forKey: Keys.refreshInterval)) ?? .thirty
@@ -463,10 +466,7 @@ final class AppModel {
     private func performRefresh(policy: HTTPClient.FetchPolicy) async {
         isRefreshing = true
         defer { isRefreshing = false }
-        if policy == .forceRefresh {
-            await ImagePipeline.shared.retryFailedImages()
-            await ArticleImageResolver.shared.retryFailed()
-        }
+        if policy == .forceRefresh { await retryPictures() }
 
         let sourcesWithCache = Set(cachedArticles.map(\.source))
         // Only send conditional headers when a 304 can be served from local cache.
@@ -513,6 +513,9 @@ final class AppModel {
             merged = merged.map { settled[$0.id] ?? $0 }
             merged = await store.applyingRevisions(store.applyingAuthors(merged))
         }
+        // The same window the database keeps: a week-long session holds no more than a fresh start.
+        let freshIDs = Set(fresh.map(\.id)), oldest = Date.now.addingTimeInterval(-ArticleStore.retention)
+        merged.removeAll { $0.publishedAt < oldest && !freshIDs.contains($0.id) }
         cachedArticles = merged
         lastRefresh = .now
 
@@ -533,10 +536,36 @@ final class AppModel {
     /// The Mac moved to another network: sites that refused the old one are asked again right away.
     func networkChanged() async {
         await SiteGate.shared.networkChanged()
-        guard sourceStatus.values.contains(where: \.needsBrowserCheck) else { return }
+        await connectionReturned()
+    }
+
+    /// Online again: pictures and outlets that failed meanwhile are asked once more, now or as soon
+    /// as the person comes back to NewsRo.
+    func connectionReturned() async {
+        await retryPictures()
+        search.connectionReturned()
+        dateEdition.connectionReturned()
+        briefing.connectionReturned()
+        guard sourceStatus.values.contains(where: \.isOffline) || !wireFailed.isEmpty else { return }
+        guard isBackgroundWorkAllowed else {
+            mustRefreshOnReturn = true
+            return
+        }
+        async let feeds: Void = refresh()
+        async let latest: Void = refreshLatest()
+        _ = await (feeds, latest)
+    }
+
+    /// Outlets were offline and the connection came back while NewsRo was not in front.
+    @ObservationIgnored private var mustRefreshOnReturn = false
+
+    /// Goes up when pictures that failed are worth asking for again.
+    private(set) var pictureRetry = 0
+
+    private func retryPictures() async {
         await ImagePipeline.shared.retryFailedImages()
         await ArticleImageResolver.shared.retryFailed()
-        await refresh()
+        pictureRetry += 1
     }
 
     /// Headlines of the outlet's homepage the person has open in `SiteCheckSheet`. Returns how many.
@@ -731,8 +760,15 @@ final class AppModel {
     /// return to visible is immediate.
     func visibilityChanged(_ trigger: IdleTrigger) {
         switch trigger {
-        case .systemWillSleep: visibility.isSystemAsleep = true
-        case .systemDidWake: visibility.isSystemAsleep = false
+        case .systemWillSleep:
+            visibility.isSystemAsleep = true
+            // Requests would only fail: archives being read stop here and go on after waking up.
+            search.suspend()
+            dateEdition.suspend()
+        case .systemDidWake:
+            visibility.isSystemAsleep = false
+            search.resume()
+            dateEdition.resume()
         case .displaysDidSleep: visibility.areDisplaysAsleep = true
         case .displaysDidWake: visibility.areDisplaysAsleep = false
         default: break
@@ -760,8 +796,9 @@ final class AppModel {
         var sample = visibility
         sample.isHidden = NSApp.isHidden
         sample.visibleWindowCount = NSApp.windows.count { window in
+            // A video in full screen has a window of its own, on its own Space.
             window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
-                && !(window is NSPanel) && window.canBecomeMain
+                && !(window is NSPanel) && (window.canBecomeMain || window.canBecomeKey && window.frame.contains(window.screen?.frame ?? .infinite))
         }
         return sample
     }
@@ -775,16 +812,18 @@ final class AppModel {
         if idle { enterIdle() } else { exitIdle() }
     }
 
-    /// Everything stops: timers are cancelled (not paused), in-flight non-essential work is
-    /// cancelled (results already shown stay), media pauses, decoded images leave RAM.
+    /// Everything nobody asked for stops: timers are cancelled (not paused), so are the pages that
+    /// only complete what is shown; media pauses, decoded images leave RAM. A refresh, a search or a
+    /// day being read goes on to its end, which is never far (`LongReading` keeps App Nap away).
     private func enterIdle() {
         cancelAutoRefresh()
         pillTask?.cancel()
         pillTask = nil
         refreshPill = nil
-        search.suspendForIdle()
-        dateEdition.suspendForIdle()
-        briefing.enterDeepIdle()
+        search.windowsHidden()
+        dateEdition.windowsHidden()
+        briefing.releaseMemory()
+        Task { [protvArchive] in await protvArchive.releaseMemory() }
         MediaIdleController.shared.suspend()
         Task.detached(priority: .utility) {
             await ImagePipeline.shared.cancelInFlightLoads()
@@ -800,8 +839,8 @@ final class AppModel {
     /// the auto-refresh timer re-armed for the rest of its interval, paused work resumed.
     private func exitIdle() {
         MediaIdleController.shared.resume()
-        search.resumeAfterIdle()
-        dateEdition.resumeAfterIdle()
+        search.windowsShown()
+        dateEdition.windowsShown()
         // The catch-up refresh runs from `applyActivityState` once the app is `.active` again.
         applyActivityState()
     }
@@ -811,7 +850,8 @@ final class AppModel {
     /// re-armed for the rest of its interval.
     private func catchUpAfterResume() {
         let policy = catchUpPolicy
-        if started, policy.isRefreshDue(lastRefreshAt: lastRefresh, lastCatchUpAt: lastCatchUpAt) {
+        if started, mustRefreshOnReturn || policy.isRefreshDue(lastRefreshAt: lastRefresh, lastCatchUpAt: lastCatchUpAt) {
+            mustRefreshOnReturn = false
             lastCatchUpAt = .now
             Task { [weak self] in await self?.refresh() }
             scheduleAutoRefresh(firstDelay: policy.interval)
@@ -958,10 +998,13 @@ final class AppModel {
     }
 
     /// Works through the queue while the window is visible and Low Power Mode is off (max four
-    /// pages at once, 6 s each). Never sleeps or polls: the task ends as soon as the queue is
-    /// empty, and `pauseEnrichment` (idle / Low Power Mode) cancels it and the in-flight reads.
+    /// pages at once, 6 s each). Never polls: the task ends as soon as the queue is empty, and
+    /// `pauseEnrichment` (idle) cancels it and the in-flight reads. Pages of a site that has no room
+    /// for more now (stirileprotv.ro) are waited for with one sleep, until it has.
     private func runEnrichment() {
-        guard isBackgroundWorkAllowed, enrichmentTask == nil else { return }
+        guard isBackgroundWorkAllowed, enrichmentTask == nil || isEnrichmentWaiting else { return }
+        enrichmentTask?.cancel()
+        isEnrichmentWaiting = false
         enrichmentPaused = false
         enrichmentGeneration += 1
         let generation = enrichmentGeneration
@@ -985,7 +1028,14 @@ final class AppModel {
                                        onImages: { [weak self] found in await self?.applyImages(found) })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
                 // or empty service returns at once, so this never spins.
-                guard !Task.isCancelled, await enrichment.hasPendingWork, !(await enrichment.isPaused) else { break }
+                guard !Task.isCancelled, !(await enrichment.isPaused), let next = await enrichment.nextStart() else { break }
+                let rest = next.timeIntervalSinceNow
+                guard rest > 0 else { continue }
+                guard self?.waitForEnrichment(generation) == true else { return }
+                // At least half a minute, so that pages are read a few at a time, not one per wake-up.
+                try? await Task.sleep(for: .seconds(max(30, rest)), tolerance: .seconds(10))
+                guard !Task.isCancelled else { return }
+                self?.isEnrichmentWaiting = false
             }
             guard let self, self.enrichmentGeneration == generation else { return }
             self.enrichmentTask = nil
@@ -993,11 +1043,20 @@ final class AppModel {
         }
     }
 
+    /// The queue only holds pages their site has no room for: cards shown meanwhile start it again.
+    private func waitForEnrichment(_ generation: Int) -> Bool {
+        guard enrichmentGeneration == generation else { return false }
+        isEnrichmentWaiting = true
+        return true
+    }
+    @ObservationIgnored private var isEnrichmentWaiting = false
+
     /// Cancels the drain and every in-flight author request now; the queue is kept.
     private func pauseEnrichment() {
         guard enrichmentTask != nil || !enrichmentPaused else { return }
         enrichmentTask?.cancel()
         enrichmentTask = nil
+        isEnrichmentWaiting = false
         enrichmentGeneration += 1
         let generation = enrichmentGeneration
         enrichmentPaused = true
@@ -1077,10 +1136,10 @@ final class AppModel {
 
     /// The reader extracted the page's own publication date (already persisted by
     /// `ArticleContentService`): an unknown date becomes verified everywhere at once.
-    func notePublished(_ date: Date?, for article: Article) {
+    func notePublished(_ date: VerifiedDate?, for article: Article) {
         guard let date else { return }
-        if article.hasVerifiedDate, CalendarDay(containing: date) > CalendarDay(containing: article.publishedAt) { return }
-        applyDates([article.id: VerifiedDate(date: date, precision: .second)])
+        if article.hasVerifiedDate, CalendarDay(containing: date.date) > CalendarDay(containing: article.publishedAt) { return }
+        applyDates([article.id: date])
     }
 
     /// The date is unknown but a page read is still pending (show "Se verifică data…").
@@ -1130,8 +1189,10 @@ final class AppModel {
     /// The date edition through the same filters and layout as Astăzi.
     var dateEditionLayout: TodayLayout {
         let filters = quickFilters
-        let stories = dateEdition.stories.filter { story in
-            (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
+        // A chosen part of a site is shown whole, its horoscope too.
+        let isChosenPart = !dateEdition.subsites.isEmpty
+        let stories = dateEdition.shownStories.filter { story in
+            (!hideNoise || isChosenPart || !story.isNoise) && enabledSources.contains(story.lead.source)
                 && (!filters.isActive || filters.allows(story.lead, isRead: readIDs.contains(story.lead.id)))
         }
         return TodayLayout(stories: stories)
@@ -1423,7 +1484,7 @@ final class AppModel {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
         switch format {
         case .reference:
-            writeToPasteboard(Citation.reference(article, author: author, title: content?.title))
+            writeToPasteboard(Citation.reference(article, author: author, title: content?.title, date: content?.verifiedDate ?? publishedDate(for: article)))
             showPill("Referința a fost copiată")
         case .markdownLink:
             writeToPasteboard(Citation.markdownLink(article, title: content?.title))

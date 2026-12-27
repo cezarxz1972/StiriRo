@@ -3,7 +3,7 @@ import Foundation
 /// What an archive search shows out of everything it found: the filters and the order applied,
 /// the numbers above the list, and which stories only their own page can place.
 public struct ArchiveResults: Sendable {
-    /// Filtered (words, outlet, period, "Doar video") and sorted.
+    /// Filtered (words, outlet, part of the site, period, "Doar video") and sorted.
     public var articles: [Article] = []
     /// Per outlet, whatever outlet is selected.
     public var counts: [NewsSource: Int] = [:]
@@ -34,6 +34,7 @@ public struct ArchiveResults: Sendable {
         for article in found {
             if clips, ProTVArchiveService.isVideoPage(article.url), stories.contains(URLCanonicalizer.slug(of: article.url)) { continue }
             guard query.period == .allTime || !article.hasVerifiedDate || query.period.contains(article.publishedAt) else { continue }
+            guard query.subsites.isEmpty || article.source != .protv || ProTVEcosystemRegistry.contains(article.url, in: query.subsites) else { continue }
             var isUndecided = !article.hasVerifiedDate && query.period != .allTime
             // Outlets matched "Toate" themselves (often on the body); titles and bylines are ours to check.
             if query.mode != .all || checksWords, !local.contains(article.id), !SearchMatcher.matchesWords(article, query: words),
@@ -84,7 +85,7 @@ public struct ArchiveResults: Sendable {
     }
 }
 
-/// "Cercetare profundă Știrile ProTV · pagina 4 + arhiva 2021–2022 · 64 știri (28 video)".
+/// What the search is reading: "Cercetare profundă Știrile ProTV · pagina 4 + arhiva 2021–2022 · 64 știri (28 video)".
 public enum ArchiveProgress {
     public static func line(_ statuses: [NewsSource: SourceHarvestStatus], order: [NewsSource], isDeep: Bool, results: ArchiveResults) -> String {
         let busy = order.filter { statuses[$0]?.state == .loading }
@@ -102,5 +103,27 @@ public enum ArchiveProgress {
         let count = RomanianCount.format(results.articles.count, one: "știre", many: "știri")
         parts.append(results.videoCount > 0 ? "\(count) (\(results.videoCount) video)" : count)
         return parts.joined(separator: " · ")
+    }
+
+    /// "site-ul cere o pauză, continuă la 05:53"
+    static func waiting(until date: Date) -> String { "site-ul cere o pauză, continuă la " + time(date) }
+
+    /// The first full minute after a moment: "05:53".
+    static func time(_ date: Date) -> String {
+        let time = Calendar.current.dateComponents([.hour, .minute], from: date.addingTimeInterval(59))
+        return String(format: "%02d:%02d", time.hour ?? 0, time.minute ?? 0)
+    }
+
+    /// One outlet's archive of one day: "Arhivă Știrile ProTV · 14 mai 2012 · pagina 10118 · 18 articole găsite".
+    public static func line(_ source: NewsSource, on day: CalendarDay, note: String?, found: Int) -> String {
+        ["Arhivă \(source.displayName)", "\(day.day) \(CalendarDay.monthNames[day.month - 1]) \(day.year)", note,
+         RomanianCount.format(found, one: "articol găsit", many: "articole găsite")].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The outlet a day's progress line speaks of: the one still read page by page, else the only
+    /// one left. nil while several answer at once (their chips say it).
+    public static func slowest(_ statuses: [NewsSource: SourceArchiveStatus], notes: [NewsSource: String]) -> NewsSource? {
+        let busy = statuses.filter { $0.value == .loading }.map(\.key)
+        return busy.first { notes[$0] != nil } ?? (busy.count == 1 ? busy.first : nil)
     }
 }

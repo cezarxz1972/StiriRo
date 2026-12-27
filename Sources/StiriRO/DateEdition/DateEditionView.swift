@@ -1,3 +1,4 @@
+import AppKit
 import StiriCore
 import SwiftUI
 
@@ -24,6 +25,9 @@ struct DateEditionView: View {
                     Masthead(isRefreshing: edition.isLoading, dateText: day.title, activityText: "Se încarcă arhivele surselor…")
                     DateEditionBar()
                     EditionCoverageStrip()
+                    if let line = edition.progressLine {
+                        ArchiveProgressStrip(line: line, onStop: edition.stopReading)
+                    }
                     QuickFilterBar()
                     content(edition, layout: layout)
                         // Exact date and time on every card ("13 Dec 2026 · 21:37"), never an age.
@@ -58,6 +62,11 @@ struct DateEditionView: View {
         if layout.isEmpty {
             if edition.isLoading || edition.isRanking {
                 FeedPlaceholder(isLoading: true)
+            } else if let parts = ProTVEcosystemRegistry.title(of: edition.subsites), edition.shownStories.isEmpty, !edition.stories.isEmpty {
+                EmptyState(title: "Nicio știre din \(parts)", symbol: "square.grid.2x2",
+                           message: "În această zi, Știrile ProTV a publicat doar în alte secțiuni.", actionTitle: "Arată toate știrile zilei") {
+                    edition.setSubsites([])
+                }
             } else if model.quickFilters.isActive && !edition.stories.isEmpty {
                 FilteredOutState()
             } else {
@@ -84,43 +93,39 @@ struct DateEditionBar: View {
     var body: some View {
         @Bindable var edition = model.dateEdition
         HStack(spacing: 8) {
-            Button {
-                edition.step(by: -1)
-            } label: {
-                Label("Ziua anterioară", systemImage: "chevron.left")
-            }
-            .help("Ziua anterioară")
+            // The same bar as in Briefing: words where they say something, so nothing is cut in a narrow window.
+            Button("Ziua anterioară", systemImage: "chevron.left") { edition.step(by: -1) }
+                .labelStyle(.iconOnly)
+                .help("Ziua anterioară")
 
             DateField(text: $edition.inputText, error: edition.inputError) { edition.submit() }
-                .frame(maxWidth: 300)
+                .frame(minWidth: 170, maxWidth: 240)
 
-            Button {
-                calendarShown.toggle()
-            } label: {
-                Label("Calendar", systemImage: "calendar")
-            }
-            .help("Alege o zi din calendar")
-            .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
-                EditionCalendar(day: edition.day ?? edition.today) { day in
-                    calendarShown = false
-                    edition.select(day)
+            Button("Calendar", systemImage: "calendar") { calendarShown.toggle() }
+                .labelStyle(.iconOnly)
+                .help("Alege o zi din calendar")
+                .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
+                    EditionCalendar(day: edition.day ?? edition.today, onPick: { day in
+                        calendarShown = false
+                        edition.select(day)
+                    }, onYear: { edition.select($0) })
+                    .padding(12)
                 }
-                .padding(12)
-            }
 
-            Button {
-                edition.step(by: 1)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Ziua următoare")
-                    Image(systemName: "chevron.right")
-                }
-            }
-            .disabled(!edition.canGoForward)
-            .help("Ziua următoare")
+            YearMenu(day: edition.day ?? edition.today) { edition.select(year: $0) }
+
+            Button("Ziua următoare", systemImage: "chevron.right") { edition.step(by: 1) }
+                .labelStyle(.iconOnly)
+                .disabled(!edition.canGoForward)
+                .help("Ziua următoare")
 
             Spacer(minLength: 0)
 
+            ExportMenu(isEmpty: model.dateEditionLayout.isEmpty, help: "Exportă toată ediția zilei: CSV (Excel), HTML / PDF sau Markdown") { format in
+                guard let day = edition.day else { return }
+                model.exportPressReview(format, articles: model.dateEditionLayout.shownLeads, title: "Ediția din \(day.title)",
+                                        name: "NewsRO-Editia-\(day.iso)")
+            }
             SelectToggleButton()
                 .disabled(model.dateEditionLayout.isEmpty)
         }
@@ -161,15 +166,37 @@ struct DateField: View {
         .onAppear {
             if focusOnAppear { focus.wrappedValue = true }
         }
+        .onChange(of: focus.wrappedValue) { _, isFocused in
+            guard isFocused, !text.wrappedValue.isEmpty else { return }
+            // The day shown is there to be replaced: typing starts a new date, as after a Tab.
+            // The click that gave the focus places its cursor first.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+            }
+        }
     }
 }
 
-/// Native graphical date picker in Bucharest time, limited to today.
+/// Native graphical date picker in Bucharest time, limited to today, with a direct way to any year:
+/// month by month, 2012 is a hundred and seventy clicks away.
 struct EditionCalendar: View {
     let day: CalendarDay
     let onPick: (CalendarDay) -> Void
+    /// Another year was chosen, for the same day; by default as if that day had been clicked.
+    var onYear: ((CalendarDay) -> Void)?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            YearMenu(day: day) { year in
+                guard let target = day.inYear(year) else { return }
+                (onYear ?? onPick)(min(target, CalendarDay(containing: .now)))
+            }
+            picker
+        }
+    }
+
+    private var picker: some View {
         DatePicker(
             "Data ediției",
             selection: Binding(
@@ -191,6 +218,7 @@ struct EditionCalendar: View {
 /// First visit: a welcoming card that asks for the day straight away.
 struct DatePromptCard: View {
     @Environment(AppModel.self) private var model
+    private let shownDayState = State<CalendarDay>(initialValue: CalendarDay(containing: .now))
 
     var body: some View {
         @Bindable var edition = model.dateEdition
@@ -214,9 +242,10 @@ struct DatePromptCard: View {
             HStack(spacing: 8) {
                 ShortcutChip(title: "Ieri") { edition.select(today.adding(days: -1)) }
                 ShortcutChip(title: "Acum o săptămână") { edition.select(today.adding(days: -7)) }
-                ShortcutChip(title: "Acum un an") { edition.select(today.adding(days: -365)) }
+                ShortcutChip(title: "Acum un an") { edition.select(today.inYear(today.year - 1) ?? today) }
+                ShortcutChip(title: "Acum 10 ani") { edition.select(today.inYear(today.year - 10) ?? today) }
             }
-            EditionCalendar(day: today) { edition.select($0) }
+            EditionCalendar(day: shownDayState.wrappedValue, onPick: { edition.select($0) }, onYear: { shownDayState.wrappedValue = $0 })
         }
         .padding(28)
         .frame(maxWidth: 480)
@@ -250,7 +279,7 @@ struct EditionCoverageStrip: View {
         let edition = model.dateEdition
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                Text(edition.isLoading ? "Se încarcă…" : "\(edition.totalCount) știri")
+                Text(edition.isLoading ? "Se încarcă…" : RomanianCount.format(edition.totalCount, one: "știre", many: "știri"))
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -258,6 +287,9 @@ struct EditionCoverageStrip: View {
                 ForEach(model.allSources) { source in
                     EditionSourceChip(source: source, count: edition.counts[source] ?? 0, status: edition.statuses[source]) {
                         edition.retry(source)
+                    }
+                    if source == .protv {
+                        SubsiteMenu(selection: edition.subsites, counts: edition.subsiteCounts) { edition.setSubsites($0) }
                     }
                 }
             }
@@ -281,7 +313,7 @@ struct EditionSourceChip: View {
             switch status {
             case .loading:
                 Spinner(.mini)
-            case .failed, .partial:
+            case .failed, .partial, .refused:
                 Button("Reîncearcă", action: retry)
                     .buttonStyle(.link)
                     .font(.caption.weight(.semibold))
@@ -305,6 +337,7 @@ struct EditionSourceChip: View {
         case .found(let n): "\(source.displayName): \(n) știri în arhivă"
         case .partial(let n): "\(source.displayName): doar \(n) știri încărcate (timp depășit)"
         case .failed: "\(source.displayName): arhiva nu a răspuns acum"
+        case .refused(let reason, _): "\(source.displayName): \(reason)"
         case .empty: "\(source.displayName): nicio știre în arhiva publică pentru această zi"
         case .unavailable(let reason): "\(source.displayName): \(reason)"
         case nil: source.displayName

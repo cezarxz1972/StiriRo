@@ -59,12 +59,13 @@ extension ArticleStore {
                     let summary = HTMLText.hasEntity(article.summary) ? HTMLText.plainText(article.summary) : article.summary
                     let isGuess = article.datePrecision == .day && article.source.isBuiltIn && DateArchiveProvider.urlDay(article.url) == nil
                     guard isGuess || title != article.title || summary != article.summary else { continue }
-                    let fixed = Article(
+                    var fixed = Article(
                         id: article.id, source: article.source, title: title, summary: summary, url: article.url, imageURL: article.imageURL,
                         publishedAt: article.publishedAt, category: article.category, rawCategory: article.rawCategory, isNoise: article.isNoise,
                         author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
                         contentUpdatedAt: article.contentUpdatedAt, datePrecision: isGuess ? .unknown : article.datePrecision,
-                        hasVideo: article.hasVideo, videoDuration: article.videoDuration, videoURL: article.videoURL)
+                        hasVideo: article.hasVideo, videoDuration: article.videoDuration, videoURL: article.videoURL, archivedCopyURL: article.archivedCopyURL)
+                    fixed.taggedPerson = article.taggedPerson
                     guard let json = try? encoder.encode(fixed) else { continue }
                     try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(id)])
                     if table == "catalog" {
@@ -89,7 +90,7 @@ extension ArticleStore {
             for (table, outlet) in [("catalog", "outlet"), ("articles", "source")] {
                 let rows = try db.query("SELECT json FROM \(table) WHERE \(outlet) = ? AND published >= ?",
                                         [.text(NewsSource.digi24.rawValue), .double(cutoff)]) { $0.blob(0) }
-                for case let data? in rows {
+                for data in rows {
                     guard var article = try? decoder.decode(Article.self, from: data), article.effectiveDatePrecision > .day else { continue }
                     article.outletUpdatedAt = article.publishedAt
                     article.datePrecision = .unknown
@@ -108,7 +109,9 @@ extension ArticleStore {
     ///   in a listing never un-verifies it;
     /// - when an outlet moves the date of a story forward, the first one stays the publication
     ///   time and the new one is remembered as the edit;
-    /// - the latest edit time known is kept.
+    /// - the latest edit time known is kept;
+    /// - a headline made from the address, a missing summary, picture or video never replace the
+    ///   ones already read.
     public func settlingDates(_ articles: [Article]) -> [Article] {
         guard !articles.isEmpty else { return articles }
         var stored: [String: Article] = [:]
@@ -125,7 +128,7 @@ extension ArticleStore {
 
     static func settled(_ article: Article, known: Article) -> Article {
         let new = article.effectiveDatePrecision, old = known.effectiveDatePrecision
-        let result = article.withOutletUpdate(known.outletUpdatedAt)
+        let result = article.completed(from: known).withOutletUpdate(known.outletUpdatedAt)
         if old > new { return result.withVerifiedDate(known.publishedAt, precision: old) }
         // Under a minute apart it is the same time, printed with and without seconds.
         guard old == new, new > .day, article.publishedAt.timeIntervalSince(known.publishedAt) >= 60 else { return result }
@@ -180,13 +183,13 @@ extension ArticleStore {
     /// Reader write-back: the extracted date (and byline) of an opened article, everywhere.
     /// Returns the article as now stored.
     @discardableResult
-    public func recordPageFacts(for article: Article, publishedAt: Date?, author: String?, now: Date = .now) -> Article {
+    public func recordPageFacts(for article: Article, publishedAt: VerifiedDate?, author: String?, now: Date = .now) -> Article {
         var updated = article
         // A page's own date verifies an unknown one; a known date only takes the page's exact
         // time on the same day or an earlier one (an "updated" stamp never moves the article to a
         // later day).
-        if let publishedAt, !article.hasVerifiedDate || CalendarDay(containing: publishedAt) <= CalendarDay(containing: article.publishedAt) {
-            updated = article.withVerifiedDate(publishedAt, precision: .second)
+        if let publishedAt, !article.hasVerifiedDate || CalendarDay(containing: publishedAt.date) <= CalendarDay(containing: article.publishedAt) {
+            updated = article.withVerifiedDate(publishedAt.date, precision: publishedAt.precision)
         }
         updated = updated.withAuthor(author)
         storeHydrated([updated], pageAuthors: [article.id: AuthorNormalizer.normalize(author)], now: now)

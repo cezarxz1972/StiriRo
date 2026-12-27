@@ -42,6 +42,9 @@ public struct StoryTimeline: Sendable, Hashable {
     public var days: [Day]
     public var order: Order
     /// Articles behind the timeline (after the cap).
+    /// More stories match than a timeline holds.
+    public var isTruncated = false
+
     public var articleCount: Int { days.reduce(0) { $0 + $1.articleCount } }
     /// "3 zile · 14 articole".
     public var summary: String {
@@ -81,7 +84,9 @@ public enum StoryTimelineBuilder {
     public static func reordered(_ timeline: StoryTimeline, to order: StoryTimeline.Order) -> StoryTimeline {
         guard timeline.order != order else { return timeline }
         let articles = timeline.days.flatMap { $0.clusters.flatMap(\.articles) }
-        return build(articles, query: timeline.query, order: order)
+        var result = build(articles, query: timeline.query, order: order)
+        result.isTruncated = timeline.isTruncated
+        return result
     }
 
     private static func chronological(_ a: Article, _ b: Article) -> Bool {
@@ -146,14 +151,16 @@ public enum StoryTopic {
 }
 
 extension ArticleStore {
-    /// Bounded FTS5 query for a timeline: every stored date, at most `limit` matches (newest
-    /// first), never loading the whole index. `text` is a user search (all words must match, like
-    /// the search field); `keywords` is an article's topic (any two of them must match, headline
-    /// and summary only).
-    public func timelineArticles(text: String? = nil, keywords: [String] = [], limit: Int = StoryTimelineBuilder.defaultLimit) -> [Article] {
+    /// Bounded FTS5 query for a timeline: every stored date, at most `limit` matches, never
+    /// loading the whole index. `text` is a user search (all words must match, like the search
+    /// field); `keywords` is an article's topic (any two of them must match, headline and summary
+    /// only). When more stories match, the ones closest to `moment` are kept (the newest without
+    /// one), so the timeline of a story from 2012 is about 2012.
+    public func timelineArticles(text: String? = nil, keywords: [String] = [], limit: Int = StoryTimelineBuilder.defaultLimit,
+                                 order: StoryTimeline.Order = .newestFirst, around moment: Date? = nil) -> [Article] {
         let capped = max(1, min(limit, 500))
         if let text, !SearchMatcher.terms(text).isEmpty {
-            return searchIndex(SearchQuery(text: text, sort: .newest), limit: capped).map(\.article)
+            return searchIndex(SearchQuery(text: text, sort: order == .oldestFirst ? .oldest : .newest), limit: capped).map(\.article)
         }
         guard let expression = StoryTopic.matchExpression(keywords) else { return [] }
         let match = "{title_norm summary_norm} : (\(expression))"
@@ -161,9 +168,9 @@ extension ArticleStore {
         let rows = (try? db.query(
             """
             SELECT c.json FROM articles_fts f JOIN catalog c ON c.rowid = f.rowid
-            WHERE articles_fts MATCH ? ORDER BY c.published DESC LIMIT ?
+            WHERE articles_fts MATCH ? ORDER BY abs(c.published - ?) LIMIT ?
             """,
-            [.text(match), .double(Double(capped))]
+            [.text(match), .double((moment ?? .distantFuture).timeIntervalSince1970), .double(Double(capped))]
         ) { row in row.blob(0).flatMap { try? decoder.decode(Article.self, from: $0) } }) ?? []
         return applyingRevisions(applyingAuthors(rows))
     }
@@ -172,22 +179,29 @@ extension ArticleStore {
     public func timeline(for article: Article, order: StoryTimeline.Order = .newestFirst,
                          limit: Int = StoryTimelineBuilder.defaultLimit) -> StoryTimeline {
         let keywords = StoryTopic.keywords(for: article)
-        var articles = timelineArticles(keywords: keywords, limit: limit)
+        var articles = timelineArticles(keywords: keywords, limit: limit, around: article.hasVerifiedDate ? article.publishedAt : nil)
+        let isTruncated = articles.count >= limit
         if !articles.contains(where: { $0.id == article.id }) { articles.append(article) }
-        return StoryTimelineBuilder.build(articles, query: keywords.joined(separator: " "), order: order)
+        var result = StoryTimelineBuilder.build(articles, query: keywords.joined(separator: " "), order: order)
+        result.isTruncated = isTruncated
+        return result
     }
 
-    /// The timeline of a search with its filters (outlet, period, author, "Doar video").
+    /// The timeline of a search with its filters (outlet, period, author, "Doar video"). When
+    /// more than `limit` stories match, it begins with the first ones in the chosen order.
     public func timeline(search query: SearchQuery, order: StoryTimeline.Order = .newestFirst,
                          limit: Int = StoryTimelineBuilder.defaultLimit) -> StoryTimeline {
-        var newest = query
-        newest.sort = .newest
-        return StoryTimelineBuilder.build(searchIndex(newest, limit: max(1, min(limit, 500))).map(\.article), query: query.trimmed, order: order)
+        var dated = query
+        dated.sort = order == .oldestFirst ? .oldest : .newest
+        let articles = searchIndex(dated, limit: max(1, min(limit, 500))).map(\.article)
+        var result = StoryTimelineBuilder.build(articles, query: query.trimmed, order: order)
+        result.isTruncated = articles.count >= limit
+        return result
     }
 
     /// The timeline of a typed search.
     public func timeline(search text: String, order: StoryTimeline.Order = .newestFirst,
                          limit: Int = StoryTimelineBuilder.defaultLimit) -> StoryTimeline {
-        StoryTimelineBuilder.build(timelineArticles(text: text, limit: limit), query: text, order: order)
+        timeline(search: SearchQuery(text: text), order: order, limit: limit)
     }
 }

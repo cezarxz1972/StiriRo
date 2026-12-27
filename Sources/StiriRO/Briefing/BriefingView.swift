@@ -87,6 +87,9 @@ private struct BriefingEmptyState: View {
                 if briefing.period != .allDay {
                     Button("Comută pe Toată ziua") { briefing.period = .allDay }
                 }
+                if !briefing.selection.subsites.isEmpty {
+                    Button("Tot site-ul Știrile ProTV") { briefing.setSubsites([]) }
+                }
                 if !briefing.selection.isAll {
                     Button("Arată toate sursele") { briefing.selectAllSources() }
                 }
@@ -156,6 +159,7 @@ struct BriefingRow: View {
                 }
                 HStack(spacing: 6) {
                     if showsSources { coverage }
+                    SubsiteTag(article: item.article)
                     if let clock = item.clock {
                         Text(clock)
                             .monospacedDigit()

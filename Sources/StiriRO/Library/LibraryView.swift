@@ -101,7 +101,7 @@ struct LibraryView: View {
                 Text(kind == .saved ? "Articole salvate" : "Istoric")
                     .font(.system(size: 34, weight: .heavy))
                     .accessibilityAddTraits(.isHeader)
-                Text(kind == .saved ? (count == 1 ? "1 articol" : "\(count) articole") : "Ultimele 7 zile")
+                Text(kind == .saved ? RomanianCount.format(count, one: "articol", many: "articole") : "Ultimele 7 zile")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.secondary)
             }

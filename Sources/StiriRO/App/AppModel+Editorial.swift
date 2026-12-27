@@ -50,22 +50,23 @@ extension AppModel {
 
     func copyQuote(_ quote: ExtractedQuote, from article: Article, content: ExtractedArticle?) {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
-        let date = content?.publishedAt ?? publishedDate(for: article)?.date
+        let date = content?.verifiedDate ?? publishedDate(for: article)
         writeToPasteboard(QuoteExtractor.citation(quote, article: article, author: author, date: date))
         showPill("Citatul a fost copiat")
     }
 
     func copyAllQuotes(_ quotes: [ExtractedQuote], from article: Article, content: ExtractedArticle?) {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
-        let date = content?.publishedAt ?? publishedDate(for: article)?.date
+        let date = content?.verifiedDate ?? publishedDate(for: article)
         writeToPasteboard(QuoteExtractor.markdown(quotes, article: article, author: author, title: content?.title, date: date))
-        showPill(quotes.count == 1 ? "Citatul a fost copiat (Markdown)" : "\(quotes.count) citate copiate (Markdown)")
+        showPill(quotes.count == 1 ? "Citatul a fost copiat (Markdown)" : RomanianCount.format(quotes.count, one: "citat copiat", many: "citate copiate") + " (Markdown)")
     }
 
     // MARK: Revista presei
 
-    /// Native save panel for the selected articles: `NewsRO-Revista-Presei-YYYY-MM-DD.<ext>`.
-    func exportPressReview(_ format: PressReviewExporter.Format, articles: [Article]) {
+    /// Native save panel for the given articles: `NewsRO-Revista-Presei-YYYY-MM-DD.<ext>`, or the
+    /// name of the page they come from.
+    func exportPressReview(_ format: PressReviewExporter.Format, articles: [Article], title: String = "Revista presei", name: String? = nil) {
         guard !articles.isEmpty else { return }
         // Bylines and dates found since the cards were built travel into the export.
         let entries = articles.map { article -> ExportEntry in
@@ -79,14 +80,14 @@ extension AppModel {
         case .markdown: UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
         }
         panel.allowedContentTypes = [type]
-        panel.nameFieldStringValue = PressReviewExporter.fileName(format)
+        panel.nameFieldStringValue = name.map { "\($0).\(format.fileExtension)" } ?? PressReviewExporter.fileName(format, entries: entries)
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.title = "Exportă Revista presei"
+        panel.title = "Exportă: \(title)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try PressReviewExporter.data(format, entries: entries).write(to: url, options: .atomic)
-            showPill(entries.count == 1 ? "1 articol exportat" : "\(entries.count) articole exportate")
+            try PressReviewExporter.data(format, entries: entries, title: title).write(to: url, options: .atomic)
+            showPill(RomanianCount.format(entries.count, one: "articol exportat", many: "articole exportate"))
         } catch {
             NSAlert(error: error).runModal()
         }

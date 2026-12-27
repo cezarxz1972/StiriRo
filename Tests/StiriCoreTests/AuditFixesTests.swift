@@ -34,7 +34,7 @@ struct AuditFixesTests {
     func calendarLiteral() {
         #expect(CalendarDay.literal(2026, 12, 11) == CalendarDay(year: 2026, month: 12, day: 11))
         #expect(CalendarDay.literal(2023, 2, 31) == CalendarDay(year: 2023, month: 2, day: 1))
-        #expect(DateArchiveProvider.agerpresAnchor.day.iso == "2026-12-11")
+        #expect(DateArchiveProvider.agerpresAnchors.last?.day.iso == "2026-12-11")
     }
 
     @Test("Date queries: blank, partial and impossible input is not a day", arguments: [

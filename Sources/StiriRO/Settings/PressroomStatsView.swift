@@ -27,7 +27,7 @@ struct PressroomStatsView: View {
                         speedSection(stats)
                         categorySection(stats)
                         reporterSection(stats)
-                        Text("Calculat local din \(stats.articleCount) articole indexate · \(EditorialDate.numeric(stats.computedAt))")
+                        Text("Calculat local din \(RomanianCount.format(stats.articleCount, one: "articol indexat", many: "articole indexate")) · \(EditorialDate.numeric(stats.computedAt))")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     } else {
@@ -121,7 +121,7 @@ struct PressroomStatsView: View {
     }
 
     private func minutes(_ value: Double) -> String {
-        value >= 90 ? String(format: "%.1f h", value / 60) : "\(Int(value.rounded())) min"
+        value >= 90 ? "\((value / 60).formatted(.number.precision(.fractionLength(1)).locale(RomanianDate.locale))) h" : "\(Int(value.rounded())) min"
     }
 
     // MARK: Categories
@@ -173,7 +173,7 @@ struct PressroomStatsView: View {
                     .pointerStyle(.link)
                     .help("Toate articolele de \(reporter.name)")
                     BarMeter(fraction: Double(reporter.count) / Double(maxCount), tint: Color.secondary)
-                    Text(reporter.count == 1 ? "1 articol" : "\(reporter.count) articole")
+                    Text(RomanianCount.format(reporter.count, one: "articol", many: "articole"))
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .frame(width: 80, alignment: .trailing)

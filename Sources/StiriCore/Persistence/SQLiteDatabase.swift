@@ -42,6 +42,9 @@ final class SQLiteDatabase {
             throw DatabaseError.open(message)
         }
         handle = db
+        // Another copy of the app (or the same one still closing) may hold the file for a moment:
+        // wait for it instead of starting without a database.
+        sqlite3_busy_timeout(db, 5_000)
         try execute("PRAGMA journal_mode=WAL")
         try execute("PRAGMA synchronous=NORMAL")
         // Keep SQLite's page cache small: ~1 MB.

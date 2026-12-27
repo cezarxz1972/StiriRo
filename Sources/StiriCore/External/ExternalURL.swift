@@ -126,7 +126,7 @@ public enum ExternalArticle {
             isNoise: false,
             author: extracted.author,
             // A page that prints no date is never shown as "chiar acum".
-            datePrecision: extracted.publishedAt == nil ? .unknown : .second
+            datePrecision: extracted.verifiedDate?.precision ?? .unknown
         )
     }
 

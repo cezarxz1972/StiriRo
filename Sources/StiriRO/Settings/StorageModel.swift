@@ -39,6 +39,7 @@ final class StorageModel {
 
     @ObservationIgnored private let service: CacheMaintenanceService
     @ObservationIgnored private let store: ArticleStore?
+    @ObservationIgnored private let archive: DateArchiveService
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var expandTask: Task<Void, Never>?
     @ObservationIgnored private var lastBackgroundCheck: Date?
@@ -48,8 +49,9 @@ final class StorageModel {
         static let limit = "maxStorageMB"
     }
 
-    init(store: ArticleStore?) {
+    init(store: ArticleStore?, archive: DateArchiveService) {
         self.store = store
+        self.archive = archive
         defaults.register(defaults: [Keys.interval: AutoClearInterval.every3Days.rawValue, Keys.limit: StorageLimit.mb60.rawValue])
         interval = AutoClearInterval(rawValue: defaults.string(forKey: Keys.interval) ?? "") ?? .every3Days
         limit = StorageLimit(rawValue: defaults.integer(forKey: Keys.limit)) ?? .mb60
@@ -139,14 +141,13 @@ final class StorageModel {
         expandProgress = 0
         expandStatus = "Se pregătește…"
         let budget = limit.budget.databaseBytes
-        expandTask = Task { [weak self] in
-            let service = DateArchiveService(sitemaps: SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory()))
+        expandTask = Task { [weak self, archive] in
             var added = 0
             var day = CalendarDay(containing: .now)
             for index in 0..<days {
                 if Task.isCancelled { break }
                 self?.expandStatus = "Ziua \(index + 1) din \(days): \(day.title)"
-                let result = await service.articles(on: day)
+                let result = await archive.articles(on: day)
                 if Task.isCancelled { break }
                 await store.storeArchive(result.articles)
                 added += result.articles.count

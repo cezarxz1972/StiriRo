@@ -104,7 +104,7 @@ struct TopicsBar: View {
                     ForEach(topics) { topic in
                         let isOn = model.selectedTopic?.key == topic.key
                         FilterChip(title: topic.display, isOn: isOn) { model.toggleTopic(topic) }
-                            .help("\(topic.display): \(topic.articleCount) articole de la \(topic.outletCount) redacții, în ultimele 24 de ore")
+                            .help("\(topic.display): \(RomanianCount.format(topic.articleCount, one: "articol", many: "articole")) de la \(RomanianCount.format(topic.outletCount, one: "redacție", many: "redacții")), în ultimele 24 de ore")
                     }
                     if let selected = model.selectedTopic, !topics.contains(where: { $0.key == selected.key }) {
                         FilterChip(title: selected.display, isOn: true) { model.clearTopic() }
@@ -127,7 +127,7 @@ struct TopicResults: View {
         let stories = model.stories(for: topic)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             SectionHeader(title: topic.display,
-                          subtitle: "\(topic.articleCount) articole · \(topic.outletCount) redacții · ultimele 24 de ore")
+                          subtitle: "\(RomanianCount.format(topic.articleCount, one: "articol", many: "articole")) · \(RomanianCount.format(topic.outletCount, one: "redacție", many: "redacții")) · ultimele 24 de ore")
             Spacer()
             DossierButton(text: topic.display)
             Button("Toate știrile", systemImage: "xmark.circle.fill") { model.clearTopic() }

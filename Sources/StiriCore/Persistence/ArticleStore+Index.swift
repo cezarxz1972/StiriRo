@@ -80,7 +80,8 @@ extension ArticleStore {
                     body_text TEXT,
                     body_at REAL,
                     has_video INTEGER,
-                    video_duration REAL)
+                    video_duration REAL,
+                    subsite_id TEXT)
                 """)
             try db.execute("CREATE INDEX IF NOT EXISTS catalog_published ON catalog(published)")
             try db.execute("CREATE INDEX IF NOT EXISTS catalog_body_at ON catalog(body_at) WHERE body_at IS NOT NULL")
@@ -226,20 +227,21 @@ extension ArticleStore {
         try db.execute(
             """
             INSERT INTO catalog (id, outlet, published, seen, json, title_norm, summary_norm, author_norm, source, url_slug,
-                has_video, video_duration)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                has_video, video_duration, subsite_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 outlet = excluded.outlet, published = excluded.published, seen = max(seen, excluded.seen),
                 json = excluded.json, title_norm = excluded.title_norm, summary_norm = excluded.summary_norm,
                 author_norm = CASE WHEN excluded.author_norm = '' THEN author_norm ELSE excluded.author_norm END,
                 source = excluded.source, url_slug = excluded.url_slug,
-                has_video = coalesce(excluded.has_video, has_video), video_duration = coalesce(excluded.video_duration, video_duration)
+                has_video = coalesce(excluded.has_video, has_video), video_duration = coalesce(excluded.video_duration, video_duration),
+                subsite_id = excluded.subsite_id
             """,
             [.text(article.id), .text(article.source.rawValue), .double(article.publishedAt.timeIntervalSince1970),
              .double(seen), .blob(data), .text(norm(article.title)), .text(norm(article.summary)),
              .text(norm(article.author ?? "")), .text(norm(article.source.displayName)), .text(urlSlug(article.url)),
              (article.hasVideo ?? (article.hasVideoHint ? true : nil)).map { .double($0 ? 1 : 0) } ?? .null,
-             article.videoDuration.map { .double($0) } ?? .null]
+             article.videoDuration.map { .double($0) } ?? .null, article.subsite.map { .text($0.id) } ?? .null]
         )
     }
 
@@ -301,7 +303,8 @@ extension ArticleStore {
     /// Every query word must appear in some searched column (AND).
     public func searchIndex(_ query: SearchQuery, limit: Int = 200, offset: Int = 0) -> [IndexedSearchHit] {
         let terms = SearchMatcher.terms(query.text)
-        guard !terms.isEmpty, limit > 0 else { return [] }
+        guard limit > 0 else { return [] }
+        guard !terms.isEmpty else { return query.isBrowsing ? browseIndex(query, limit: limit, offset: offset) : [] }
         let columns: [String]
         switch query.mode {
         case .all: columns = Self.searchColumns
@@ -366,7 +369,18 @@ extension ArticleStore {
         }
     }
 
-    /// Outlet, period and "Doar video" as SQL over `catalog c`. A story whose date is not known is
+    /// Everything of a period or of a part of the site, when no word was typed.
+    private func browseIndex(_ query: SearchQuery, limit: Int, offset: Int) -> [IndexedSearchHit] {
+        let (filter, values) = Self.filterClause(query)
+        let direction = query.sort == .oldest ? "ASC" : "DESC"
+        let rows = (try? db.query("SELECT c.json FROM catalog c \(filter) ORDER BY c.published \(direction), c.id \(direction) LIMIT ? OFFSET ?",
+                                  values + [.double(Double(limit)), .double(Double(max(0, offset)))]) { row in
+            row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+        }) ?? []
+        return applyingRevisions(applyingAuthors(rows)).map { IndexedSearchHit(article: $0) }
+    }
+
+    /// Outlet, part of the Știrile ProTV site, period and "Doar video" as SQL over `catalog c`. A story whose date is not known is
     /// in no period ("unknown" is part of its JSON).
     private static func filterClause(_ query: SearchQuery) -> (sql: String, values: [SQLiteDatabase.Value]) {
         var conditions: [String] = [], values: [SQLiteDatabase.Value] = []
@@ -387,6 +401,12 @@ extension ArticleStore {
             conditions.append("NOT instr(c.json, CAST('\"datePrecision\":\"unknown\"' AS BLOB))")
         }
         if query.videoOnly { conditions.append("c.has_video = 1") }
+        // Parts of the Știrile ProTV site say nothing about the other outlets.
+        let parts = ProTVEcosystemRegistry.including(query.subsites).sorted()
+        if !parts.isEmpty {
+            conditions.append("(c.outlet <> ? OR c.subsite_id IN (" + Array(repeating: "?", count: parts.count).joined(separator: ",") + "))")
+            values += [.text(NewsSource.protv.rawValue)] + parts.map { .text($0) }
+        }
         return (conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND "), values)
     }
 

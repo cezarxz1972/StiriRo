@@ -5,8 +5,9 @@ import StiriCore
 /// "Ediție pe dată": every article of one Bucharest calendar day from all six outlets, ranked
 /// and clustered exactly like "Astăzi" and laid out with the same `TodayLayout`.
 ///
-/// Tier 3 (local SQLite: feed cache, earlier archive visits, saved, history) shows at once; the
-/// outlets' archives then stream in concurrently (`DateArchiveService`, 12 s per outlet), with a
+/// Local SQLite (feed cache, earlier archive visits, saved, history) shows at once; the outlets'
+/// archives then stream in concurrently (`DateArchiveService`: 12 s per outlet, longer for Știrile
+/// ProTV, whose list is read page by page and which can be narrowed to parts of its site), with a
 /// debounced re-rank off the main actor. Picking another day cancels everything in flight. Only
 /// the leads near the top are hydrated (real headline, photo, byline; 4 pages at once), and
 /// everything found is stored in the search index under the usual storage caps.
@@ -23,7 +24,13 @@ final class DateEditionModel {
     private(set) var stories: [RankedStory] = []
     private(set) var statuses: [NewsSource: SourceArchiveStatus] = [:]
     private(set) var counts: [NewsSource: Int] = [:]
-    private(set) var isLoading = false
+    /// What each outlet is reading right now ("pagina 10118").
+    private(set) var notes: [NewsSource: String] = [:]
+    /// Parts of the Știrile ProTV site; empty = every story of the day. Kept from day to day.
+    private(set) var subsites: Set<String> = []
+    /// Stories of the day in each part of that site.
+    private(set) var subsiteCounts: [String: Int] = [:]
+    private(set) var isLoading = false { didSet { reading.isOn = isLoading } }
     private(set) var isRanking = false
 
     /// Called with bylines found while hydrating (already persisted), so every card shows them.
@@ -43,31 +50,67 @@ final class DateEditionModel {
     private let store: ArticleStore?
     private let archive: DateArchiveService
     private let ranking = RankingService()
-    private let hydrator = ArticleHydrator()
+    private let hydrator: ArticleHydrator
     /// Leads hydrated per pass (the top of the page: hero, split, coverage, latest, sections).
     private static let hydrationDepth = 40
 
-    init(store: ArticleStore?, archive: DateArchiveService) {
+    init(store: ArticleStore?, archive: DateArchiveService, hydrator: ArticleHydrator = ArticleHydrator()) {
         self.store = store
         self.archive = archive
+        self.hydrator = hydrator
     }
 
     var today: CalendarDay { CalendarDay(containing: .now) }
     var canGoForward: Bool { day.map { $0 < today } ?? false }
     var totalCount: Int { counts.values.reduce(0, +) }
 
+    /// "Arhivă Știrile ProTV · 14 mai 2012 · pagina 10118 · 18 articole găsite", while a day is read.
+    var progressLine: String? {
+        guard let day, let source = ArchiveProgress.slowest(statuses, notes: notes) else { return nil }
+        return ArchiveProgress.line(source, on: day, note: notes[source], found: counts[source] ?? 0)
+    }
+
     func isHydrating(_ id: String) -> Bool { hydrating.contains(id) }
 
-    // MARK: App idle
+    // MARK: Hidden and asleep
 
+    @ObservationIgnored private let postponed = PostponedPages()
+    @ObservationIgnored private let reading = LongReading("Ediție pe dată")
+    /// No window can be seen.
+    @ObservationIgnored private var isHidden = false
+    /// The Mac sleeps.
     @ObservationIgnored private var isSuspended = false
-
-    /// The day's archives were still loading when the app went idle.
+    /// The day's archives were still loading when it fell asleep.
     @ObservationIgnored private var mustLoadAgain = false
+    /// Outlets the person stopped ("Oprește"): only "Reîncearcă" asks them again.
+    @ObservationIgnored private var stopped: Set<NewsSource> = []
+    /// The connection came back while the day was still loading.
+    @ObservationIgnored private var mustRetryFailed = false
 
-    /// App went idle: the day's archives and lead hydration stop at once (what is shown stays) and
-    /// go on when a window is visible again.
-    func suspendForIdle() {
+    /// No window can be seen. The day asked for is read on to its end; the pages that only complete
+    /// its cards wait.
+    func windowsHidden() {
+        isHidden = true
+        stopHydration()
+    }
+
+    func windowsShown() {
+        guard isHidden else { return }
+        isHidden = false
+        scheduleHydration()
+    }
+
+    private func stopHydration() {
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        postponed.pause()
+        hydrated.subtract(hydrating)
+        hydrating = []
+    }
+
+    /// The Mac goes to sleep: the day's archives stop at once (what is shown stays) and go on when
+    /// it wakes.
+    func suspend() {
         guard !isSuspended else { return }
         isSuspended = true
         if isLoading || !retryTasks.isEmpty {
@@ -77,18 +120,25 @@ final class DateEditionModel {
             for task in retryTasks.values { task.cancel() }
             retryTasks = [:]
         }
-        hydrationTask?.cancel()
-        hydrationTask = nil
-        hydrated.subtract(hydrating)
-        hydrating = []
+        stopHydration()
     }
 
-    func resumeAfterIdle() {
+    func resume() {
         guard isSuspended else { return }
         isSuspended = false
         if mustLoadAgain, let day { readArchives(day) }
         mustLoadAgain = false
         scheduleHydration()
+    }
+
+    /// Online again: the outlets that did not answer for the day on the page are asked once more.
+    func connectionReturned() {
+        guard !isSuspended else { return }
+        guard !isLoading else {
+            mustRetryFailed = true
+            return
+        }
+        for (source, status) in statuses where status.isFailure && !stopped.contains(source) { retry(source) }
     }
 
     // MARK: Choosing a day
@@ -120,6 +170,39 @@ final class DateEditionModel {
         select(day.adding(days: days))
     }
 
+    /// The same day in another year (28 February for a 29th that year does not have).
+    func select(year: Int) {
+        guard let day else { return }
+        if let target = day.inYear(year) { select(target) }
+    }
+
+    /// Parts of the Știrile ProTV site. The day is already here whole, so nothing is asked again.
+    func setSubsites(_ ids: Set<String>) {
+        guard ids != subsites else { return }
+        subsites = ids
+        scheduleHydration()
+    }
+
+    /// The day's stories, or those of the chosen parts of the Știrile ProTV site.
+    var shownStories: [RankedStory] {
+        subsites.isEmpty ? stories : stories.compactMap { $0.focused(onSubsites: subsites) }
+    }
+
+    /// "Oprește": what was found stays, and "Reîncearcă" goes on.
+    func stopReading() {
+        guard isLoading || !retryTasks.isEmpty else { return }
+        task?.cancel()
+        task = nil
+        for task in retryTasks.values { task.cancel() }
+        retryTasks = [:]
+        for (source, status) in statuses where status == .loading {
+            statuses[source] = .partial(counts[source] ?? 0)
+            stopped.insert(source)
+        }
+        notes = [:]
+        isLoading = false
+    }
+
     /// Back to the prompt.
     func clear() {
         cancelAll()
@@ -131,6 +214,9 @@ final class DateEditionModel {
         stories = []
         statuses = [:]
         counts = [:]
+        notes = [:]
+        subsites = []
+        subsiteCounts = [:]
         isLoading = false
     }
 
@@ -144,6 +230,7 @@ final class DateEditionModel {
         task = nil
         rankTask = nil
         hydrationTask = nil
+        postponed.clear()
         retryTasks = [:]
         hydrating = []
     }
@@ -154,6 +241,8 @@ final class DateEditionModel {
         articles = []
         stories = []
         counts = [:]
+        notes = [:]
+        subsiteCounts = [:]
         hydrated = []
         mustLoadAgain = false
         readArchives(day)
@@ -162,6 +251,8 @@ final class DateEditionModel {
     private func readArchives(_ day: CalendarDay) {
         let generation = generation
         statuses = Dictionary(uniqueKeysWithValues: NewsSource.allCases.map { ($0, SourceArchiveStatus.loading) })
+        stopped = []
+        mustRetryFailed = false
         isLoading = true
         task = Task { [weak self, store, archive] in
             // Tier 3: what this Mac already has for the day, at once.
@@ -174,25 +265,34 @@ final class DateEditionModel {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             let result = await archive.articles(on: day) { [weak self] update in
+                // What a stopped outlet still says ("nu a răspuns") is not news.
+                guard !Task.isCancelled else { return }
                 await self?.ingest(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             for (source, status) in result.statuses { self.statuses[source] = status }
+            self.notes = [:]
+            self.task = nil
             self.isLoading = false
-            self.ingest(result.articles, generation: generation)
+            self.ingest(result.articles, dropped: result.dropped, generation: generation)
             let found = result.articles
             Task { [store] in await store?.storeDayArchive(found) }
+            if self.mustRetryFailed { self.connectionReturned() }
         }
     }
 
     private func ingest(_ update: DateArchiveUpdate, generation: Int) {
         guard generation == self.generation else { return }
         statuses[update.source] = update.status
-        ingest(update.articles, generation: generation)
+        notes[update.source] = update.status == .loading ? update.note : nil
+        ingest(update.articles, dropped: update.dropped, generation: generation)
     }
 
-    private func ingest(_ batch: [Article], generation: Int) {
-        guard generation == self.generation, !batch.isEmpty else { return }
+    private func ingest(_ batch: [Article], dropped: Set<String> = [], generation: Int) {
+        guard generation == self.generation else { return }
+        let before = articles.count
+        if !dropped.isEmpty { articles.removeAll { dropped.contains($0.id) } }
+        guard !batch.isEmpty || articles.count != before else { return }
         articles = SearchMatcher.merge(local: articles, remote: batch)
         scheduleRank()
     }
@@ -202,13 +302,17 @@ final class DateEditionModel {
         guard let day else { return }
         let generation = generation
         statuses[source] = .loading
+        stopped.remove(source)
         retryTasks[source]?.cancel()
         retryTasks[source] = Task { [weak self, archive, store] in
-            let result = await archive.articles(on: day, sources: [source]) { [weak self] update in
+            let result = await archive.articles(on: day, sources: [source], isFresh: true) { [weak self] update in
+                // What a stopped outlet still says ("nu a răspuns") is not news.
+                guard !Task.isCancelled else { return }
                 await self?.ingest(update, generation: generation)
             }
-            guard let self, generation == self.generation else { return }
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
             if let status = result.statuses[source] { self.statuses[source] = status }
+            self.notes[source] = nil
             self.retryTasks[source] = nil
             await store?.storeDayArchive(result.articles)
         }
@@ -230,7 +334,9 @@ final class DateEditionModel {
             guard !Task.isCancelled, generation == self.generation else { return }
             self.articles = input
             self.stories = ranked
-            self.counts = Dictionary(grouping: DateEdition.articles(input, on: day), by: \.source).mapValues(\.count)
+            let ofDay = DateEdition.articles(input, on: day)
+            self.counts = Dictionary(grouping: ofDay, by: \.source).mapValues(\.count)
+            self.subsiteCounts = ProTVEcosystemRegistry.counts(in: ofDay)
             self.isRanking = false
             self.scheduleHydration()
         }
@@ -239,32 +345,40 @@ final class DateEditionModel {
     // MARK: Hydration of the leads on the page
 
     private func scheduleHydration() {
-        guard !isSuspended, hydrationTask == nil else { return }
+        guard !isSuspended, !isHidden else { return }
+        let generation = generation
+        postponed.start { [weak self] article in _ = await self?.read([article], isPatient: true, generation: generation) }
+        guard hydrationTask == nil else { return }
         // Headline, byline, thumbnail, and an exact time for leads whose date is unknown or only a
         // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
-        let candidates = stories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
+        let candidates = shownStories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
             !hydrated.contains(lead.id)
-                && (ArticleHydrator.needsHydration(lead, authors: true, images: true) || lead.effectiveDatePrecision <= .day)
+                && (ArticleHydrator.needsHydration(lead, authors: true, images: true) || ArticleHydrator.wantsExactTime(lead))
         }
         guard !candidates.isEmpty else { return }
         let ids = candidates.map(\.id)
         hydrated.formUnion(ids)
         hydrating.formUnion(ids)
-        let generation = generation
-        hydrationTask = Task { [weak self, hydrator, store] in
-            await hydrator.hydrate(candidates, authors: true, images: true, relevance: nil) { [weak self] result in
-                // The page was read: headline, exact date and byline ("none" included) are stored
-                // together (search index, feed cache, bylines).
-                let article = result.article
-                let stored = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
-                await self?.applyHydrated(article, authors: stored, generation: generation)
-            }
-            // A pause (app idle) already reset this batch's bookkeeping.
+        hydrationTask = Task { [weak self] in
+            let unread = await self?.read(candidates, isPatient: false, generation: generation)
+            // A pause (window hidden) already reset this batch's bookkeeping.
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             self.hydrating.subtract(ids)
             self.hydrationTask = nil
+            self.postponed.add(candidates.filter { unread?.postponed.contains($0.id) == true })
             // Leads that moved up while this batch ran.
             self.scheduleHydration()
+        }
+    }
+
+    /// Reads the pages of a few leads and applies what they say.
+    private func read(_ leads: [Article], isPatient: Bool, generation: Int) async -> UnreadPages {
+        await hydrator.hydrate(leads, authors: true, images: true, relevance: nil, isPatient: isPatient) { [weak self, store] result in
+            // The page was read: headline, exact date and byline ("none" included) are stored
+            // together (search index, feed cache, bylines).
+            let article = result.article
+            let stored = await store?.storeHydrated([article], pageAuthors: [article.id: result.pageAuthor]) ?? [:]
+            await self?.applyHydrated(article, authors: stored, generation: generation)
         }
     }
 

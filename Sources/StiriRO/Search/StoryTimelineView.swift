@@ -33,10 +33,17 @@ struct StoryTimelineView: View {
                 ScrollView { content.padding(24) }
             }
         }
-        .task(id: source) { await load() }
+        .task(id: question) { await load() }
         .onChange(of: orderState.wrappedValue) { _, order in
             if let timeline { self.timeline = StoryTimelineBuilder.reordered(timeline, to: order) }
         }
+    }
+
+    /// What the database is asked. A search with more stories than fit starts at its oldest or
+    /// newest one, so its order is part of the question.
+    private var question: [AnyHashable] {
+        if case .search = source { return [source, orderState.wrappedValue] }
+        return [source]
     }
 
     private var content: some View {
@@ -51,8 +58,8 @@ struct StoryTimelineView: View {
                     ForEach(timeline.days) { day in
                         TimelineDaySection(day: day, isLast: day.id == timeline.days.last?.id)
                     }
-                    if timeline.articleCount >= StoryTimelineBuilder.defaultLimit {
-                        Text("Se afișează cele mai recente \(StoryTimelineBuilder.defaultLimit) potriviri.")
+                    if timeline.isTruncated {
+                        Text(truncationNote)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -96,6 +103,12 @@ struct StoryTimelineView: View {
             .labelsHidden()
             .fixedSize()
         }
+    }
+
+    private var truncationNote: String {
+        let count = RomanianCount.format(StoryTimelineBuilder.defaultLimit, one: "articol", many: "articole")
+        guard case .search = source else { return "Se afișează cele \(count) cele mai apropiate în timp de acesta." }
+        return "Se afișează cele mai \(orderState.wrappedValue == .oldestFirst ? "vechi" : "recente") \(count)."
     }
 
     private func load() async {
@@ -143,7 +156,7 @@ private struct TimelineDaySection: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(EditorialDate.longDay(day.day))
                         .font(.headline)
-                    Text(day.articleCount == 1 ? "1 articol" : "\(day.articleCount) articole")
+                    Text(RomanianCount.format(day.articleCount, one: "articol", many: "articole"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -164,7 +177,8 @@ private struct TimelineClusterCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(cluster.articles) { article in
                 HStack(alignment: .top, spacing: 10) {
-                    Text(EditorialDate.clock(article.publishedAt))
+                    // Some archives only know the day: an estimate is never printed as a time.
+                    Text(article.effectiveDatePrecision > .day ? EditorialDate.clock(article.publishedAt) : "–")
                         .font(.callout.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(article.id == cluster.lead.id ? Theme.accent : Color.secondary)
@@ -172,7 +186,7 @@ private struct TimelineClusterCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             SourceMark(source: article.source, size: 14)
-                            Text(article.source.displayName).font(.caption.weight(.semibold))
+                            Text(article.outletLabel).font(.caption.weight(.semibold))
                             if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
                                 Text("·").font(.caption).foregroundStyle(.secondary)
                                 AuthorLink(name: author).font(.caption).foregroundStyle(.secondary).lineLimit(1)

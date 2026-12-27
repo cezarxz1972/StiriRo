@@ -54,12 +54,14 @@ private struct BriefingDayNavigator: View {
                 .labelStyle(.iconOnly)
                 .help("Alege o zi din calendar")
                 .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
-                    EditionCalendar(day: briefing.day) { day in
+                    EditionCalendar(day: briefing.day, onPick: { day in
                         calendarShownState.wrappedValue = false
                         briefing.select(day)
-                    }
+                    }, onYear: { briefing.select($0) })
                     .padding(12)
                 }
+
+            YearMenu(day: briefing.day) { briefing.select(year: $0) }
 
             Button("Ziua următoare", systemImage: "chevron.right") { briefing.step(by: 1) }
                 .labelStyle(.iconOnly)
@@ -103,6 +105,9 @@ struct BriefingSourceStrip: View {
 
                 ForEach(model.briefingSources) { source in
                     BriefingSourceChip(source: source)
+                    if source == .protv, briefing.selection.isPicked(.protv) {
+                        SubsiteMenu(selection: briefing.selection.subsites, counts: briefing.subsiteCounts) { briefing.setSubsites($0) }
+                    }
                 }
 
                 if !briefing.selection.isAll {
@@ -172,7 +177,7 @@ private struct BriefingSourceChip: View {
         switch briefing.statuses[source] {
         case .loading:
             Spinner(.mini)
-        case .failed, .partial:
+        case .failed, .partial, .refused:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(isPicked ? Color.white : Color.orange)
@@ -195,6 +200,7 @@ private struct BriefingSourceChip: View {
         case .loading: "\(name): se încarcă arhiva"
         case .partial(let count): "\(name): doar \(count) știri încărcate, timpul a expirat"
         case .failed: "\(name): arhiva nu a răspuns"
+        case .refused(let reason, _): "\(name): \(reason)"
         case .unavailable(let reason): "\(name): \(reason)"
         case .found, .empty, nil: name
         }
@@ -219,6 +225,8 @@ struct BriefingArchiveNotice: View {
                     .fontWeight(.semibold)
             }
             .font(.callout)
+        } else if let line = briefing.progressLine {
+            ArchiveProgressStrip(line: line, onStop: briefing.stopReading)
         } else if briefing.isLoadingArchives, !briefing.briefing.isEmpty {
             HStack(spacing: 8) {
                 Spinner(.mini)
@@ -257,11 +265,9 @@ struct BriefingActionBar: View {
     @ViewBuilder
     private var actions: some View {
         let isEmpty = model.briefing.briefing.isEmpty
-        Button("Copiază briefing (MD)", systemImage: "doc.on.doc") { model.copyBriefing() }
+        Button("Copiază", systemImage: "doc.on.doc") { model.copyBriefing() }
             .disabled(isEmpty)
             .help("Copiază briefingul afișat ca Markdown")
-        Button("Exportă Markdown (.md)", systemImage: "square.and.arrow.down") { model.exportBriefing() }
-            .disabled(isEmpty)
-            .help("Salvează briefingul afișat ca fișier .md")
+        ExportMenu(isEmpty: isEmpty, help: "Salvează briefingul afișat: CSV (Excel), HTML / PDF sau Markdown") { model.exportBriefing($0) }
     }
 }

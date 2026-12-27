@@ -71,6 +71,35 @@ struct SelectToggleButton: View {
     }
 }
 
+/// "Exportă": everything the page shows, in one step (a selection has its own bar).
+struct ExportMenu: View {
+    let isEmpty: Bool
+    let help: String
+    let export: (PressReviewExporter.Format) -> Void
+
+    var body: some View {
+        Menu("Exportă", systemImage: "square.and.arrow.up") {
+            ForEach(PressReviewExporter.Format.allCases) { format in
+                Button(format.label, systemImage: format.symbol) { export(format) }
+            }
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .disabled(isEmpty)
+        .help(help)
+    }
+}
+
+extension PressReviewExporter.Format {
+    var symbol: String {
+        switch self {
+        case .csv: "tablecells"
+        case .html: "doc.richtext"
+        case .markdown: "doc.plaintext"
+        }
+    }
+}
+
 /// Crisp round checkbox drawn over a selectable card or row.
 struct SelectionCheckmark: View {
     let isSelected: Bool
@@ -107,7 +136,7 @@ struct SelectionBar: View {
             }
             Divider().frame(height: 18)
             ForEach(PressReviewExporter.Format.allCases) { format in
-                Button(format.label, systemImage: symbol(format)) {
+                Button(format.label, systemImage: format.symbol) {
                     model.exportPressReview(format, articles: selection.articles)
                 }
                 .disabled(selection.count == 0)
@@ -128,14 +157,6 @@ struct SelectionBar: View {
         .glassSurface(in: .capsule)
         .padding(.bottom, 18)
         .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-
-    private func symbol(_ format: PressReviewExporter.Format) -> String {
-        switch format {
-        case .csv: "tablecells"
-        case .html: "doc.richtext"
-        case .markdown: "doc.plaintext"
-        }
     }
 }
 

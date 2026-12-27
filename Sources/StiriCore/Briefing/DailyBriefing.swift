@@ -35,6 +35,12 @@ public enum BriefingPeriod: String, CaseIterable, Sendable, Identifiable, Hashab
         case .allDay: return day.start..<day.nextStart
         }
     }
+
+    /// Whether an article belongs to this half of `day`. One that has only a day (the archives of
+    /// 2008-2010 print no hour) belongs to both halves: which one is not known.
+    public func covers(_ article: Article, on day: CalendarDay) -> Bool {
+        article.effectiveDatePrecision == .day ? day.contains(article.publishedAt) : window(on: day).contains(article.publishedAt)
+    }
 }
 
 /// Editorial domains of the briefing, in page order.
@@ -169,13 +175,13 @@ public struct DailyBriefing: Hashable, Sendable {
         return "Astăzi, " + day.title.dropLast(5)
     }
 
-    /// "Observator · Seara · 12 știri" or "Toate sursele (6) · Toată ziua · 24 subiecte".
+    /// "Observator · Seara · 12 știri" or "Toate sursele (6) · Toată ziua · 24 de subiecte".
     public var subtitle: String { "\(scope.title) · \(period.label) · \(countText)" }
 
     /// One outlet publishes articles; several outlets cover subjects.
     private var countText: String {
-        if scope.sources.count == 1 { return storyCount == 1 ? "1 știre" : "\(storyCount) știri" }
-        return storyCount == 1 ? "1 subiect" : "\(storyCount) subiecte"
+        if scope.sources.count == 1 { return RomanianCount.format(storyCount, one: "știre", many: "știri") }
+        return RomanianCount.format(storyCount, one: "subiect", many: "subiecte")
     }
 
     /// Clean Markdown for notes, mail or Slack.
@@ -222,19 +228,21 @@ public struct DailyBriefingBuilder: Sendable {
     /// - Parameters:
     ///   - targetDate: any moment of the wanted Bucharest day.
     ///   - selectedSourceIDs: raw ids of the wanted outlets; nil = all of `availableSources`.
+    ///   - subsites: the wanted parts of the Știrile ProTV site; empty = all of it. A chosen part is
+    ///     shown whole, its soft news included.
     ///   - availableSources: the outlets the user has enabled.
     public func build(
         stories: [RankedStory],
         targetDate: Date = .now,
         period: BriefingPeriod,
         selectedSourceIDs: Set<String>? = nil,
+        subsites: Set<String> = [],
         availableSources: [NewsSource] = NewsSource.allCases,
         hideClickbait: Bool = false,
         now: Date = .now
     ) -> DailyBriefing {
         let day = CalendarDay(containing: targetDate)
-        let window = period.window(on: day)
-        let scope = BriefingScope(selection: BriefingSourceSelection(sourceIDs: selectedSourceIDs), available: availableSources)
+        let scope = BriefingScope(selection: BriefingSourceSelection(sourceIDs: selectedSourceIDs, subsites: subsites), available: availableSources)
         let selected = Set(scope.sources), available = Set(availableSources)
         // One outlet has the page to itself, so it gets twice the lines.
         let depth = scope.sources.count == 1 ? 2 : 1
@@ -245,7 +253,10 @@ public struct DailyBriefingBuilder: Sendable {
         var seenArticles = Set<String>()
         for story in stories {
             let inWindow = story.allArticles.filter { article in
-                window.contains(article.publishedAt) && available.contains(article.source) && !SoftNewsClassifier.isSoft(article)
+                let isChosenPart = !scope.subsites.isEmpty && article.source == .protv
+                if isChosenPart, !ProTVEcosystemRegistry.contains(article.url, in: scope.subsites) { return false }
+                return period.covers(article, on: day) && available.contains(article.source)
+                    && (isChosenPart || !SoftNewsClassifier.isSoft(article))
                     && !(hideClickbait && EditorialQualityAnalyzer.isLikelyClickbait(article))
             }
             // A story split across two clusters must not appear (or count) twice.

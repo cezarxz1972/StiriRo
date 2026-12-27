@@ -31,12 +31,21 @@ public struct HTTPClient: Sendable {
     public static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"
 
+    /// "404 Not Found" or "410 Gone": the page is no longer there, however often it is asked for.
+    public static func isGone(_ error: any Error) -> Bool {
+        guard case HTTPError.status(let code) = error else { return false }
+        return code == 404 || code == 410
+    }
+
     private let session: URLSession
 
     private let gate: SiteGate
+    private let isHurried: Bool
 
-    public init(timeout: TimeInterval = 15, gate: SiteGate = .shared) {
+    /// - Parameter isHurried: for what the person has just opened: it does not queue behind pages read ahead.
+    public init(timeout: TimeInterval = 15, gate: SiteGate = .shared, isHurried: Bool = false) {
         self.gate = gate
+        self.isHurried = isHurried
         session = SessionPool.shared.session(timeout: timeout)
     }
 
@@ -146,19 +155,30 @@ public struct HTTPClient: Sendable {
 
     private func waitForTurn(_ url: URL, forced: Bool = false) async throws {
         guard await gate.admits(url, forced: forced) else { throw HTTPError.browserCheck }
-        let pause = await gate.reserveSlot(url)
-        if pause > 0 { try await Task.sleep(for: .seconds(pause)) }
+        try Task.checkCancellation()
+        let pause = await gate.reserveSlot(url, isHurried: isHurried)
+        if pause > 0 {
+            do {
+                try await Task.sleep(for: .seconds(pause))
+            } catch {
+                await gate.releaseSlot(url)
+                throw error
+            }
+        }
+        await gate.recordRequest(url)
     }
 
     private func checked(_ response: URLResponse, from url: URL) async throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
         if SiteGate.isBrowserCheck(http) {
-            await gate.recordBrowserCheck(url)
+            await gate.recordBrowserCheck(url, isRateLimit: http.statusCode == 429)
             throw HTTPError.browserCheck
         }
         if http.statusCode < 400 { await gate.recordAnswer(url) }
         return http
     }
+
+    public func refusal(for url: URL) async -> String? { await gate.refusal(for: url) }
 
     public func get(_ url: URL, validators: HTTPValidators? = nil, policy: FetchPolicy = .standard) async throws -> Response {
         let request = Self.request(for: url, validators: validators, policy: policy)

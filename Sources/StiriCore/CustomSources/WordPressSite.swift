@@ -64,6 +64,11 @@ public struct WordPressSite: Sendable, Equatable {
         posts("author=\(authorID)&per_page=\(perPage)&page=\(max(1, page))&orderby=date&order=desc" + Self.window(period))
     }
 
+    /// Everything published in a period, newest first.
+    public func periodURL(_ period: ArchiveDateFilter, page: Int, perPage: Int = 100) -> URL? {
+        posts("per_page=\(perPage)&page=\(max(1, page))&orderby=date&order=desc" + Self.window(period))
+    }
+
     /// Posts of one Bucharest day (site-local time window, padded by 3 h like HotNews).
     public func dayURL(_ day: CalendarDay, page: Int, perPage: Int = 100) -> URL? {
         let after = DateArchiveProvider.localStamp(day.start.addingTimeInterval(-3 * 3600))

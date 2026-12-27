@@ -44,4 +44,14 @@ extension RankedStory {
         let others = allArticles.filter { $0.id != match.id }
         return RankedStory(lead: match, related: others, breakdown: breakdown, homepageRank: homepageRank)
     }
+
+    /// The same story led by an article from the chosen parts of the Știrile ProTV site; nil when
+    /// none of them wrote about it. Other outlets stay as its coverage.
+    public func focused(onSubsites ids: Set<String>) -> RankedStory? {
+        guard !ids.isEmpty else { return self }
+        let isChosen = { (article: Article) in article.source == .protv && ProTVEcosystemRegistry.contains(article.url, in: ids) }
+        if isChosen(lead) { return self }
+        guard let match = related.first(where: isChosen) else { return nil }
+        return RankedStory(lead: match, related: allArticles.filter { $0.id != match.id }, breakdown: breakdown, homepageRank: homepageRank)
+    }
 }

@@ -8,8 +8,7 @@ public enum ArchiveDateFilter: Hashable, Sendable {
     /// Both days included; a single day has `from == to`.
     case customRange(from: CalendarDay, to: CalendarDay)
 
-    /// The first year any outlet's public archive reaches (Digi24, Observator and Știrile ProTV
-    /// topics go back to 2014, Știrile ProTV sitemaps to 2017).
+    /// The first year any outlet's public archive reaches (Știrile ProTV: 28 July 2008).
     public static let earliestYear = 2008
 
     public var firstDay: CalendarDay? {
@@ -73,10 +72,28 @@ public enum ArchiveDateFilter: Hashable, Sendable {
         }
     }
 
+    /// `label` as a heading: "Decembrie 2014" for a whole month, "Anul 2014", "14 August 2023".
+    public var title: String {
+        switch self {
+        case .allTime: return "Oricând"
+        case .year(let year): return "Anul \(year)"
+        case .customRange(let from, let to):
+            let first = min(from, to), last = max(from, to)
+            if first == last { return first.title }
+            guard first.day == 1, last == first.lastOfMonth else { return label }
+            return CalendarDay.monthTitle(year: first.year, month: first.month)
+        }
+    }
+
     /// The years offered next to "Oricând", newest first.
     public static func recentYears(now: Date = .now, count: Int = 5) -> [Int] {
         let year = CalendarDay(containing: now).year
         return (0..<count).map { year - $0 }
+    }
+
+    /// Every year with news, newest first.
+    public static func years(now: Date = .now) -> [Int] {
+        Array((earliestYear...max(earliestYear, CalendarDay(containing: now).year)).reversed())
     }
 
     /// Every other year down to `earliestYear` ("Alt an…").

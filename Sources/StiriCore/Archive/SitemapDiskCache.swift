@@ -70,7 +70,7 @@ public actor SitemapDiskCache {
                 guard let inflated = Gzip.decompress(data) else { return nil }
                 data = inflated
             }
-            let entries = SitemapParser.entries(data)
+            let entries = SitemapParser.entries(data, of: url)
             guard !entries.isEmpty else { return nil }
             if let file { write(encode(entries), validators: validators, readAt: now, to: file) }
             return (entries.filter(wanted), file != nil)
@@ -88,7 +88,9 @@ public actor SitemapDiskCache {
     static func fileName(_ url: URL) -> String {
         // FNV-1a: stable across launches, unlike Hasher.
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in url.absoluteString.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        // Files kept before Kanal D's dates were checked are not read again.
+        let name = KanalDDates.isListed(url) ? url.absoluteString + "#2" : url.absoluteString
+        for byte in name.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
         return String(hash, radix: 16) + ".sitemap"
     }
 

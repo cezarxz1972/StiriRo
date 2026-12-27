@@ -71,7 +71,7 @@ public enum AlertDelivery: Hashable, Sendable {
 
     /// "5 știri noi pe subiectele tale".
     public static func summaryTitle(count: Int) -> String {
-        count == 1 ? "O știre nouă pe subiectele tale" : "\(count) știri noi pe subiectele tale"
+        count == 1 ? "O știre nouă pe subiectele tale" : RomanianCount.format(count, one: "știre nouă", many: "știri noi") + " pe subiectele tale"
     }
 }
 

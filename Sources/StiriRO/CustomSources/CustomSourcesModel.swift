@@ -177,6 +177,19 @@ final class CustomSourcesModel {
         onChange?([], [])
     }
 
+    /// Keeps a downloaded logo. The source is read again first: during the download it may have
+    /// been renamed or switched off, and one that was deleted must not come back.
+    private func saveLogo(of updated: CustomSource) {
+        guard var current = sources.first(where: { $0.id == updated.id }) else {
+            logos.remove(updated.logoFilename)
+            return
+        }
+        current.logoURL = updated.logoURL
+        current.logoFilename = updated.logoFilename
+        current.accentHex = updated.accentHex
+        save(current, activeSetChanged: false)
+    }
+
     /// "Actualizează logo": rediscovers candidates from the homepage and feed.
     func refreshLogo(_ source: CustomSource) async {
         guard !refreshingLogos.contains(source.id) else { return }
@@ -188,7 +201,7 @@ final class CustomSourcesModel {
             show("Nu am găsit un logo mai bun pentru „\(source.name)”.")
             return
         }
-        save(updated, activeSetChanged: false)
+        saveLogo(of: updated)
         show("Logo actualizat pentru „\(source.name)”.")
     }
 
@@ -201,7 +214,7 @@ final class CustomSourcesModel {
             let candidates = await discovery.logoCandidates(for: source)
             return await self?.attachLogo(to: source, candidates: candidates) ?? source
         }
-        for source in updated where source.logoFilename != nil { save(source, activeSetChanged: false) }
+        for source in updated where source.logoFilename != nil { saveLogo(of: source) }
     }
 
     // MARK: Delete
@@ -244,7 +257,7 @@ final class CustomSourcesModel {
         let existing = Set(sources.map { FeedDiscovery.canonicalKey($0.feedURL) })
         let plan = OPMLCodec.plan(feeds, existingKeys: existing)
         var summary = OPMLImportSummary(duplicates: plan.duplicates)
-        show("Se importă \(plan.new.count) surse…", sticky: true)
+        show("Se importă \(RomanianCount.format(plan.new.count, one: "sursă", many: "surse"))…", sticky: true)
         let discovery = discovery
         // Discovery (feed + homepage + logo candidates) runs at most 4 at a time.
         let found = await AsyncLimiter.map(plan.new, limit: FeedService.customConcurrency) { feed in
@@ -281,7 +294,7 @@ final class CustomSourcesModel {
             await self?.attachLogo(to: source, candidates: candidates[source.feedURL] ?? []) ?? source
         }
         for (original, updated) in zip(added, withLogos) where updated != original {
-            save(updated, activeSetChanged: false)
+            saveLogo(of: updated)
         }
         await reloadCounts()
     }

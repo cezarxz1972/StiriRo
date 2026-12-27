@@ -141,7 +141,12 @@ extension ArchiveSearchService {
                     var local = start
                     for count in 1...maxPages {
                         if Task.isCancelled { break }
-                        var step = await self.step(source: source, query: query, cursor: local.status(source).cursor, deep: deep, hints: hints)
+                        let current = local
+                        var step = await PacedFetcher.$onWait.withValue({ _, until in
+                            var status = current.status(source)
+                            status.note = ArchiveProgress.waiting(until: until)
+                            await onUpdate(ArchiveHarvestUpdate(source: source, articles: [], status: status))
+                        }) { await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints) }
                         // One slow answer does not end a long reading.
                         if step.state == .failed(Self.noAnswer), count > 1, !Task.isCancelled {
                             try? await Task.sleep(for: .seconds(2))

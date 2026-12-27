@@ -56,6 +56,19 @@ public actor TitleArchive {
         // Only the words' places are kept, not a second copy of the text.
         try database.execute("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, content='', detail=none, columnsize=0)")
         try database.execute("CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID")
+        try Self.recheckKanalD(database)
+    }
+
+    /// Kanal D's stories were once dated by their last edit (`KanalDDates`): those dates are set
+    /// aside and its few files are read again. Done once.
+    private static func recheckKanalD(_ database: SQLiteDatabase) throws {
+        let done = try database.query("SELECT 1 FROM progress WHERE key = 'kanald-dates'") { $0.double(0) }
+        guard done.isEmpty, let number = sources.firstIndex(of: .kanald) else { return }
+        try database.transaction {
+            try database.execute("UPDATE stories SET precise = 0 WHERE source = ? AND precise = 1", [.integer(Int64(number))])
+            try database.execute("DELETE FROM progress WHERE key LIKE 'sitemap-kanald-%'")
+            try database.execute("INSERT INTO progress (key, value, at) VALUES ('kanald-dates', '1', 0)")
+        }
     }
 
     // MARK: Search
@@ -82,7 +95,7 @@ public actor TitleArchive {
         }
         let rows = try? database.query("SELECT source, published, precise, address, title FROM stories WHERE \(condition) ORDER BY published DESC LIMIT \(limit)", values) { row -> Article? in
             guard let source = Self.sources[safe: Int(row.double(0))], let address = row.text(3),
-                  let url = URL(string: address.hasPrefix("/") ? Self.base(source) + address : address) else { return nil }
+                  let url = URL(string: address.hasPrefix("/") ? Self.base(source) + address : address), !DateArchiveProvider.isDigi24Show(url) else { return nil }
             let title = row.text(4).flatMap { $0.isEmpty ? nil : $0 } ?? SitemapParser.title(fromSlug: url)
             return ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
                                                 published: Date(timeIntervalSince1970: row.double(1)), author: nil, source: source,
@@ -195,7 +208,7 @@ public actor TitleArchive {
     }
 
     /// The same with the outlet's own host ("www." included), for opening.
-    private static func base(_ source: NewsSource) -> String {
+    static func base(_ source: NewsSource) -> String {
         "https://" + (source.homepageURL.host() ?? "")
     }
 

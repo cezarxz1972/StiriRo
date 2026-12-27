@@ -29,8 +29,11 @@ public enum PageMetadataParser {
         metadata.summary = ProTVArchiveService.isVideoPage(url) ? nil : tags.value("og:description") ?? tags.value("description")
         let published = tags.value("article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
             ?? printedLabel(head) ?? jsonLDDate(head, "\"uploadDate\"")
-        metadata.publishedAt = published.flatMap(parseDate)
-        if metadata.publishedAt != nil { metadata.publishedPrecision = published.map(precision(of:)) }
+        if let published, let date = parseDate(published),
+           let verified = ProTVArchiveService.settled(VerifiedDate(date: date, precision: precision(of: published)), of: url) {
+            metadata.publishedAt = verified.date
+            metadata.publishedPrecision = verified.precision
+        }
         metadata.modifiedAt = (tags.value("article:modified_time") ?? tags.value("og:updated_time") ?? jsonLDDate(head, "\"dateModified\""))
             .flatMap(parseDate)
         // Never a store badge, logo or placeholder as the thumbnail.
@@ -126,6 +129,15 @@ public struct HydrationResult: Sendable {
     public var pageAuthor: String?
 }
 
+/// Rows whose page was not read.
+public struct UnreadPages: Sendable, Equatable {
+    /// The page did not load.
+    public var failed: Set<String> = []
+    /// Never asked for: its site allows only so many pages in a few minutes.
+    public var postponed: Set<String> = []
+    public var all: Set<String> { failed.union(postponed) }
+}
+
 /// Fills in what listings lack, for the rows on screen: the real headline of a sitemap entry
 /// (whose title came from its URL slug), its exact publication date (a listing card that printed
 /// none is `.unknown` and is never shown as "chiar acum"), summary, a real thumbnail (store
@@ -136,19 +148,30 @@ public actor ArticleHydrator {
     private let client: any HTTPFetching
     private let maxConcurrent: Int
     private let perArticleTimeout: Duration
+    /// Keeps the pace: of sites that ask for patience (stirileprotv.ro), or of every site.
+    private let pacer: PacedFetcher?
+    private let pacesEverySite: Bool
     private var attempted: Set<String> = []
 
-    public init(client: any HTTPFetching = HTTPClient(timeout: 6), maxConcurrent: Int = 4, perArticleTimeout: Duration = .seconds(6)) {
+    public init(client: any HTTPFetching = HTTPClient(timeout: 6), maxConcurrent: Int = 4, perArticleTimeout: Duration = .seconds(6),
+                pacer: PacedFetcher? = nil, pacesEverySite: Bool = false) {
         self.client = client
         self.maxConcurrent = max(1, maxConcurrent)
         self.perArticleTimeout = perArticleTimeout
+        self.pacer = pacer
+        self.pacesEverySite = pacesEverySite
     }
 
     /// Whether a row still needs its page read: slug headline, no verified date, no byline
     /// (when wanted), or no / a non-editorial thumbnail (when wanted).
     public static func needsHydration(_ article: Article, authors: Bool, images: Bool = false) -> Bool {
-        article.isPlaceholderTitle || !article.hasVerifiedDate || (authors && article.author == nil)
+        article.isPlaceholderTitle || !article.hasVerifiedDate || (authors && article.author == nil && !ProTVArchiveService.isUnsigned(article))
             || (article.imageURL.map(PromoImageFilter.isPromo) ?? images)
+    }
+
+    /// Whether its page may say at what time a story appeared, when only the day is known.
+    public static func wantsExactTime(_ article: Article) -> Bool {
+        article.effectiveDatePrecision <= .day && !(article.source == .protv && article.hasVerifiedDate && article.publishedAt < ProTVArchiveService.firstExactDay.start)
     }
 
     /// Reads the pages of `articles` (in order), delivering each improved copy as soon as it is known.
@@ -162,45 +185,62 @@ public actor ArticleHydrator {
     /// Reads the pages of `articles` in order (4 at once, 6 s each). Without `relevance`, only rows
     /// that `needsHydration`; with it, every given row is read once for that query and the result
     /// says whether the article really mentions it (search false-positive eviction).
-    /// Returns the ids whose page did not load (they may be asked for again).
+    /// - Parameter isPatient: also reads pages the site only gives after a long wait. Otherwise they
+    ///   are left out: rows wait for no one, and opening the article reads its page anyway.
+    /// Returns the rows whose page was not read; the postponed ones may be asked for again.
     @discardableResult
-    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?,
-                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async -> Set<String> {
+    public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?, isPatient: Bool = false,
+                        onResult: @escaping @Sendable (HydrationResult) async -> Void) async -> UnreadPages {
         let key = relevance.map { "|" + SearchMatcher.terms($0.text).joined(separator: " ") + "|\($0.mode)" } ?? ""
         var seen = Set<String>()
         let queue = articles.filter { article in
             (relevance != nil || Self.needsHydration(article, authors: authors, images: images))
                 && !attempted.contains(article.id + key) && seen.insert(article.id).inserted
         }
-        guard !queue.isEmpty else { return [] }
+        guard !queue.isEmpty else { return UnreadPages() }
         for article in queue { attempted.insert(article.id + key) }
-        let client = client, timeout = perArticleTimeout
-        var unread = Set(queue.map(\.id))
-        await withTaskGroup(of: (String, HydrationResult?).self) { group in
-            var iterator = queue.makeIterator()
+        let client = client, timeout = perArticleTimeout, pacer = pacer, pacesEverySite = pacesEverySite
+        // Pages of a slow site come last: they must not hold up the others.
+        let slow = pacer == nil ? [] : queue.filter { PacedFetcher.isSlow($0.url) }
+        let ordered = slow.isEmpty ? queue : queue.filter { !PacedFetcher.isSlow($0.url) } + slow
+        var unread = Set(queue.map(\.id)), postponed = Set<String>()
+        enum Page: Sendable {
+            case read(HydrationResult)
+            case failed
+            case postponed
+        }
+        await withTaskGroup(of: (String, Page).self) { group in
+            var iterator = ordered.makeIterator()
             func addNext() {
                 guard let article = iterator.next() else { return }
                 group.addTask {
-                    guard !Task.isCancelled else { return (article.id, nil) }
+                    guard !Task.isCancelled else { return (article.id, .failed) }
+                    if let pacer, pacesEverySite || PacedFetcher.isSlow(article.url) {
+                        let turn: Void? = try? await pacer.waitForTurn(article.url, spare: PacedFetcher.courtesy, patience: isPatient ? .infinity : 5)
+                        guard turn != nil else { return (article.id, .postponed) }
+                    }
                     let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
-                    guard let data = data ?? nil, !data.isEmpty else { return (article.id, nil) }
+                    guard let data = data ?? nil, !data.isEmpty else { return (article.id, .failed) }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-                    return (article.id, Self.result(html: html, for: article, relevance: relevance))
+                    return (article.id, .read(Self.result(html: html, for: article, relevance: relevance)))
                 }
             }
             for _ in 0..<maxConcurrent { addNext() }
-            while let (id, result) = await group.next() {
-                if let result {
+            while let (id, page) = await group.next() {
+                switch page {
+                case .read(let result):
                     unread.remove(id)
                     await onResult(result)
+                case .postponed: postponed.insert(id)
+                case .failed: break
                 }
                 if Task.isCancelled { group.cancelAll(); break }
                 addNext()
             }
         }
-        // Pages a cancelled pass never read are read next time.
-        if Task.isCancelled { attempted.subtract(unread.map { $0 + key }) }
-        return unread
+        // Pages never asked for, or not read by a cancelled pass, are read next time.
+        attempted.subtract((Task.isCancelled ? unread : postponed).map { $0 + key })
+        return UnreadPages(failed: unread.subtracting(postponed), postponed: postponed)
     }
 
     /// Applies one fetched page to its row (and checks relevance when asked). Pure; tests use it.
@@ -242,7 +282,7 @@ public actor ArticleHydrator {
             } else if CalendarDay(containing: exact) <= CalendarDay(containing: article.publishedAt),
                       pagePrecision >= article.effectiveDatePrecision || article.effectiveDatePrecision == .day {
                 published = exact
-                precision = max(pagePrecision, .minute)
+                precision = pagePrecision
             }
         }
         let currentImage = article.imageURL.flatMap { PromoImageFilter.isPromo($0) ? nil : $0 }
@@ -255,7 +295,8 @@ public actor ArticleHydrator {
             author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
             contentUpdatedAt: article.contentUpdatedAt, datePrecision: precision, bodyUpdatedAt: article.bodyUpdatedAt,
             outletUpdatedAt: article.outletUpdatedAt, hasVideo: article.hasVideo, videoDuration: article.videoDuration,
-            videoURL: article.videoURL).withOutletUpdate(metadata.modifiedAt).withVideo(metadata.video)
+            videoURL: article.videoURL, archivedCopyURL: article.archivedCopyURL).withOutletUpdate(metadata.modifiedAt).withVideo(metadata.video)
+        updated.taggedPerson = article.taggedPerson
         updated = updated.withAuthor(metadata.author)
         return updated
     }

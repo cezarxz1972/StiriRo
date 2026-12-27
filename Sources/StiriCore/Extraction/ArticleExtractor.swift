@@ -18,16 +18,24 @@ public enum ArticleExtractor {
             try? document.select("h1").first()?.text(),
         ]).map { ProTVArchiveService.headline($0, of: url) } ?? fallbackTitle
 
-        let leadImage = (meta(document, "og:image") ?? structured.image).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL }
+        let shared = meta(document, "og:image")
+        // The first real picture; the outlet's own card or logo only when it is not that.
+        var leadImage = [shared, meta(document, "twitter:image"), structured.image].lazy.compactMap { $0 }
+            .compactMap { ThumbnailExtractor.resolve($0, base: url) }.first
+            ?? shared.flatMap { URL(string: $0, relativeTo: url)?.absoluteURL }.flatMap { PromoImageFilter.isOutletCard($0) ? nil : $0 }
         // JSON-LD → meta → HTML byline; a named journalist beats a desk byline.
         let author = AuthorExtractor.author(document: document, url: url, structuredAuthor: structured.author)
-        let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap(PageMetadataParser.parseDate)
+        let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap { stamp in
+            PageMetadataParser.parseDate(stamp).flatMap { ProTVArchiveService.settled(VerifiedDate(date: $0, precision: PageMetadataParser.precision(of: stamp)), of: url) }
+        }
 
         // Lead paragraph lives outside the body container on some sites.
         let leadText = firstNonEmpty(rules.lead.map { try? document.select($0).first()?.text() })
 
         // Videos first: junk removal below strips iframes and <video> tags.
         let video = VideoDetector.detect(in: document, baseURL: url).flatMap { VideoURLNormalizer.sanitized($0, base: url) }
+
+        if leadImage == nil { leadImage = video?.posterURL.flatMap { PromoImageFilter.isOutletCard($0) ? nil : $0 } }
 
         // Social posts and info boxes become placeholders the junk pass does not touch.
         EmbedExtractor.markEmbeds(in: document, baseURL: url, mainVideo: video)
@@ -40,16 +48,18 @@ public enum ArticleExtractor {
         var blocks: [ArticleBlock] = []
         var method = ExtractionMethod.sourceRules
         var found = false
+        var short: [ArticleBlock] = []
         for selector in rules.body {
             if let element = try? document.select(selector).first() {
                 let candidate = BlockWalker.blocks(from: element, baseURL: url)
                 // An outlet's own container is trusted with a short story; `article` / `main` are guesses.
                 let isGeneric = ["article", "main"].contains(selector)
-                if isSubstantial(candidate) || (!isGeneric && isShortStory(candidate)) {
+                if isSubstantial(candidate) || (!isGeneric && isShortStory(candidate, lead: leadText, hasVideo: video != nil)) {
                     blocks = candidate
                     found = true
                     break
                 }
+                if !isGeneric, short.isEmpty { short = candidate }
             }
         }
         if !found, let body = structured.articleBody, body.count > 200 {
@@ -65,6 +75,12 @@ public enum ArticleExtractor {
             blocks = BlockWalker.blocks(from: element, baseURL: url)
             method = .readability
             found = isSubstantial(blocks)
+        }
+        // A sentence or two is all the outlet wrote: still more than the summary, which is cut short.
+        if !found, words(short) >= max(8, fallbackSummary.split(whereSeparator: \.isWhitespace).count) {
+            blocks = short
+            method = .sourceRules
+            found = true
         }
         if !found {
             var summary = summaryOnly(title: title, summary: fallbackSummary, image: leadImage, author: author, date: published)
@@ -96,7 +112,8 @@ public enum ArticleExtractor {
         return ExtractedArticle(
             title: title,
             author: author,
-            publishedAt: published,
+            publishedAt: published?.date,
+            publishedPrecision: published?.precision,
             leadImageURL: leadImage,
             blocks: blocks,
             gallery: gallery,
@@ -108,16 +125,21 @@ public enum ArticleExtractor {
     // MARK: - Helpers
 
     private static func summaryOnly(
-        title: String, summary: String, image: URL? = nil, author: String? = nil, date: Date? = nil
+        title: String, summary: String, image: URL? = nil, author: String? = nil, date: VerifiedDate? = nil
     ) -> ExtractedArticle {
         ExtractedArticle(
             title: title,
             author: author,
-            publishedAt: date,
+            publishedAt: date?.date,
+            publishedPrecision: date?.precision,
             leadImageURL: image,
             blocks: summary.isEmpty ? [] : [.paragraph(summary)],
             method: .feedSummary
         )
+    }
+
+    private static func words(_ blocks: [ArticleBlock]) -> Int {
+        blocks.reduce(0) { total, block in if case .paragraph = block { total + block.wordCount } else { total } }
     }
 
     private static func isSubstantial(_ blocks: [ArticleBlock]) -> Bool {
@@ -140,9 +162,12 @@ public enum ArticleExtractor {
         return runs
     }
 
-    private static func isShortStory(_ blocks: [ArticleBlock]) -> Bool {
-        blocks.contains { if case .paragraph = $0 { true } else { false } }
-            && blocks.reduce(0) { $0 + $1.wordCount } >= 35
+    /// A few sentences, the lead included; beside a video even one ("Aflați din video…") is the
+    /// whole story, as in many reports of 2009–2014.
+    private static func isShortStory(_ blocks: [ArticleBlock], lead: String?, hasVideo: Bool) -> Bool {
+        let leadWords = lead?.split(whereSeparator: \.isWhitespace).count ?? 0
+        guard blocks.contains(where: { if case .paragraph = $0 { true } else { false } }) || (hasVideo && leadWords > 0) else { return false }
+        return blocks.reduce(leadWords) { $0 + $1.wordCount } >= (hasVideo ? 8 : 35)
     }
 
     /// Readability-lite: the element whose direct `<p>` children hold the most text.

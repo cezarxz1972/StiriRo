@@ -45,7 +45,7 @@ extension ArchiveSearchService {
 
         var didRead = false
         for _ in 0..<Self.maxRoutesPerStep {
-            guard !Task.isCancelled, let index = cursor.next(in: plan, deep: deep) else { break }
+            guard !Task.isCancelled, let index = await ready(cursor.next(in: plan, deep: deep), cursor: cursor, plan: plan, deep: deep) else { break }
             didRead = true
             let route = plan.routes[index]
             switch await read(route, source: source, query: query, position: &cursor.positions[index], now: now) {
@@ -60,6 +60,17 @@ extension ArchiveSearchService {
             }
         }
         return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), didRead: didRead)
+    }
+
+    /// While the site must be left alone for a while, a route that asks nothing of its pages (the
+    /// sitemaps, mostly on disk already) goes first, so the wait is not spent looking at nothing.
+    private func ready(_ index: Int?, cursor: ArchiveCursor, plan: ArchivePlan, deep: Bool) async -> Int? {
+        guard let index, case .listing(let listing) = plan.routes[index].kind, let url = listing.endpoints(1).first?.url,
+              await client.expectedWait(for: url) > PacedFetcher.noticeableWait else { return index }
+        return plan.routes.indices.first { other in
+            guard !cursor.positions[other].isDone, deep || !plan.routes[other].isDeep, case .sitemaps = plan.routes[other].kind else { return false }
+            return true
+        } ?? index
     }
 
     /// Something is left to read, at whatever depth.
@@ -121,6 +132,7 @@ extension ArchiveSearchService {
                 position.page = max(position.page, result.page)
                 if !result.reachesPeriod {
                     position.isDone = true
+                    position.isMissing = !result.exists
                     return .success(Reading(articles: [], note: nil))
                 }
             }
@@ -137,6 +149,7 @@ extension ArchiveSearchService {
                 return .success(Reading(articles: found, note: note(route, first, page - 1)))
             case .missing:
                 position.isDone = true
+                position.isMissing = page == 1
                 return .success(Reading(articles: found, wasMissing: page == 1))
             case .page(let loaded):
                 position.endpoint = loaded.endpoint
@@ -174,7 +187,7 @@ extension ArchiveSearchService {
             if let pause = route.pause, page > 1 { try? await Task.sleep(for: pause) }
             guard !Task.isCancelled else { break }
             let client = client
-            let outcome = await withTimeout(perSourceTimeout) { await FetchOutcome.attempt(client, endpoint.url) }
+            let outcome = await FetchOutcome.attempt(client, endpoint.url, within: perSourceTimeout)
             switch outcome {
             case .data(let data, _, let code):
                 guard var loaded = await Self.parse(data, page: page, listing: listing, endpoint: endpoint, route: route, source: source) else {
@@ -194,15 +207,19 @@ extension ArchiveSearchService {
                 if (code == 404 || code == 410) && (page > 1 || !listing.isSearch) || (code == 400 && page > 1) { isMissing = true } else { failure = failure ?? "\(endpoint.label): \(reason)" }
             case .notModified:
                 continue
-            case nil:
-                failure = failure ?? Self.noAnswer
             }
         }
         if failure == nil, isMissing { return .missing }
         if let first = endpoints.first { await record(source, endpoint: first, status: status, count: 0, error: failure ?? "Indisponibil") }
         // A site that wants a person to pass a check is left alone (`SiteGate`), and says so.
         let check = HTTPClient.HTTPError.browserCheckReason
-        return .failed(failure?.contains(check) == true ? check : Self.noAnswer)
+        guard failure?.contains(check) == true else { return .failed(Self.noAnswer) }
+        return .failed(await refusal(for: endpoints.first?.url) ?? check)
+    }
+
+    private func refusal(for url: URL?) async -> String? {
+        guard let url else { return nil }
+        return await client.refusal(for: url)
     }
 
     private func remember(_ url: URL, _ page: LoadedPage) {
@@ -222,12 +239,7 @@ extension ArchiveSearchService {
         var lastPage: Int?, hasMore: Bool?
         var display = route.author
         if endpoint.format == .html {
-            var html = String(decoding: data, as: UTF8.self)
-            // Agerpres shows today's stories above and beside every page, also past the last one.
-            if listing.agerpresSection != nil, let main = html.range(of: "zone-category_left_top") {
-                let end = html.range(of: "zone-category_right_top", range: main.upperBound..<html.endIndex)?.lowerBound ?? html.endIndex
-                html = String(html[main.upperBound..<end])
-            }
+            let html = String(decoding: data, as: UTF8.self)
             if let pagerRule = listing.pager {
                 let pager = ListingPager(html: html, parameter: pagerRule.parameter, path: pagerRule.path)
                 // Observator sends an unknown topic to its homepage.
@@ -314,7 +326,7 @@ extension ArchiveSearchService {
             return all
         }
         guard !Task.isCancelled else { return .failure(FetchOutcome.cancelledReason) }
-        guard results.contains(where: { $0 != nil }) else { return .failure(Self.noAnswer) }
+        guard results.contains(where: { $0 != nil }) else { return .failure(await refusal(for: jobs.first?.1) ?? Self.noAnswer) }
         position.page += 1
         if from + perPage >= volumes.count { position.isDone = true }
         let articles = results.compactMap { $0 }.flatMap { $0 }.filter { article in
@@ -378,10 +390,10 @@ extension ArchiveSearchService {
 
     /// nil when a lookup the plan needs could not be made.
     private func plan(source: NewsSource, query: SearchQuery, hints: ArchiveHints, now: Date) async -> ArchivePlan? {
-        let key = PlanKey(source: source, words: SearchMatcher.terms(query.text), mode: query.mode, period: query.period)
+        let key = PlanKey(source: source, words: SearchMatcher.terms(query.text), mode: query.mode, period: query.period, subsites: query.subsites, isBrowsing: query.isBrowsing)
         if let known = plans.first(where: { $0.key == key }) { return known.plan }
         var lookups = ArchivePlanner.Lookups()
-        if query.mode == .author || source == .protv {
+        if !query.isBrowsing, query.mode == .author || source == .protv {
             guard let found = await lookUp(source: source, name: query.trimmed, isAuthor: query.mode == .author, hints: hints, now: now) else { return nil }
             lookups = found
         }
@@ -397,7 +409,7 @@ extension ArchiveSearchService {
         switch source {
         case .hotnews:
             guard let url = ArchiveSearchProvider.hotNewsAuthorLookupURL(name: name) else { return lookups }
-            guard let data = await withTimeout(perSourceTimeout, { try? await client.data(from: url) }) ?? nil else { return nil }
+            guard let data = try? await client.data(from: url, within: perSourceTimeout) else { return nil }
             lookups.hotNewsAuthor = ArchiveSearchProvider.hotNewsAuthorTerm(in: data, name: name)
         case .protv:
             // The topic list changes little: read once a month. Without it the words typed are tried as they are.
@@ -414,18 +426,20 @@ extension ArchiveSearchService {
             let entries = await sitemaps.entries(ProTVArchiveService.authorListURL, closedSince: nil, now: now) ?? []
             lookups.knownSlugs = AuthorQueryResolver.slugs(in: ProTVArchiveService.authorSlugs(in: entries), matching: name)
         case .observator:
-            // The address ends in a number only the author's own stories link to.
-            for story in (hints.signedStories[.observator] ?? []).prefix(2) {
-                guard let data = await withTimeout(perSourceTimeout, { try? await client.data(from: story) }) ?? nil else { continue }
+            // The address ends in a number: from the outlet's list, or for someone newer from one of
+            // their stories.
+            lookups.observatorAuthorPages = ObservatorAuthors.pages(of: name)
+            for story in (lookups.observatorAuthorPages.isEmpty ? hints.signedStories[.observator] ?? [] : []).prefix(2) {
+                guard let data = try? await client.data(from: story, within: perSourceTimeout) else { continue }
                 if let page = Self.observatorAuthorPage(in: String(decoding: data, as: UTF8.self), name: name) {
-                    lookups.observatorAuthorPage = page
+                    lookups.observatorAuthorPages = [page]
                     break
                 }
             }
         default:
             guard source.isWordPress, let url = WordPressSite(source.homepageURL).usersURL(name: name) else { return lookups }
             // Many sites close their author list: the author's feed is used then.
-            if let data = await withTimeout(perSourceTimeout, { try? await client.data(from: url) }) ?? nil {
+            if let data = try? await client.data(from: url, within: perSourceTimeout) {
                 lookups.wordPressAuthor = WordPressSite.authorID(in: data, name: name)
             }
         }

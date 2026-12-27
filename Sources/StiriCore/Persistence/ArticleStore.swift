@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 12
+    static let schemaVersion = 13
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -132,6 +132,15 @@ public actor ArticleStore {
             // v12: which indexed stories carry a video, and how long it is ("Doar video"). Two
             // nullable columns; nothing is removed or rewritten.
             try addVideoColumns(db)
+        }
+        if version < 13 {
+            // v13: the part of stirileprotv.ro a story belongs to, and the past days already read
+            // whole. One nullable column and one table; nothing is removed but a label that had
+            // been taken for a reporter's name.
+            try addArchiveColumns(db)
+            try removeDateBylines(db)
+            try removeSectionBylines(db)
+            try forgetKanalDDays(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")

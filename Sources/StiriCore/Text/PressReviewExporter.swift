@@ -34,16 +34,34 @@ public enum PressReviewExporter {
 
     public static let csvColumns = ["Data", "Ora", "Sursa", "Autor", "Categorie", "Titlu", "Rezumat", "Link"]
 
-    /// "NewsRO-Revista-Presei-2026-12-21.csv".
-    public static func fileName(_ format: Format, now: Date = .now) -> String {
-        "NewsRO-Revista-Presei-\(CalendarDay(containing: now).iso).\(format.fileExtension)"
+    /// The days a press review is about: today for the current news, the days of the stories
+    /// themselves for an older edition (made today from the archive of 14 May 2012, it is the
+    /// press review of 14 May 2012).
+    static func days(of entries: [ExportEntry], now: Date) -> (first: CalendarDay, last: CalendarDay) {
+        let today = CalendarDay(containing: now)
+        let days = entries.lazy.map(\.article).filter(\.hasVerifiedDate).map { CalendarDay(containing: $0.publishedAt) }
+        guard let last = days.max(), let first = days.min(), last < today.adding(days: -1) else { return (today, today) }
+        return (first, last)
     }
 
-    public static func data(_ format: Format, entries: [ExportEntry], layout: Layout = .chronological, now: Date = .now) -> Data {
+    /// "luni, 14 mai 2012", or "12.05.2012 – 14.05.2012" for stories of several days.
+    static func dayTitle(of entries: [ExportEntry], now: Date) -> String {
+        let (first, last) = days(of: entries, now: now)
+        return first == last ? EditorialDate.longDay(first) : "\(numericDay(first.start)) – \(numericDay(last.start))"
+    }
+
+    /// "NewsRO-Revista-Presei-2026-12-21.csv", with the days of the stories for an older edition.
+    public static func fileName(_ format: Format, entries: [ExportEntry] = [], now: Date = .now) -> String {
+        let (first, last) = days(of: entries, now: now)
+        return "NewsRO-Revista-Presei-\(first == last ? first.iso : "\(first.iso)-\(last.iso)").\(format.fileExtension)"
+    }
+
+    public static func data(_ format: Format, entries: [ExportEntry], layout: Layout = .chronological, title: String = "Revista presei",
+                            now: Date = .now) -> Data {
         switch format {
         case .csv: Data(csv(entries).utf8)
-        case .html: Data(html(entries, layout: layout, now: now).utf8)
-        case .markdown: Data(markdown(entries, layout: layout, now: now).utf8)
+        case .html: Data(html(entries, layout: layout, title: title, now: now).utf8)
+        case .markdown: Data(markdown(entries, layout: layout, title: title, now: now).utf8)
         }
     }
 
@@ -103,7 +121,7 @@ public enum PressReviewExporter {
             }
         }
         let count = RomanianCount.format(sorted.count, one: "articol", many: "articole")
-        let day = EditorialDate.longDay(CalendarDay(containing: now))
+        let day = dayTitle(of: sorted, now: now)
         return """
         <!DOCTYPE html>
         <html lang="ro">
@@ -198,7 +216,7 @@ public enum PressReviewExporter {
                                 now: Date = .now) -> String {
         let sorted = ordered(entries)
         var lines = ["# \(Citation.escapeMarkdown(title))", ""]
-        lines.append("_\(EditorialDate.longDay(CalendarDay(containing: now))) · "
+        lines.append("_\(dayTitle(of: sorted, now: now)) · "
                      + "\(RomanianCount.format(sorted.count, one: "articol", many: "articole")) · exportat din NewsRo_")
         func append(_ entry: ExportEntry, level: String) {
             let article = entry.article

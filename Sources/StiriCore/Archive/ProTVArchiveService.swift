@@ -44,8 +44,45 @@ public enum ProTVArchiveService {
 
     /// A story of Știrile ProTV itself.
     public static func isStory(_ url: URL) -> Bool {
-        guard let host = url.host()?.lowercased(), host == "stirileprotv.ro" || host.hasSuffix(".stirileprotv.ro"), !isForeign(url) else { return false }
-        return DateArchiveProvider.isArticle(url, source: .protv)
+        ProTVEcosystemRegistry.isAllowed(url) && isStoryPath(url.path())
+    }
+
+    /// Pages of the site that hold lists or notices, never a story.
+    private static let otherPages = ["/video/", "/stiri-despre/", "/autor/", "/autori/", "/cautare/", "/tag/", "/taguri/", "/ultimele-stiri/", "/sitemap", "/img/", "/build/", "/rss"]
+
+    /// `/stiri/politic/titlul-stirii.html`, and `/titlul-stirii.html` for the stories published
+    /// outside any section (some every year since 2009). Notices such as `/contact.html` have no
+    /// headline in their address.
+    static func isStoryPath(_ path: String) -> Bool {
+        guard path.hasSuffix(".html"), !otherPages.contains(where: path.hasPrefix) else { return false }
+        let parts = path.split(separator: "/")
+        guard let last = parts.last else { return false }
+        return parts.count > 1 || last.split(separator: "-").count >= 4
+    }
+
+    // MARK: Dates
+
+    /// Until the end of 2010 the site kept only the day of a story: its time always reads 00:00 (01:00
+    /// in the summer of 2008).
+    static let firstExactDay = CalendarDay.literal(2011, 1, 1)
+
+    /// A date as the site gives it, with how much of it is real: "2010-05-14T00:00:00" is a day,
+    /// not midnight, and what stands before the site's first story (a few say 1 January 2000) is no
+    /// date at all. Dates of other sites, and later ones, are returned as they are.
+    static func settled(_ date: VerifiedDate, of url: URL) -> VerifiedDate? {
+        guard date.date < firstExactDay.start, ProTVEcosystemRegistry.isAllowed(url) else { return date }
+        let day = CalendarDay(containing: date.date)
+        guard day >= ProTVTimeline.firstDay else { return nil }
+        guard date.precision > .day, [0, 3600].contains(date.date.timeIntervalSince(day.start)) else { return date }
+        return VerifiedDate(date: DateArchiveProvider.noon(of: day), precision: .day)
+    }
+
+    /// Until its author pages begin the site signed every story "Redacția Știrile ProTV": there is
+    /// no byline to look for on its page.
+    static let firstSignedDay = CalendarDay.literal(2020, 11, 1)
+
+    static func isUnsigned(_ article: Article) -> Bool {
+        article.source == .protv && article.hasVerifiedDate && article.publishedAt < firstSignedDay.start
     }
 
     // MARK: Addresses
@@ -67,7 +104,7 @@ public enum ProTVArchiveService {
 
     /// `https://stirileprotv.ro/video/play/<slug>/`
     static func isVideoPage(_ url: URL) -> Bool {
-        !isForeign(url) && url.host()?.lowercased().hasSuffix("stirileprotv.ro") == true && url.path().hasPrefix("/video/play/")
+        ProTVEcosystemRegistry.isAllowed(url) && url.path().hasPrefix("/video/play/")
     }
 
     /// Clip pages print "Video - " before the headline.
@@ -91,37 +128,14 @@ public enum ProTVArchiveService {
                 return CalendarDay(year: year, month: month, day: day)
             }
             var article = ArticleListingParser.article(url: url, title: title, summary: "", imageURL: picture.flatMap { URL(string: String($0)) },
-                                                       published: min(day?.start.addingTimeInterval(12 * 3600) ?? now, now), author: SignOff.journalist(in: title),
+                                                       published: min(day?.start.addingTimeInterval(12 * 3600) ?? now, now), author: SignOff.journalist(in: title, isClip: true),
                                                        source: .protv, precision: day == nil ? .unknown : .day)
             article.hasVideo = true
             return article
         }
     }
 
-    /// `/stiri/politic/?page=N`: every story of a section, 48 a page, exact times, back to 2008.
-    public static func sectionURL(_ section: String, page: Int) -> URL? {
-        URL(string: "\(base)/stiri/\(section)/" + (page > 1 ? "?page=\(page)" : ""))
-    }
-
-    /// The sections that hold most of the stories from before the sitemaps, with their length in
-    /// December 2026.
-    static let sections = [("actualitate", 3050), ("international", 2805), ("politic", 653)]
-
-    /// Every section, for reading a whole month from before the sitemaps.
-    static let allSections = sections + [("social", 664), ("financiar", 494), ("sport", 206)]
-
-    /// About where a day is in a section, so that finding it takes a few pages, not ten. Measured
-    /// on "actualitate": December 2014 is on page 2400 of 3050, summer 2008 on the last one.
-    static func sectionPage(of day: Date, pages: Int, now: Date) -> Int {
-        let measured = CalendarDay.literal(2026, 12, 24).start, middle = CalendarDay.literal(2014, 12, 9).start, first = CalendarDay.literal(2008, 7, 1).start
-        let share = day >= middle ? 0.787 * measured.timeIntervalSince(day) / measured.timeIntervalSince(middle)
-            : 0.787 + 0.213 * middle.timeIntervalSince(day) / middle.timeIntervalSince(first)
-        // New stories push every page further back.
-        let newPages = Double(pages) * 0.787 * now.timeIntervalSince(measured) / measured.timeIntervalSince(middle)
-        return max(1, Int(Double(pages) * min(1, max(0, share)) + max(0, newPages)))
-    }
-
-    /// The same for the video archive: 2017 begins about page 7020, and every earlier year takes 754.
+    /// About where a day is in the video archive, so that finding it takes a few pages, not ten: 2017 begins about page 7020, and every earlier year takes 754.
     static func videoArchivePage(of day: Date, now: Date) -> Int {
         let turn = firstSitemapMonth.start, year = 365.25 * 24 * 3600
         let measured = CalendarDay.literal(2026, 12, 24).start

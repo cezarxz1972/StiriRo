@@ -125,6 +125,9 @@ struct DateArchiveTests {
         // Holidays make the estimate drift a few numbers; the service corrects from the title.
         let estimate = DateArchiveProvider.agerpresEstimate(for: Self.day(2025, 11, 5))
         #expect(abs(estimate - 2000) <= 15)
+        // Read live: 669 = 14 Jul 2020, 599 = 1 Apr 2020. Counted from 2026 alone the first came out as 601.
+        #expect(abs(DateArchiveProvider.agerpresEstimate(for: Self.day(2020, 7, 14)) - 669) <= 3)
+        #expect(DateArchiveProvider.agerpresEstimate(for: Self.day(2020, 4, 1)) == 599)
         #expect(DateArchiveProvider.weekdaysBetween(Self.day(2026, 12, 4), Self.day(2026, 12, 7)) == 1)
         #expect(DateArchiveProvider.weekdaysBetween(Self.day(2026, 12, 7), Self.day(2026, 12, 4)) == -1)
     }
