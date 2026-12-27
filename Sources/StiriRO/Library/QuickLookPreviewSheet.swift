@@ -211,7 +211,7 @@ struct QuickLookPreviewPanel: View {
     var body: some View {
         let content = contentState.wrappedValue
         let author = AuthorNormalizer.best([content?.author, model.author(for: article)])
-        let verified = content?.publishedAt.map { VerifiedDate(date: $0, precision: .second) } ?? model.publishedDate(for: article)
+        let verified = content?.verifiedDate ?? model.publishedDate(for: article)
         let lead = article.summary.isEmpty ? nil : article.summary
         let paragraphs = QuickLookExcerpt.paragraphs(content?.blocks ?? [], lead: lead)
         ZStack {

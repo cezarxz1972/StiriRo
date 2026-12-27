@@ -6,6 +6,9 @@ import Foundation
 ///   `cf-mitigated: challenge`), NewsRo does not try to get past it. All requests to that site stop
 ///   for a cooldown that doubles with every further refusal, then a single one is let through to see
 ///   whether the site answers normally again. The person can open the site and pass the check there.
+/// - **Allowance:** stirileprotv.ro asks for its check after some fifty pages in a few minutes,
+///   however slowly they follow each other. Every page counts, but only unhurried readings
+///   (archives, thumbnails and bylines read ahead) wait when it runs low; what the person opens never does.
 /// - **Crawl delay:** pages of sites whose robots.txt asks for a pause are requested that far apart.
 ///
 /// Uses no timer: the clock is only read when a request is about to start.
@@ -14,6 +17,10 @@ public actor SiteGate {
 
     /// `Crawl-delay` in robots.txt (agerpres.ro: 1 s, checked Dec 2026).
     static let crawlDelays: [String: TimeInterval] = ["agerpres.ro": 1]
+
+    /// Most pages asked of a site within a window (measured Dec 2026: 53 pages, 6 s apart, were too
+    /// many; five minutes later it answered again).
+    static let allowances: [String: (pages: Int, window: TimeInterval)] = ["stirileprotv.ro": (40, 300)]
 
     /// Whether the site asks crawlers to go slowly, so optional background reads skip it.
     public nonisolated static func asksForCrawlDelay(_ url: URL) -> Bool { crawlDelays[site(of: url)] != nil }
@@ -33,6 +40,7 @@ public actor SiteGate {
     private let trialBurst: TimeInterval = 3
     private var blocks: [String: Block] = [:]
     private var nextSlot: [String: Date] = [:]
+    private var asked: [String: [Date]] = [:]
 
     public init(baseCooldown: TimeInterval = 30 * 60, maxCooldown: TimeInterval = 6 * 3600) {
         self.baseCooldown = baseCooldown
@@ -70,13 +78,14 @@ public actor SiteGate {
     /// Pictures wait for the site's pages to work again; they are never the trial.
     public func isBlocked(_ url: URL) -> Bool { blocks[Self.site(of: url)] != nil }
 
-    func recordBrowserCheck(_ url: URL, now: Date = .now) {
+    /// - Parameter isRateLimit: the check came as "429 Too Many Requests", which passes sooner.
+    func recordBrowserCheck(_ url: URL, isRateLimit: Bool = false, now: Date = .now) {
         let site = Self.site(of: url)
         let previous = blocks[site]
         // Requests that were already on their way count as one refusal with the first.
         if let previous, previous.until.timeIntervalSince(now) > trialWindow { return }
         let refusals = (previous?.refusals ?? 0) + 1
-        let cooldown = min(maxCooldown, baseCooldown * pow(2, Double(min(refusals - 1, 10))))
+        let cooldown = min(maxCooldown, (isRateLimit ? baseCooldown / 3 : baseCooldown) * pow(2, Double(min(refusals - 1, 10))))
         blocks[site] = Block(refusals: refusals, until: now.addingTimeInterval(cooldown), lastForced: previous?.lastForced,
                              trialStart: previous?.trialStart)
     }
@@ -86,6 +95,27 @@ public actor SiteGate {
     public func networkChanged() { blocks = [:] }
 
     func recordAnswer(_ url: URL) { blocks[Self.site(of: url)] = nil }
+
+    // MARK: Allowance
+
+    func recordRequest(_ url: URL, now: Date = .now) {
+        let site = Self.site(of: url)
+        guard let allowance = Self.allowances[site] else { return }
+        asked[site] = (asked[site] ?? []).filter { now.timeIntervalSince($0) < allowance.window } + [now]
+    }
+
+    /// How long an unhurried reading should wait before its next page of this site.
+    /// - Parameter spare: pages left to more pressing readings.
+    public func pause(for url: URL, spare: Int = 0, now: Date = .now) -> TimeInterval {
+        let site = Self.site(of: url)
+        guard let allowance = Self.allowances[site], let asked = asked[site] else { return 0 }
+        let recent = asked.filter { now.timeIntervalSince($0) < allowance.window }
+        let pages = max(1, allowance.pages - spare)
+        guard recent.count >= pages else { return 0 }
+        return max(0.1, recent[recent.count - pages].addingTimeInterval(allowance.window).timeIntervalSince(now))
+    }
+
+    // MARK: Crawl delay
 
     /// Reserves the next free moment for a page of this site; returns how long to wait for it.
     func reserveSlot(_ url: URL, now: Date = .now) -> TimeInterval {

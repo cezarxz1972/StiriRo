@@ -16,7 +16,10 @@ struct HeroCard: View {
                 .layoutPriority(1)
 
             VStack(alignment: .leading, spacing: 8) {
-                SourceWordmark(source: story.lead.source)
+                HStack(spacing: 6) {
+                    SourceWordmark(source: story.lead.source)
+                    SubsiteTag(article: story.lead)
+                }
                 Text(story.lead.title)
                     .displayFont(size: headlineSize, weight: .bold)
                     .readHeadline(model.isRead(story.lead))

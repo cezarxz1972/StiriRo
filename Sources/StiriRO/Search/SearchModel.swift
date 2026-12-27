@@ -12,6 +12,8 @@ import StiriCore
 ///
 /// A query naming one calendar day ("5 dec 2023", "ieri", optionally with keywords) switches to
 /// the date archive: cached articles of that day at once, then every outlet's archive for it.
+/// A month or a year ("decembrie 2014", "inundații mai 2012") sets the period; with no other words
+/// everything published in it is wanted.
 ///
 /// Rows are then hydrated from their own pages (6 at once, 6 s each): real headline, exact date (a
 /// card that printed none is never shown as "chiar acum"), byline, thumbnail and video, written
@@ -25,6 +27,9 @@ import StiriCore
 @Observable
 @MainActor
 final class SearchModel {
+    /// What is in the search field.
+    private(set) var text = ""
+    /// What it asks for: the words left once a typed period is taken out, and every filter.
     private(set) var query = SearchQuery(text: "")
     private(set) var results: [Article] = []
     /// Counts, span and video share of `results`.
@@ -39,6 +44,8 @@ final class SearchModel {
     private(set) var dateQuery: DateQuery?
     /// Per-outlet outcome of the date archive (subtle notes under the controls).
     private(set) var sourceStatuses: [NewsSource: SourceArchiveStatus] = [:]
+    /// What each outlet is reading for the day ("pagina 10118").
+    private(set) var dayNotes: [NewsSource: String] = [:]
     /// Per-outlet paging state of the search (chips, breakdown and progress line).
     private(set) var sourceProgress: [NewsSource: SourceHarvestStatus] = [:]
     /// Body-only local matches: one highlighted context line per article id.
@@ -64,8 +71,10 @@ final class SearchModel {
     private static let undecidedStep = 60
     /// A name searched in one month: every story of it is read (about 2 s each, so hours).
     private static let creditBudget = 6000
-    private var readsCredits: Bool { query.mode == .author && query.period.isAboutAMonth }
+    private var readsCredits: Bool { query.mode == .author && !query.isBrowsing && query.period.isAboutAMonth }
 
+    /// The period written in the search field, while the query keeps to it.
+    @ObservationIgnored private var typedPeriod: ArchiveDateFilter?
     /// Everything found for this search, by id.
     @ObservationIgnored private var pool: [String: Article] = [:]
     @ObservationIgnored private var localIDs: Set<String> = []
@@ -127,7 +136,7 @@ final class SearchModel {
     private let titles: TitleArchive?
 
     init(store: ArticleStore?, names: NameIndex? = nil, titles: TitleArchive? = nil, service: ArchiveSearchService, dateService: DateArchiveService,
-         hydrator: ArticleHydrator = ArticleHydrator(maxConcurrent: 6)) {
+         hydrator: ArticleHydrator) {
         self.store = store
         self.names = names
         self.titles = titles
@@ -150,19 +159,48 @@ final class SearchModel {
         ArchiveProgress.line(sourceProgress, order: targets + NewsSource.allCases.filter { !targets.contains($0) }, isDeep: isResearching, results: outcome)
     }
 
+    /// "Arhivă Știrile ProTV · 14 mai 2012 · pagina 10118 · 18 articole găsite", while a day is read.
+    var dayLine: String? {
+        guard let day = dateQuery?.day,
+              let source = ArchiveProgress.slowest(sourceStatuses.filter { targets.contains($0.key) }, notes: dayNotes) else { return nil }
+        return ArchiveProgress.line(source, on: day, note: dayNotes[source], found: countsBySource[source] ?? 0)
+    }
+
     // MARK: Input
 
     func update(text: String) {
-        guard text != query.text else { return }
-        query.text = text
+        guard text != self.text else { return }
+        self.text = text
+        read()
         // A cleared search starts over with every filter open.
         if query.isEmpty { resetFilters() }
         restart()
     }
 
+    /// Takes a period out of the typed text ("mai 2012"); the rest are the words searched for.
+    private func read() {
+        if let typed = PeriodQueryParser.parse(text) {
+            query.text = typed.keywords
+            query.period = typed.period
+            query.isBrowsing = typed.keywords.isEmpty
+            // Without words nothing is more relevant than the rest.
+            if query.isBrowsing, query.sort == .relevance { query.sort = .newest }
+            typedPeriod = typed.period
+        } else {
+            query.text = text
+            query.isBrowsing = false
+            if let typedPeriod, query.period == typedPeriod { query.period = .allTime }
+            typedPeriod = nil
+        }
+    }
+
+    /// The words searched for, or the period when it stands alone.
+    var title: String { query.isBrowsing ? query.period.title : query.trimmed }
+
     /// Everything a journalist signed, at any time: "Autori" + "Oricând" + "Cercetare profundă".
     func showAuthor(_ name: String) {
         resetFilters()
+        text = name
         query.text = name
         query.mode = .author
         query.sort = .newest
@@ -171,6 +209,7 @@ final class SearchModel {
 
     private func resetFilters() {
         query = SearchQuery(text: query.text)
+        typedPeriod = nil
         researchChoice = nil
     }
 
@@ -190,6 +229,12 @@ final class SearchModel {
     func setPeriod(_ period: ArchiveDateFilter) {
         guard period != query.period else { return }
         query.period = period
+        // "decembrie 2014" with another period chosen means everything of that one; at any time, the
+        // words themselves are all there is to look for.
+        if query.isBrowsing, period == .allTime {
+            query.isBrowsing = false
+            query.text = text
+        }
         // A typed day is a period of its own.
         if dateQuery == nil { restart() }
     }
@@ -216,11 +261,26 @@ final class SearchModel {
         let sources: Set<NewsSource> = source.map { [$0] } ?? []
         guard sources != query.sources else { return }
         query.sources = sources
+        // Parts of the Știrile ProTV site go with the outlet, which was asked only for them.
+        if source != .protv, !query.subsites.isEmpty {
+            query.subsites = []
+            if dateQuery == nil { return restart() }
+        }
         visibleLimit = Self.datePageSize
         recompute(now: true)
         // Every outlet was searched already; the ones in front are also read in depth.
         continueResearch()
         updateActivity()
+    }
+
+    /// Parts of the Știrile ProTV site (none = all of it). The archives of a chosen part are read on
+    /// their own; a day is already here whole.
+    func setSubsites(_ ids: Set<String>) {
+        guard ids != query.subsites else { return }
+        query.subsites = ids
+        if !ids.isEmpty { query.sources = [.protv] }
+        visibleLimit = Self.datePageSize
+        if dateQuery != nil { recompute(now: true) } else { restart() }
     }
 
     /// Search text for the same keywords `offset` days away, or nil past today.
@@ -275,8 +335,9 @@ final class SearchModel {
         hydratingIDs = []
         snippets = [:]
         sourceStatuses = [:]
+        dayNotes = [:]
         remoteFinished = false
-        dateQuery = query.isEmpty ? nil : DateQueryParser.parse(query.text)
+        dateQuery = query.isEmpty || typedPeriod != nil ? nil : DateQueryParser.parse(query.text)
         sourceProgress = query.isEmpty || dateQuery != nil ? [:] : ledger.statuses
         if query.isEmpty {
             results = []
@@ -326,7 +387,7 @@ final class SearchModel {
             }
             // The name index knows who each indexed story talks about.
             if let names, query.mode != .title {
-                let found = await names.search(query.trimmed)
+                let found = query.isBrowsing ? [] : await names.search(query.trimmed)
                 guard let self, !Task.isCancelled, generation == self.generation else { return }
                 for article in found {
                     self.merge(article)
@@ -340,11 +401,13 @@ final class SearchModel {
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             self.isStarting = false
             self.task = nil
+            // One part of one site is asked of that site alone.
+            let asked = query.subsites.isEmpty ? NewsSource.allCases : self.targets
             if self.isResearchOn {
                 self.continueResearch()
-                self.run(NewsSource.allCases.filter { !self.targets.contains($0) }, pages: Self.quickPages, isDeep: false, purpose: .search)
+                self.run(asked.filter { !self.targets.contains($0) }, pages: Self.quickPages, isDeep: false, purpose: .search)
             } else {
-                self.run(NewsSource.allCases, pages: Self.quickPages, isDeep: false, purpose: .search)
+                self.run(asked, pages: Self.quickPages, isDeep: false, purpose: .search)
             }
         }
     }
@@ -484,7 +547,13 @@ final class SearchModel {
         isStarting = false
         stopRuns()
         if isResearchOn { researchChoice = false }
-        for source in NewsSource.allCases where sourceStatuses[source] == .loading { sourceStatuses[source] = nil }
+        for task in dayRetries.values { task.cancel() }
+        dayRetries = [:]
+        for source in NewsSource.allCases where sourceStatuses[source] == .loading {
+            let found = countsBySource[source] ?? 0
+            sourceStatuses[source] = found > 0 ? .partial(found) : nil
+        }
+        dayNotes = [:]
         updateActivity()
     }
 
@@ -566,6 +635,7 @@ final class SearchModel {
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             result.articles.forEach(self.merge)
             self.sourceStatuses = result.statuses
+            self.dayNotes = [:]
             self.task = nil
             self.updateActivity()
             self.recompute(now: true)
@@ -577,6 +647,7 @@ final class SearchModel {
     private func ingestDay(_ update: DateArchiveUpdate, generation: Int) {
         guard generation == self.generation, dateQuery != nil else { return }
         sourceStatuses[update.source] = update.status
+        dayNotes[update.source] = update.status == .loading ? update.note : nil
         guard !update.articles.isEmpty else { return }
         update.articles.forEach(merge)
         recompute()
@@ -589,11 +660,12 @@ final class SearchModel {
         dayRetries[source]?.cancel()
         dayRetries[source] = Task { [weak self, store, dateService, hydrator] in
             await hydrator.reset()
-            let result = await dateService.articles(on: date.day, sources: [source]) { [weak self] update in
+            let result = await dateService.articles(on: date.day, sources: [source], isFresh: true) { [weak self] update in
                 await self?.ingestDay(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             if let status = result.statuses[source] { self.sourceStatuses[source] = status }
+            self.dayNotes[source] = nil
             self.dayRetries[source] = nil
             await store?.storeDayArchive(result.articles)
         }
@@ -694,7 +766,7 @@ final class SearchModel {
                 // Keyword searches check each hit against the query once its page is read.
                 let relevance = self.dateQuery == nil ? self.query.wordsOnly : nil
                 let unread = await hydrator.hydrate(batch, authors: true, images: self.query.videoOnly || self.query.period != .allTime,
-                                       relevance: relevance) { [weak self] result in
+                                       relevance: relevance, isPatient: self.readsCredits) { [weak self] result in
                     if result.mentionsQuery == false, await self?.evict(result.article.id, generation: generation) == true { return }
                     // Date, byline, headline, thumbnail and video persisted together.
                     let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]

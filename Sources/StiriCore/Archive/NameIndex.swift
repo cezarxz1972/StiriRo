@@ -12,7 +12,7 @@ public struct NameIndexStatus: Sendable, Equatable {
 ///
 /// Each story's page is read once and only its link, headline, date, byline and the names written
 /// in it are kept (some half a kilobyte), never its text. Newest months come first (sitemaps, from
-/// 2017), then the section pages back to 2008. It has its own file, which the cache cleanup never
+/// 2017), then "Ultimele știri" back to 2008. It has its own file, which the cache cleanup never
 /// touches; only the person deletes it.
 public actor NameIndex {
     /// Left off the stored links: every one starts with it.
@@ -45,8 +45,11 @@ public actor NameIndex {
                                        words.map { .text("% \($0)%") }) { row -> Article? in
             guard let address = row.text(0), let url = URL(string: address.hasPrefix("/") ? Self.site + address : address), let title = row.text(2), !title.isEmpty else { return nil }
             let published = row.double(1), author = row.text(3) ?? ""
-            return ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil, published: Date(timeIntervalSince1970: published),
-                                                author: author.isEmpty ? nil : author, source: .protv, precision: .minute)
+            // 0: its page printed no date. Until 2011 pages only gave the day.
+            let date = Date(timeIntervalSince1970: published)
+            let precision: DatePrecision = published <= 0 ? .unknown : date < ProTVArchiveService.firstExactDay.start ? .day : .minute
+            return ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil, published: date,
+                                                author: author.isEmpty ? nil : author, source: .protv, precision: precision)
         }
         return rows ?? []
     }
@@ -89,28 +92,29 @@ public actor NameIndex {
             }
             month = CalendarDay(containing: month.start.addingTimeInterval(-86_400 * Double(month.day)))
         }
-        // Before the sitemaps: the section pages, from about where 2016 ends.
-        for (section, pages) in ProTVArchiveService.allSections {
-            var page = value(section) ?? ProTVArchiveService.sectionPage(of: first.start, pages: pages, now: .now)
-            while !Task.isCancelled {
-                guard let url = ProTVArchiveService.sectionURL(section, page: page) else { break }
-                let data: Data
-                do {
-                    data = try await client.data(from: url)
-                } catch {
-                    if (error.localizedDescription).contains("404") { break }
-                    try? await Task.sleep(for: .seconds(900))
-                    continue
-                }
-                let cards = ArchiveSearchProvider.parse(data, format: .html, source: .protv)
-                guard !cards.isEmpty else { break }
-                await read(cards.map(\.url), failures: &failures, mayRun: mayRun)
-                guard !Task.isCancelled else { return }
-                page += 1
-                set(section, page)
+        // Before the sitemaps: the list of everything, from about where 2016 ends.
+        var page = value(Self.listKey) ?? ProTVTimeline.estimate(before: first.start, now: .now)
+        while !Task.isCancelled {
+            guard let url = ProTVTimeline.url(page: page) else { return }
+            let data: Data
+            do {
+                data = try await client.data(from: url)
+            } catch HTTPClient.HTTPError.status(let code) where code == 404 || code == 410 {
+                return   // Past July 2008.
+            } catch {
+                try? await Task.sleep(for: .seconds(900))
+                continue
             }
+            let cards = ProTVCards.articles(html: String(decoding: data, as: UTF8.self))
+            guard !cards.isEmpty else { return }
+            await read(cards.map(\.url), failures: &failures, mayRun: mayRun)
+            guard !Task.isCancelled else { return }
+            page += 1
+            set(Self.listKey, page)
         }
     }
+
+    private static let listKey = "ultimele-stiri"
 
     private func monthLinks(_ month: CalendarDay) async -> [URL]? {
         let period = ArchiveDateFilter.customRange(from: month, to: month)

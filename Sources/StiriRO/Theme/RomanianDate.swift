@@ -62,6 +62,13 @@ enum RomanianDate {
         date.formatted(fullStyle)
     }
 
+    /// The same for a date of which maybe only the day is known ("12 decembrie 2010"); nil when
+    /// nothing is.
+    static func full(_ verified: VerifiedDate?) -> String? {
+        guard let verified, verified.precision != .unknown else { return nil }
+        return verified.precision == .day ? verified.date.formatted(archiveStyle) : full(verified.date)
+    }
+
     /// "14 Mai 2023" — exact calendar date for archive results.
     static func archive(_ date: Date) -> String {
         let text = date.formatted(archiveStyle)

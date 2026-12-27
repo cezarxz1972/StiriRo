@@ -13,7 +13,10 @@ struct SplitCard: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(alignment: .leading, spacing: 8) {
-                SourceWordmark(source: story.lead.source)
+                HStack(spacing: 6) {
+                    SourceWordmark(source: story.lead.source)
+                    SubsiteTag(article: story.lead)
+                }
                 Text(story.lead.title)
                     .displayFont(size: 17, weight: .bold)
                     .readHeadline(model.isRead(story.lead))

@@ -31,6 +31,8 @@ public actor ArchiveSearchService {
         var words: [String]
         var mode: SearchQuery.MatchMode
         var period: ArchiveDateFilter
+        var subsites: Set<String>
+        var isBrowsing: Bool
     }
 
     /// 10 s per request; a page may try a secondary route, so it gets a little more in all.

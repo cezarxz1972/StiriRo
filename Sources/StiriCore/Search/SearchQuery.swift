@@ -35,22 +35,31 @@ public struct SearchQuery: Hashable, Sendable {
     public var period: ArchiveDateFilter
     /// "Doar video": only articles whose page carries a video.
     public var videoOnly: Bool
+    /// Parts of the Știrile ProTV site (`ProTVEcosystemRegistry` ids); empty means all of it. Other
+    /// outlets are not affected.
+    public var subsites: Set<String>
+    /// No word was typed on purpose: everything the period and the parts of the site hold is wanted
+    /// ("decembrie 2014"). Without it an empty text finds nothing.
+    public var isBrowsing: Bool
 
     public init(text: String, mode: MatchMode = .all, sort: Sort = .relevance, sources: Set<NewsSource> = [],
-                period: ArchiveDateFilter = .allTime, videoOnly: Bool = false) {
+                period: ArchiveDateFilter = .allTime, videoOnly: Bool = false, subsites: Set<String> = [],
+                isBrowsing: Bool = false) {
         self.text = text
         self.mode = mode
         self.sort = sort
         self.sources = sources
         self.period = period
         self.videoOnly = videoOnly
+        self.subsites = subsites
+        self.isBrowsing = isBrowsing
     }
 
     /// The words and match mode alone: whether an article is about the query, whatever the filters.
-    public var wordsOnly: SearchQuery { SearchQuery(text: text, mode: mode, sort: sort) }
+    public var wordsOnly: SearchQuery { SearchQuery(text: text, mode: mode, sort: sort, isBrowsing: isBrowsing) }
 
     public var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    public var isEmpty: Bool { trimmed.isEmpty }
+    public var isEmpty: Bool { trimmed.isEmpty && !isBrowsing }
     public var activeSources: [NewsSource] { sources.isEmpty ? NewsSource.allCases : NewsSource.allCases.filter(sources.contains) }
 }
 
@@ -73,17 +82,18 @@ public enum SearchMatcher {
         return matchesWords(article, query: query)
     }
 
-    /// Outlet, period and "Doar video" (an unknown date is in no period but "Oricând").
+    /// Outlet, part of the Știrile ProTV site, period and "Doar video" (an unknown date is in no period but "Oricând").
     public static func passesFilters(_ article: Article, query: SearchQuery) -> Bool {
         guard query.sources.isEmpty || query.sources.contains(article.source) else { return false }
         guard query.period == .allTime || (article.hasVerifiedDate && query.period.contains(article.publishedAt)) else { return false }
+        guard query.subsites.isEmpty || article.source != .protv || ProTVEcosystemRegistry.contains(article.url, in: query.subsites) else { return false }
         return !query.videoOnly || article.showsVideo
     }
 
     /// Every query word, whatever the filters say.
     public static func matchesWords(_ article: Article, query: SearchQuery) -> Bool {
         let terms = terms(query.text)
-        guard !terms.isEmpty else { return false }
+        guard !terms.isEmpty else { return query.isBrowsing }
         let words = fields(article, mode: query.mode).split(separator: " ")
         // Every query word must start some word of the article ("iohan" finds "Iohannis").
         return terms.allSatisfy { term in words.contains { $0.hasPrefix(term) } }

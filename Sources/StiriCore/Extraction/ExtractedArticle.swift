@@ -5,6 +5,8 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var title: String
     public var author: String?
     public var publishedAt: Date?
+    /// How much of `publishedAt` is known; nil (older caches) reads as exact.
+    public var publishedPrecision: DatePrecision?
     public var leadImageURL: URL?
     public var blocks: [ArticleBlock]
     public var gallery: [URL]
@@ -20,12 +22,16 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     /// Bump when extraction output changes in a way cached articles should pick up.
     public static let currentFormatVersion = 5
 
+    /// The page's own date, with how much of it is known.
+    public var verifiedDate: VerifiedDate? { publishedAt.map { VerifiedDate(date: $0, precision: publishedPrecision ?? .second) } }
+
     public var isCurrentFormat: Bool { (formatVersion ?? 1) >= Self.currentFormatVersion }
 
     public init(
         title: String,
         author: String? = nil,
         publishedAt: Date? = nil,
+        publishedPrecision: DatePrecision? = nil,
         leadImageURL: URL? = nil,
         blocks: [ArticleBlock],
         gallery: [URL] = [],
@@ -35,6 +41,7 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
         self.title = title
         self.author = author
         self.publishedAt = publishedAt
+        self.publishedPrecision = publishedPrecision
         self.leadImageURL = leadImageURL
         self.blocks = blocks
         self.gallery = gallery

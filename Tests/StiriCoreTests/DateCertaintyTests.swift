@@ -145,7 +145,7 @@ struct DateCertaintyTests {
                               rawCategory: nil, isNoise: false, datePrecision: .unknown)
         await store.upsert([article])
         let real = Date(timeIntervalSince1970: 1_797_180_000)
-        let updated = await store.recordPageFacts(for: article, publishedAt: real, author: "Ion Popescu")
+        let updated = await store.recordPageFacts(for: article, publishedAt: VerifiedDate(date: real, precision: .second), author: "Ion Popescu")
         #expect(updated.hasVerifiedDate)
         #expect(await store.storedDate(id: article.id)?.date == real)
         let cached = try #require(await store.cachedArticles(now: found).first { $0.id == article.id })

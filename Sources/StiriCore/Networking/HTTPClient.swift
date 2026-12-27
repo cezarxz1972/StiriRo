@@ -148,12 +148,13 @@ public struct HTTPClient: Sendable {
         guard await gate.admits(url, forced: forced) else { throw HTTPError.browserCheck }
         let pause = await gate.reserveSlot(url)
         if pause > 0 { try await Task.sleep(for: .seconds(pause)) }
+        await gate.recordRequest(url)
     }
 
     private func checked(_ response: URLResponse, from url: URL) async throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
         if SiteGate.isBrowserCheck(http) {
-            await gate.recordBrowserCheck(url)
+            await gate.recordBrowserCheck(url, isRateLimit: http.statusCode == 429)
             throw HTTPError.browserCheck
         }
         if http.statusCode < 400 { await gate.recordAnswer(url) }

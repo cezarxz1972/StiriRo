@@ -58,15 +58,13 @@ extension TitleArchive {
 
         var quick: [Job] = [], long: [Job] = []
 
-        // Știrile ProTV: a file per month since 2017, before that its sections, back to 2008.
+        // Știrile ProTV: a file per month since 2017, before that the list of everything, back to 2008.
         var protv = sitemaps(.protv, ProTVArchiveService.sitemapVolumes(for: .allTime, now: now))
         let turn = ProTVArchiveService.firstSitemapMonth.start
-        for (section, pages) in ProTVArchiveService.allSections {
-            protv.append(Job(key: "sectiune-protv-\(section)", source: .protv, label: section, kind: .listing(.init(
-                endpoints: { page in ProTVArchiveService.sectionURL(section, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (.page, section), fullPage: 40,
-                estimate: { ProTVArchiveService.sectionPage(of: $0, pages: pages, now: $1) }), before: turn, until: nil), isLong: true, closed: turn))
-        }
+        protv.append(Job(key: "lista-protv", source: .protv, label: "Ultimele știri", kind: .listing(.init(
+            endpoints: { page in ProTVTimeline.url(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+            pager: (.page, ProTVTimeline.path), fullPage: 40,
+            estimate: { ProTVTimeline.estimate(before: $0, now: $1) }), before: turn, until: nil), isLong: true, closed: turn))
         protv += wayback(.protv)
 
         quick += sitemaps(.digi24, SitemapVolume.months(from: CalendarDay.literal(2012, 6, 1), period: .allTime, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) })

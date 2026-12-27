@@ -153,7 +153,7 @@ struct PeriodBar: View {
         return false
     }
 
-    private func rangeTitle(_ period: ArchiveDateFilter) -> String { isRange(period) ? period.label : "Interval de date…" }
+    private func rangeTitle(_ period: ArchiveDateFilter) -> String { isRange(period) ? period.title : "Interval de date…" }
 }
 
 /// "De la" and "Până la" calendars, one calendar for a single day, and a field that reads

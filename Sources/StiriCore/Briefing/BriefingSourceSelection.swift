@@ -7,10 +7,17 @@ import Foundation
 public struct BriefingSourceSelection: Hashable, Sendable {
     /// Raw ids of the chosen outlets; nil = every enabled outlet. Never an empty set.
     public private(set) var sourceIDs: Set<String>?
+    /// Parts of the Știrile ProTV site (`ProTVEcosystemRegistry` ids); empty = all of it. Only while
+    /// that outlet is picked.
+    public private(set) var subsites: Set<String>
 
-    public init(sourceIDs: Set<String>? = nil) {
+    public init(sourceIDs: Set<String>? = nil, subsites: Set<String> = []) {
         self.sourceIDs = sourceIDs?.isEmpty == true ? nil : sourceIDs
+        self.subsites = self.sourceIDs?.contains(NewsSource.protv.rawValue) == true ? subsites : []
     }
+
+    /// The outlet must be picked first.
+    public mutating func setSubsites(_ ids: Set<String>) { self = BriefingSourceSelection(sourceIDs: sourceIDs, subsites: ids) }
 
     public static let all = BriefingSourceSelection()
 
@@ -37,20 +44,20 @@ public struct BriefingSourceSelection: Hashable, Sendable {
     public mutating func toggle(_ source: NewsSource, available: [NewsSource]) {
         var ids = sourceIDs ?? []
         if ids.remove(source.rawValue) == nil { ids.insert(source.rawValue) }
-        self = BriefingSourceSelection(sourceIDs: ids).normalized(for: available)
+        self = BriefingSourceSelection(sourceIDs: ids, subsites: subsites).normalized(for: available)
     }
 
     /// „Doar această sursă".
-    public mutating func selectOnly(_ source: NewsSource) { sourceIDs = [source.rawValue] }
+    public mutating func selectOnly(_ source: NewsSource) { self = BriefingSourceSelection(sourceIDs: [source.rawValue], subsites: subsites) }
 
     /// „Resetează la toate".
-    public mutating func reset() { sourceIDs = nil }
+    public mutating func reset() { self = .all }
 
     /// Without outlets that are no longer available; all when none, or every one, is left.
     public func normalized(for available: [NewsSource]) -> BriefingSourceSelection {
         guard let sourceIDs else { return self }
         let known = Set(available.map(\.rawValue)), kept = sourceIDs.intersection(known)
-        return BriefingSourceSelection(sourceIDs: kept == known && known.count > 1 ? nil : kept)
+        return BriefingSourceSelection(sourceIDs: kept == known && known.count > 1 ? nil : kept, subsites: subsites)
     }
 }
 
@@ -58,11 +65,20 @@ public struct BriefingSourceSelection: Hashable, Sendable {
 public struct BriefingScope: Hashable, Sendable {
     public let isAll: Bool
     public let sources: [NewsSource]
+    /// The chosen parts of the Știrile ProTV site; empty = all of it.
+    public let subsites: Set<String>
 
     public init(selection: BriefingSourceSelection, available: [NewsSource]) {
         let normalized = selection.normalized(for: available)
         isAll = normalized.isAll
         sources = normalized.sources(in: available)
+        subsites = sources.contains(.protv) ? normalized.subsites : []
+    }
+
+    /// "Știrile ProTV (Inspectorul PRO)" when only parts of the site are read.
+    private func name(_ source: NewsSource) -> String {
+        guard source == .protv, let parts = ProTVEcosystemRegistry.title(of: subsites) else { return source.displayName }
+        return "\(source.displayName) (\(parts))"
     }
 
     /// Masthead: "Toate sursele (6)", "Observator", "Digi24, HotNews" or "4 surse".
@@ -73,14 +89,14 @@ public struct BriefingScope: Hashable, Sendable {
 
     /// Markdown header: "Toate sursele", or every chosen outlet by name.
     public var listing: String {
-        isAll ? "Toate sursele" : sources.map(\.displayName).joined(separator: ", ")
+        isAll ? "Toate sursele" : sources.map(name).joined(separator: ", ")
     }
 
     /// File name part in plain ASCII: "Toate", "Stirile-ProTV", "Digi24-HotNews" or "4-surse".
     public var fileComponent: String {
         if isAll { return "Toate" }
         if sources.count > 3 { return "\(sources.count)-surse" }
-        return sources.map { Self.ascii($0.displayName) }.joined(separator: "-")
+        return sources.map { Self.ascii(name($0)) }.joined(separator: "-")
     }
 
     private static func ascii(_ name: String) -> String {

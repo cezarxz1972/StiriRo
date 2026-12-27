@@ -378,10 +378,10 @@ extension ArchiveSearchService {
 
     /// nil when a lookup the plan needs could not be made.
     private func plan(source: NewsSource, query: SearchQuery, hints: ArchiveHints, now: Date) async -> ArchivePlan? {
-        let key = PlanKey(source: source, words: SearchMatcher.terms(query.text), mode: query.mode, period: query.period)
+        let key = PlanKey(source: source, words: SearchMatcher.terms(query.text), mode: query.mode, period: query.period, subsites: query.subsites, isBrowsing: query.isBrowsing)
         if let known = plans.first(where: { $0.key == key }) { return known.plan }
         var lookups = ArchivePlanner.Lookups()
-        if query.mode == .author || source == .protv {
+        if !query.isBrowsing, query.mode == .author || source == .protv {
             guard let found = await lookUp(source: source, name: query.trimmed, isAuthor: query.mode == .author, hints: hints, now: now) else { return nil }
             lookups = found
         }

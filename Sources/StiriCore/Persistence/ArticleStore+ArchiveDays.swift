@@ -1,0 +1,99 @@
+import Foundation
+
+/// The parts of Știrile ProTV and the archive days already read (schema v13).
+///
+/// - `catalog.subsite_id`: which part of stirileprotv.ro a story belongs to (`ProTVEcosystemRegistry`),
+///   NULL for other outlets and for addresses no part claims. Derived from the address, so it is
+///   filled for every story already indexed.
+/// - `archive_days`: past days an outlet answered in full, with how many stories they had. A day is
+///   served from the index only while it still holds that many, so a cleanup never makes a day look
+///   emptier than it was: it is simply asked for again.
+extension ArticleStore {
+    /// A complete past day is asked for again after this long.
+    static let archiveDayLifetime: TimeInterval = 60 * 24 * 3600
+
+    // MARK: Schema (v13)
+
+    static func addArchiveColumns(_ db: SQLiteDatabase) throws {
+        try db.transaction {
+            let columns = Set(try db.query("PRAGMA table_info(catalog)") { $0.text(1) })
+            if !columns.contains("subsite_id") { try db.execute("ALTER TABLE catalog ADD COLUMN subsite_id TEXT") }
+            try db.execute("CREATE INDEX IF NOT EXISTS catalog_subsite ON catalog(subsite_id, published) WHERE subsite_id IS NOT NULL")
+            try db.execute("""
+                CREATE TABLE IF NOT EXISTS archive_days (
+                    day TEXT NOT NULL, outlet TEXT NOT NULL, stories INTEGER NOT NULL, read REAL NOT NULL,
+                    PRIMARY KEY (day, outlet)) WITHOUT ROWID
+                """)
+            let decoder = JSONDecoder(), encoder = JSONEncoder()
+            let rows = try db.query("SELECT id, published, json FROM catalog WHERE outlet = ?", [.text(NewsSource.protv.rawValue)]) { row -> (String, Double, Data)? in
+                guard let id = row.text(0), let data = row.blob(2) else { return nil }
+                return (id, row.double(1), data)
+            }
+            for (id, published, data) in rows {
+                guard let url = URL(string: id) else { continue }
+                if let subsite = ProTVEcosystemRegistry.subsite(for: url)?.id {
+                    try db.execute("UPDATE catalog SET subsite_id = ? WHERE id = ?", [.text(subsite), .text(id)])
+                }
+                // Days of 2008–2010 were indexed as if every story had appeared at midnight.
+                guard published < ProTVArchiveService.firstExactDay.start.timeIntervalSince1970,
+                      let article = try? decoder.decode(Article.self, from: data), let date = article.verifiedDate else { continue }
+                let settled = ProTVArchiveService.settled(date, of: article.url)
+                guard settled != date else { continue }
+                var fixed = article
+                fixed.publishedAt = settled.date
+                fixed.datePrecision = settled.precision
+                guard let json = try? encoder.encode(fixed) else { continue }
+                try db.execute("UPDATE catalog SET published = ?, json = ? WHERE id = ?",
+                               [.double(settled.date.timeIntervalSince1970), .blob(json), .text(id)])
+            }
+        }
+    }
+
+    // MARK: Days
+
+    /// Indexed stories of one outlet on one Bucharest calendar day, newest first.
+    public func articles(on day: CalendarDay, source: NewsSource) -> [Article] {
+        let rows = (try? db.query("SELECT json FROM catalog WHERE outlet = ? AND published >= ? AND published < ? ORDER BY published DESC",
+                                  [.text(source.rawValue), .double(day.start.timeIntervalSince1970), .double(day.nextStart.timeIntervalSince1970)]) { row in
+            row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+        }) ?? []
+        return applyingRevisions(applyingAuthors(rows.filter(\.hasVerifiedDate)))
+    }
+
+    /// The stories of a past day this Mac already read whole; nil when it has to be asked for.
+    public func archivedDay(_ day: CalendarDay, source: NewsSource, now: Date = .now) -> [Article]? {
+        guard let known = (try? db.query("SELECT stories, read FROM archive_days WHERE day = ? AND outlet = ?", [.text(day.iso), .text(source.rawValue)]) { row in
+            (stories: Int(row.double(0)), read: row.double(1))
+        })?.first, now.timeIntervalSince1970 - known.read < Self.archiveDayLifetime else { return nil }
+        let articles = articles(on: day, source: source)
+        return articles.isEmpty || articles.count < known.stories ? nil : articles
+    }
+
+    /// Remembers that an outlet gave everything it has for a day, once its stories are indexed.
+    public func recordArchiveDay(_ day: CalendarDay, source: NewsSource, now: Date = .now) {
+        let count = articles(on: day, source: source).count
+        guard count > 0 else { return }
+        try? db.execute("INSERT OR REPLACE INTO archive_days (day, outlet, stories, read) VALUES (?, ?, ?, ?)",
+                        [.text(day.iso), .text(source.rawValue), .double(Double(count)), .double(now.timeIntervalSince1970)])
+    }
+
+    /// Which of these stories are indexed with a date of their own.
+    public func datedIDs(among ids: [String]) -> Set<String> {
+        var known = Set<String>()
+        for chunk in Self.chunks(ids) {
+            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = (try? db.query("SELECT id FROM catalog WHERE id IN (\(marks)) AND NOT instr(json, CAST('\"datePrecision\":\"unknown\"' AS BLOB))",
+                                      chunk.map(SQLiteDatabase.Value.text)) { $0.text(0) }) ?? []
+            known.formUnion(rows)
+        }
+        return known
+    }
+
+    /// How many indexed stories each part of the site has.
+    public func subsiteCounts() -> [String: Int] {
+        let rows = (try? db.query("SELECT subsite_id, count(*) FROM catalog WHERE subsite_id IS NOT NULL GROUP BY subsite_id") { row in
+            row.text(0).map { ($0, Int(row.double(1))) }
+        }) ?? []
+        return Dictionary(rows, uniquingKeysWith: +)
+    }
+}

@@ -21,7 +21,9 @@ public enum ArticleExtractor {
         let leadImage = (meta(document, "og:image") ?? structured.image).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL }
         // JSON-LD → meta → HTML byline; a named journalist beats a desk byline.
         let author = AuthorExtractor.author(document: document, url: url, structuredAuthor: structured.author)
-        let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap(PageMetadataParser.parseDate)
+        let published = (meta(document, "article:published_time") ?? structured.datePublished).flatMap { stamp in
+            PageMetadataParser.parseDate(stamp).map { ProTVArchiveService.settled(VerifiedDate(date: $0, precision: PageMetadataParser.precision(of: stamp)), of: url) }
+        }
 
         // Lead paragraph lives outside the body container on some sites.
         let leadText = firstNonEmpty(rules.lead.map { try? document.select($0).first()?.text() })
@@ -96,7 +98,8 @@ public enum ArticleExtractor {
         return ExtractedArticle(
             title: title,
             author: author,
-            publishedAt: published,
+            publishedAt: published?.date,
+            publishedPrecision: published?.precision,
             leadImageURL: leadImage,
             blocks: blocks,
             gallery: gallery,
@@ -108,12 +111,13 @@ public enum ArticleExtractor {
     // MARK: - Helpers
 
     private static func summaryOnly(
-        title: String, summary: String, image: URL? = nil, author: String? = nil, date: Date? = nil
+        title: String, summary: String, image: URL? = nil, author: String? = nil, date: VerifiedDate? = nil
     ) -> ExtractedArticle {
         ExtractedArticle(
             title: title,
             author: author,
-            publishedAt: date,
+            publishedAt: date?.date,
+            publishedPrecision: date?.precision,
             leadImageURL: image,
             blocks: summary.isEmpty ? [] : [.paragraph(summary)],
             method: .feedSummary

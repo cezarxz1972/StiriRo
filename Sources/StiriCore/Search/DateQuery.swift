@@ -64,6 +64,11 @@ public struct CalendarDay: Hashable, Sendable, Comparable, CustomStringConvertib
         return CalendarDay(containing: Self.calendar.date(byAdding: .day, value: days, to: noon) ?? noon)
     }
 
+    /// The same day of another year; 28 February for a 29th that year does not have.
+    public func inYear(_ year: Int) -> CalendarDay? {
+        CalendarDay(year: year, month: month, day: day) ?? CalendarDay(year: year, month: month, day: 28)
+    }
+
     /// 1 = Sunday … 7 = Saturday.
     public var weekday: Int {
         Self.calendar.component(.weekday, from: start.addingTimeInterval(12 * 3600))
@@ -84,6 +89,12 @@ public struct CalendarDay: Hashable, Sendable, Comparable, CustomStringConvertib
     public var title: String {
         let name = Self.monthNames[month - 1]
         return "\(day) \(name.prefix(1).uppercased() + name.dropFirst()) \(year)"
+    }
+
+    /// "Decembrie 2023"
+    public static func monthTitle(year: Int, month: Int) -> String {
+        let name = monthNames[min(max(month, 1), 12) - 1]
+        return "\(name.prefix(1).uppercased() + name.dropFirst()) \(year)"
     }
 
     /// "5 dec 2023": what the search field shows after day-by-day navigation.

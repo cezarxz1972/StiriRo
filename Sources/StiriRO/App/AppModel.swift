@@ -299,6 +299,8 @@ final class AppModel {
         static let keepRunningForAlerts = "keepRunningForAlerts"
     }
 
+    /// Reads any day of the Știrile ProTV archive (Caută, Ediție pe dată, Briefing).
+    let protvArchive: ProTVArchive
     let titleArchive: TitleArchive?
     var titleArchiveStatus = TitleArchiveStatus()
     @ObservationIgnored var titleTask: Task<Void, Never>?
@@ -327,29 +329,31 @@ final class AppModel {
         contentService = ArticleContentService(store: store)
         feedService = FeedService(validatorCache: HTTPValidatorCache(store: store))
         enrichment = AuthorEnrichmentService(store: store)
+        // Long readings of an archive keep a modest pace, whatever they read.
+        let paced = PacedFetcher()
         // One archive reader for both pages, and one cache of past months for the search too, so
         // they share the sitemaps already downloaded.
         let sitemaps = SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory())
-        let archive = DateArchiveService(sitemaps: sitemaps)
-        dateEdition = DateEditionModel(store: store, archive: archive)
-        briefing = BriefingModel(store: store, archive: archive)
-        // Long readings of an archive keep a modest pace, whatever they read.
-        let paced = PacedFetcher()
+        let protvArchive = ProTVArchive(client: paced, store: store, sitemaps: sitemaps, recovery: ProTVRecovery(pages: paced))
+        let archive = DateArchiveService(sitemaps: sitemaps, store: store, protv: protvArchive)
+        self.protvArchive = protvArchive
+        dateEdition = DateEditionModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
+        briefing = BriefingModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
         let namesFile = ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "names.sqlite")
-        nameIndex = try? NameIndex(fileURL: namesFile, client: paced)
+        nameIndex = try? NameIndex(fileURL: namesFile, client: PacedFetcher(burst: 4, spare: PacedFetcher.courtesy))
         // Its own pace, without a quick start: it steps aside while the person searches.
         let titles = try? TitleArchive(fileURL: ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "titles.sqlite"),
-                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1))
+                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1, spare: PacedFetcher.courtesy))
         titleArchive = titles
         search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
-                             dateService: archive, hydrator: ArticleHydrator(client: paced, maxConcurrent: 6, perArticleTimeout: .seconds(24)))
+                             dateService: archive, hydrator: ArticleHydrator(client: HTTPClient(timeout: 10), maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true))
         onlineSearch = OnlineSearchModel { query in
             let saved = await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
             let known = Set(saved.map(\.id))
             let titles = await titles?.search(query, limit: OnlineSearchModel.localLimit) ?? []
             return saved + titles.filter { !known.contains($0.id) }
         }
-        storage = StorageModel(store: store)
+        storage = StorageModel(store: store, archive: archive)
         customSources = CustomSourcesModel(store: store)
         sync = SyncModel(store: store)
 
@@ -785,6 +789,7 @@ final class AppModel {
         search.suspendForIdle()
         dateEdition.suspendForIdle()
         briefing.enterDeepIdle()
+        Task { [protvArchive] in await protvArchive.releaseMemory() }
         MediaIdleController.shared.suspend()
         Task.detached(priority: .utility) {
             await ImagePipeline.shared.cancelInFlightLoads()
@@ -1077,10 +1082,10 @@ final class AppModel {
 
     /// The reader extracted the page's own publication date (already persisted by
     /// `ArticleContentService`): an unknown date becomes verified everywhere at once.
-    func notePublished(_ date: Date?, for article: Article) {
+    func notePublished(_ date: VerifiedDate?, for article: Article) {
         guard let date else { return }
-        if article.hasVerifiedDate, CalendarDay(containing: date) > CalendarDay(containing: article.publishedAt) { return }
-        applyDates([article.id: VerifiedDate(date: date, precision: .second)])
+        if article.hasVerifiedDate, CalendarDay(containing: date.date) > CalendarDay(containing: article.publishedAt) { return }
+        applyDates([article.id: date])
     }
 
     /// The date is unknown but a page read is still pending (show "Se verifică data…").
@@ -1130,8 +1135,10 @@ final class AppModel {
     /// The date edition through the same filters and layout as Astăzi.
     var dateEditionLayout: TodayLayout {
         let filters = quickFilters
-        let stories = dateEdition.stories.filter { story in
-            (!hideNoise || !story.isNoise) && enabledSources.contains(story.lead.source)
+        // A chosen part of a site is shown whole, its horoscope too.
+        let isChosenPart = !dateEdition.subsites.isEmpty
+        let stories = dateEdition.shownStories.filter { story in
+            (!hideNoise || isChosenPart || !story.isNoise) && enabledSources.contains(story.lead.source)
                 && (!filters.isActive || filters.allows(story.lead, isRead: readIDs.contains(story.lead.id)))
         }
         return TodayLayout(stories: stories)
@@ -1423,7 +1430,7 @@ final class AppModel {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
         switch format {
         case .reference:
-            writeToPasteboard(Citation.reference(article, author: author, title: content?.title))
+            writeToPasteboard(Citation.reference(article, author: author, title: content?.title, date: content?.verifiedDate ?? publishedDate(for: article)))
             showPill("Referința a fost copiată")
         case .markdownLink:
             writeToPasteboard(Citation.markdownLink(article, title: content?.title))

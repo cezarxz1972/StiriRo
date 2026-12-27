@@ -54,12 +54,14 @@ private struct BriefingDayNavigator: View {
                 .labelStyle(.iconOnly)
                 .help("Alege o zi din calendar")
                 .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
-                    EditionCalendar(day: briefing.day) { day in
+                    EditionCalendar(day: briefing.day, onPick: { day in
                         calendarShownState.wrappedValue = false
                         briefing.select(day)
-                    }
+                    }, onYear: { briefing.select($0) })
                     .padding(12)
                 }
+
+            YearMenu(day: briefing.day) { briefing.select(year: $0) }
 
             Button("Ziua următoare", systemImage: "chevron.right") { briefing.step(by: 1) }
                 .labelStyle(.iconOnly)
@@ -103,6 +105,9 @@ struct BriefingSourceStrip: View {
 
                 ForEach(model.briefingSources) { source in
                     BriefingSourceChip(source: source)
+                    if source == .protv, briefing.selection.isPicked(.protv) {
+                        SubsiteMenu(selection: briefing.selection.subsites, counts: briefing.subsiteCounts) { briefing.setSubsites($0) }
+                    }
                 }
 
                 if !briefing.selection.isAll {
@@ -219,6 +224,8 @@ struct BriefingArchiveNotice: View {
                     .fontWeight(.semibold)
             }
             .font(.callout)
+        } else if let line = briefing.progressLine {
+            ArchiveProgressStrip(line: line, onStop: briefing.stopReading)
         } else if briefing.isLoadingArchives, !briefing.briefing.isEmpty {
             HStack(spacing: 8) {
                 Spinner(.mini)

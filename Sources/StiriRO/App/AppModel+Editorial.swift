@@ -50,14 +50,14 @@ extension AppModel {
 
     func copyQuote(_ quote: ExtractedQuote, from article: Article, content: ExtractedArticle?) {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
-        let date = content?.publishedAt ?? publishedDate(for: article)?.date
+        let date = content?.verifiedDate ?? publishedDate(for: article)
         writeToPasteboard(QuoteExtractor.citation(quote, article: article, author: author, date: date))
         showPill("Citatul a fost copiat")
     }
 
     func copyAllQuotes(_ quotes: [ExtractedQuote], from article: Article, content: ExtractedArticle?) {
         let author = AuthorNormalizer.best([content?.author, author(for: article)])
-        let date = content?.publishedAt ?? publishedDate(for: article)?.date
+        let date = content?.verifiedDate ?? publishedDate(for: article)
         writeToPasteboard(QuoteExtractor.markdown(quotes, article: article, author: author, title: content?.title, date: date))
         showPill(quotes.count == 1 ? "Citatul a fost copiat (Markdown)" : "\(quotes.count) citate copiate (Markdown)")
     }

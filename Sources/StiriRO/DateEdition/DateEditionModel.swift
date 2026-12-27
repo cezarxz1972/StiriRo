@@ -5,8 +5,9 @@ import StiriCore
 /// "Ediție pe dată": every article of one Bucharest calendar day from all six outlets, ranked
 /// and clustered exactly like "Astăzi" and laid out with the same `TodayLayout`.
 ///
-/// Tier 3 (local SQLite: feed cache, earlier archive visits, saved, history) shows at once; the
-/// outlets' archives then stream in concurrently (`DateArchiveService`, 12 s per outlet), with a
+/// Local SQLite (feed cache, earlier archive visits, saved, history) shows at once; the outlets'
+/// archives then stream in concurrently (`DateArchiveService`: 12 s per outlet, longer for Știrile
+/// ProTV, whose list is read page by page and which can be narrowed to parts of its site), with a
 /// debounced re-rank off the main actor. Picking another day cancels everything in flight. Only
 /// the leads near the top are hydrated (real headline, photo, byline; 4 pages at once), and
 /// everything found is stored in the search index under the usual storage caps.
@@ -23,6 +24,12 @@ final class DateEditionModel {
     private(set) var stories: [RankedStory] = []
     private(set) var statuses: [NewsSource: SourceArchiveStatus] = [:]
     private(set) var counts: [NewsSource: Int] = [:]
+    /// What each outlet is reading right now ("pagina 10118").
+    private(set) var notes: [NewsSource: String] = [:]
+    /// Parts of the Știrile ProTV site; empty = every story of the day. Kept from day to day.
+    private(set) var subsites: Set<String> = []
+    /// Stories of the day in each part of that site.
+    private(set) var subsiteCounts: [String: Int] = [:]
     private(set) var isLoading = false
     private(set) var isRanking = false
 
@@ -43,18 +50,25 @@ final class DateEditionModel {
     private let store: ArticleStore?
     private let archive: DateArchiveService
     private let ranking = RankingService()
-    private let hydrator = ArticleHydrator()
+    private let hydrator: ArticleHydrator
     /// Leads hydrated per pass (the top of the page: hero, split, coverage, latest, sections).
     private static let hydrationDepth = 40
 
-    init(store: ArticleStore?, archive: DateArchiveService) {
+    init(store: ArticleStore?, archive: DateArchiveService, hydrator: ArticleHydrator = ArticleHydrator()) {
         self.store = store
         self.archive = archive
+        self.hydrator = hydrator
     }
 
     var today: CalendarDay { CalendarDay(containing: .now) }
     var canGoForward: Bool { day.map { $0 < today } ?? false }
     var totalCount: Int { counts.values.reduce(0, +) }
+
+    /// "Arhivă Știrile ProTV · 14 mai 2012 · pagina 10118 · 18 articole găsite", while a day is read.
+    var progressLine: String? {
+        guard let day, let source = ArchiveProgress.slowest(statuses, notes: notes) else { return nil }
+        return ArchiveProgress.line(source, on: day, note: notes[source], found: counts[source] ?? 0)
+    }
 
     func isHydrating(_ id: String) -> Bool { hydrating.contains(id) }
 
@@ -120,6 +134,36 @@ final class DateEditionModel {
         select(day.adding(days: days))
     }
 
+    /// The same day in another year (28 February for a 29th that year does not have).
+    func select(year: Int) {
+        guard let day else { return }
+        if let target = day.inYear(year) { select(target) }
+    }
+
+    /// Parts of the Știrile ProTV site. The day is already here whole, so nothing is asked again.
+    func setSubsites(_ ids: Set<String>) {
+        guard ids != subsites else { return }
+        subsites = ids
+        scheduleHydration()
+    }
+
+    /// The day's stories, or those of the chosen parts of the Știrile ProTV site.
+    var shownStories: [RankedStory] {
+        subsites.isEmpty ? stories : stories.compactMap { $0.focused(onSubsites: subsites) }
+    }
+
+    /// "Oprește": what was found stays, and "Reîncearcă" goes on.
+    func stopReading() {
+        guard isLoading || !retryTasks.isEmpty else { return }
+        task?.cancel()
+        task = nil
+        for task in retryTasks.values { task.cancel() }
+        retryTasks = [:]
+        for (source, status) in statuses where status == .loading { statuses[source] = .partial(counts[source] ?? 0) }
+        notes = [:]
+        isLoading = false
+    }
+
     /// Back to the prompt.
     func clear() {
         cancelAll()
@@ -131,6 +175,9 @@ final class DateEditionModel {
         stories = []
         statuses = [:]
         counts = [:]
+        notes = [:]
+        subsites = []
+        subsiteCounts = [:]
         isLoading = false
     }
 
@@ -154,6 +201,8 @@ final class DateEditionModel {
         articles = []
         stories = []
         counts = [:]
+        notes = [:]
+        subsiteCounts = [:]
         hydrated = []
         mustLoadAgain = false
         readArchives(day)
@@ -178,6 +227,8 @@ final class DateEditionModel {
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
             for (source, status) in result.statuses { self.statuses[source] = status }
+            self.notes = [:]
+            self.task = nil
             self.isLoading = false
             self.ingest(result.articles, generation: generation)
             let found = result.articles
@@ -188,6 +239,7 @@ final class DateEditionModel {
     private func ingest(_ update: DateArchiveUpdate, generation: Int) {
         guard generation == self.generation else { return }
         statuses[update.source] = update.status
+        notes[update.source] = update.status == .loading ? update.note : nil
         ingest(update.articles, generation: generation)
     }
 
@@ -204,11 +256,12 @@ final class DateEditionModel {
         statuses[source] = .loading
         retryTasks[source]?.cancel()
         retryTasks[source] = Task { [weak self, archive, store] in
-            let result = await archive.articles(on: day, sources: [source]) { [weak self] update in
+            let result = await archive.articles(on: day, sources: [source], isFresh: true) { [weak self] update in
                 await self?.ingest(update, generation: generation)
             }
-            guard let self, generation == self.generation else { return }
+            guard let self, !Task.isCancelled, generation == self.generation else { return }
             if let status = result.statuses[source] { self.statuses[source] = status }
+            self.notes[source] = nil
             self.retryTasks[source] = nil
             await store?.storeDayArchive(result.articles)
         }
@@ -230,7 +283,9 @@ final class DateEditionModel {
             guard !Task.isCancelled, generation == self.generation else { return }
             self.articles = input
             self.stories = ranked
-            self.counts = Dictionary(grouping: DateEdition.articles(input, on: day), by: \.source).mapValues(\.count)
+            let ofDay = DateEdition.articles(input, on: day)
+            self.counts = Dictionary(grouping: ofDay, by: \.source).mapValues(\.count)
+            self.subsiteCounts = ProTVEcosystemRegistry.counts(in: ofDay)
             self.isRanking = false
             self.scheduleHydration()
         }
@@ -242,9 +297,9 @@ final class DateEditionModel {
         guard !isSuspended, hydrationTask == nil else { return }
         // Headline, byline, thumbnail, and an exact time for leads whose date is unknown or only a
         // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
-        let candidates = stories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
+        let candidates = shownStories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
             !hydrated.contains(lead.id)
-                && (ArticleHydrator.needsHydration(lead, authors: true, images: true) || lead.effectiveDatePrecision <= .day)
+                && (ArticleHydrator.needsHydration(lead, authors: true, images: true) || ArticleHydrator.wantsExactTime(lead))
         }
         guard !candidates.isEmpty else { return }
         let ids = candidates.map(\.id)

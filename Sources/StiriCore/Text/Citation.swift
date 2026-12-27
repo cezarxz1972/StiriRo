@@ -18,6 +18,14 @@ public enum EditorialDate {
         return String(format: "%02d.%02d.%04d %02d:%02d", parts.day ?? 0, parts.month ?? 0, parts.year ?? 0, parts.hour ?? 0, parts.minute ?? 0)
     }
 
+    /// The same for a date of which maybe only the day is known ("13.12.2026", never a made-up
+    /// 12:00); nil when it is not known at all.
+    public static func numeric(_ verified: VerifiedDate?) -> String? {
+        guard let verified, verified.precision != .unknown else { return nil }
+        let text = numeric(verified.date)
+        return verified.precision == .day ? String(text.prefix(10)) : text
+    }
+
     static let weekdayNames = ["Duminică", "Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă"]
 
     /// "Duminică, 13 decembrie 2026".
@@ -28,13 +36,15 @@ public enum EditorialDate {
 
 /// Editorial citations and Markdown export for documentation work.
 public enum Citation {
-    /// `Titlu — Autor, Sursă (DD.MM.YYYY HH:mm) | https://…` (the author is omitted when unknown).
-    public static func reference(_ article: Article, author: String?, title: String? = nil, date: Date? = nil) -> String {
+    /// `Titlu — Autor, Sursă (DD.MM.YYYY HH:mm) | https://…` (what is not known is left out).
+    public static func reference(_ article: Article, author: String?, title: String? = nil, date: VerifiedDate? = nil) -> String {
         let headline = HeadlineCleaner.collapse(title ?? article.title)
         var credit = article.source.displayName
         if let author = AuthorNormalizer.normalize(author), !author.isEmpty { credit = "\(author), \(credit)" }
-        return "\(headline) — \(credit) (\(EditorialDate.numeric(date ?? article.publishedAt))) | \(article.url.absoluteString)"
+        return "\(headline) — \(credit)\(moment(date ?? article.verifiedDate)) | \(article.url.absoluteString)"
     }
+
+    static func moment(_ date: VerifiedDate?) -> String { EditorialDate.numeric(date).map { " (\($0))" } ?? "" }
 
     /// `[Titlu](URL)` with brackets escaped and parentheses in the URL percent-encoded.
     public static func markdownLink(_ article: Article, title: String? = nil) -> String {
@@ -59,7 +69,7 @@ public enum Citation {
     /// Plain-text article: title, byline, link, then the body (or the summary when no body).
     public static func cleanText(_ article: Article, author: String?, content: ExtractedArticle?) -> String {
         var lines = [HeadlineCleaner.collapse(content?.title ?? article.title)]
-        var byline = [article.source.displayName, EditorialDate.numeric(content?.publishedAt ?? article.publishedAt)]
+        var byline = [article.source.displayName] + [EditorialDate.numeric(content?.verifiedDate ?? article.verifiedDate)].compactMap { $0 }
         if let author = AuthorNormalizer.normalize(author) { byline.insert(author, at: 0) }
         lines.append(byline.joined(separator: ", "))
         lines.append(article.url.absoluteString)
@@ -113,7 +123,7 @@ public enum MarkdownExporter {
             lines += ["", "## \(escape(HeadlineCleaner.collapse(article.title)))", ""]
             lines.append("- **Sursă:** \(article.source.displayName)")
             if let author = AuthorNormalizer.normalize(entry.author) { lines.append("- **Autor:** \(escape(author))") }
-            lines.append("- **Data:** \(EditorialDate.numeric(article.publishedAt))")
+            if let published = EditorialDate.numeric(article.verifiedDate) { lines.append("- **Data:** \(published)") }
             if let date = entry.date { lines.append("- **\(dateLabel):** \(EditorialDate.numeric(date))") }
             lines.append("- **Link:** <\(article.url.absoluteString)>")
             let summary = HeadlineCleaner.collapse(article.summary)

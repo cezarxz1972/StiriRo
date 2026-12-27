@@ -9,7 +9,10 @@ struct CompactCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                SourceWordmark(source: story.lead.source, size: 11)
+                HStack(spacing: 6) {
+                    SourceWordmark(source: story.lead.source, size: 11)
+                    SubsiteTag(article: story.lead)
+                }
                 Text(story.lead.title)
                     .displayFont(size: 15, weight: .semibold)
                     .readHeadline(model.isRead(story.lead))

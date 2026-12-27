@@ -23,6 +23,11 @@ public struct ListingItem: Hashable, Sendable {
 /// never leak into results and the last result's span never runs into the footer's store badges.
 public enum ArticleListingParser {
     public static func items(html fullHTML: String, source: NewsSource, mainRegionOnly: Bool = false) -> [ListingItem] {
+        // Every list of Știrile ProTV is made of the same cards; its homepage is not.
+        if source == .protv {
+            let cards = ProTVCards.items(html: fullHTML)
+            if !cards.isEmpty { return cards }
+        }
         let html = mainRegionOnly ? ListingRegion.mainContent(fullHTML) : fullHTML
         let spans = ArticleSpans(html: html, source: source, allSections: mainRegionOnly)
         let titles = HomepageFeedParser.anchorTitles(html: html, source: source)

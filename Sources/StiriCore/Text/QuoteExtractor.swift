@@ -246,20 +246,21 @@ public enum QuoteExtractor {
     // MARK: Copying
 
     /// `„…” — Sursă, Autor (DD.MM.YYYY HH:mm) | URL` (the author is omitted when unknown).
-    public static func citation(_ quote: ExtractedQuote, article: Article, author: String?, date: Date? = nil) -> String {
+    public static func citation(_ quote: ExtractedQuote, article: Article, author: String?, date: VerifiedDate? = nil) -> String {
         var credit = article.source.displayName
         if let author = AuthorNormalizer.normalize(author), !author.isEmpty { credit += ", \(author)" }
-        return "„\(quote.text)” — \(credit) (\(EditorialDate.numeric(date ?? article.publishedAt))) | \(article.url.absoluteString)"
+        return "„\(quote.text)” — \(credit)\(Citation.moment(date ?? article.verifiedDate)) | \(article.url.absoluteString)"
     }
 
     /// Every quote as a Markdown document: heading, blockquotes with speakers, source line.
     public static func markdown(_ quotes: [ExtractedQuote], article: Article, author: String?, title: String? = nil,
-                                date: Date? = nil) -> String {
+                                date: VerifiedDate? = nil) -> String {
         let headline = HeadlineCleaner.collapse(title ?? article.title)
         var lines = ["## Citate — \(Citation.escapeMarkdown(headline))", ""]
         var credit = article.source.displayName
         if let author = AuthorNormalizer.normalize(author) { credit += ", \(author)" }
-        lines.append("_\(Citation.escapeMarkdown(credit)) · \(EditorialDate.numeric(date ?? article.publishedAt))_ · <\(article.url.absoluteString)>")
+        let printed = EditorialDate.numeric(date ?? article.verifiedDate).map { " · \($0)" } ?? ""
+        lines.append("_\(Citation.escapeMarkdown(credit))\(printed)_ · <\(article.url.absoluteString)>")
         for quote in quotes {
             lines.append("")
             lines.append("> „\(Citation.escapeMarkdown(quote.text))”")

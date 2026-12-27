@@ -164,7 +164,8 @@ private struct TimelineClusterCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(cluster.articles) { article in
                 HStack(alignment: .top, spacing: 10) {
-                    Text(EditorialDate.clock(article.publishedAt))
+                    // Some archives only know the day: an estimate is never printed as a time.
+                    Text(article.effectiveDatePrecision > .day ? EditorialDate.clock(article.publishedAt) : "–")
                         .font(.callout.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(article.id == cluster.lead.id ? Theme.accent : Color.secondary)
@@ -172,7 +173,7 @@ private struct TimelineClusterCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             SourceMark(source: article.source, size: 14)
-                            Text(article.source.displayName).font(.caption.weight(.semibold))
+                            Text(article.outletLabel).font(.caption.weight(.semibold))
                             if let author = model.author(for: article), !AuthorNormalizer.isDesk(author) {
                                 Text("·").font(.caption).foregroundStyle(.secondary)
                                 AuthorLink(name: author).font(.caption).foregroundStyle(.secondary).lineLimit(1)

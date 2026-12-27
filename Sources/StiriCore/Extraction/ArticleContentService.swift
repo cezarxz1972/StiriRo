@@ -41,7 +41,7 @@ public actor ArticleContentService {
             // Single source of truth for bylines and dates: whatever the page names (or "none")
             // and its own publication date are stored and indexed at once (search index, feed
             // cache, bylines), whether the article was opened, pre-fetched or copied.
-            await store?.recordPageFacts(for: article, publishedAt: extracted.publishedAt, author: extracted.author)
+            await store?.recordPageFacts(for: article, publishedAt: extracted.verifiedDate, author: extracted.author)
         }
         return extracted
     }

@@ -24,6 +24,9 @@ struct DateEditionView: View {
                     Masthead(isRefreshing: edition.isLoading, dateText: day.title, activityText: "Se încarcă arhivele surselor…")
                     DateEditionBar()
                     EditionCoverageStrip()
+                    if let line = edition.progressLine {
+                        ArchiveProgressStrip(line: line, onStop: edition.stopReading)
+                    }
                     QuickFilterBar()
                     content(edition, layout: layout)
                         // Exact date and time on every card ("13 Dec 2026 · 21:37"), never an age.
@@ -58,6 +61,11 @@ struct DateEditionView: View {
         if layout.isEmpty {
             if edition.isLoading || edition.isRanking {
                 FeedPlaceholder(isLoading: true)
+            } else if let parts = ProTVEcosystemRegistry.title(of: edition.subsites), edition.shownStories.isEmpty, !edition.stories.isEmpty {
+                EmptyState(title: "Nicio știre din \(parts)", symbol: "square.grid.2x2",
+                           message: "În această zi, Știrile ProTV a publicat doar în alte secțiuni.", actionTitle: "Arată toate știrile zilei") {
+                    edition.setSubsites([])
+                }
             } else if model.quickFilters.isActive && !edition.stories.isEmpty {
                 FilteredOutState()
             } else {
@@ -101,12 +109,14 @@ struct DateEditionBar: View {
             }
             .help("Alege o zi din calendar")
             .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
-                EditionCalendar(day: edition.day ?? edition.today) { day in
+                EditionCalendar(day: edition.day ?? edition.today, onPick: { day in
                     calendarShown = false
                     edition.select(day)
-                }
+                }, onYear: { edition.select($0) })
                 .padding(12)
             }
+
+            YearMenu(day: edition.day ?? edition.today) { edition.select(year: $0) }
 
             Button {
                 edition.step(by: 1)
@@ -164,12 +174,25 @@ struct DateField: View {
     }
 }
 
-/// Native graphical date picker in Bucharest time, limited to today.
+/// Native graphical date picker in Bucharest time, limited to today, with a direct way to any year:
+/// month by month, 2012 is a hundred and seventy clicks away.
 struct EditionCalendar: View {
     let day: CalendarDay
     let onPick: (CalendarDay) -> Void
+    /// Another year was chosen, for the same day; by default as if that day had been clicked.
+    var onYear: ((CalendarDay) -> Void)?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            YearMenu(day: day) { year in
+                guard let target = day.inYear(year) else { return }
+                (onYear ?? onPick)(min(target, CalendarDay(containing: .now)))
+            }
+            picker
+        }
+    }
+
+    private var picker: some View {
         DatePicker(
             "Data ediției",
             selection: Binding(
@@ -191,6 +214,7 @@ struct EditionCalendar: View {
 /// First visit: a welcoming card that asks for the day straight away.
 struct DatePromptCard: View {
     @Environment(AppModel.self) private var model
+    private let shownDayState = State<CalendarDay>(initialValue: CalendarDay(containing: .now))
 
     var body: some View {
         @Bindable var edition = model.dateEdition
@@ -214,9 +238,10 @@ struct DatePromptCard: View {
             HStack(spacing: 8) {
                 ShortcutChip(title: "Ieri") { edition.select(today.adding(days: -1)) }
                 ShortcutChip(title: "Acum o săptămână") { edition.select(today.adding(days: -7)) }
-                ShortcutChip(title: "Acum un an") { edition.select(today.adding(days: -365)) }
+                ShortcutChip(title: "Acum un an") { edition.select(today.inYear(today.year - 1) ?? today) }
+                ShortcutChip(title: "Acum 10 ani") { edition.select(today.inYear(today.year - 10) ?? today) }
             }
-            EditionCalendar(day: today) { edition.select($0) }
+            EditionCalendar(day: shownDayState.wrappedValue, onPick: { edition.select($0) }, onYear: { shownDayState.wrappedValue = $0 })
         }
         .padding(28)
         .frame(maxWidth: 480)
@@ -258,6 +283,9 @@ struct EditionCoverageStrip: View {
                 ForEach(model.allSources) { source in
                     EditionSourceChip(source: source, count: edition.counts[source] ?? 0, status: edition.statuses[source]) {
                         edition.retry(source)
+                    }
+                    if source == .protv {
+                        SubsiteMenu(selection: edition.subsites, counts: edition.subsiteCounts) { edition.setSubsites($0) }
                     }
                 }
             }

@@ -36,6 +36,8 @@ public struct DateArchiveUpdate: Sendable {
     /// Everything this outlet found so far (strictly within the day, deduplicated).
     public var articles: [Article]
     public var status: SourceArchiveStatus
+    /// What is being read right now ("pagina 10118"), for the progress line.
+    public var note: String?
 }
 
 /// Fetches all outlets' archives for one day concurrently, each in its own task with a strict
@@ -47,12 +49,15 @@ public struct DateArchiveUpdate: Sendable {
 /// |------------|------------------------------------------|----------------------------------------------------|
 /// | HotNews    | WordPress REST date window (paged)       | per-day sitemap                                   |
 /// | Digi24     | news sitemap (last 2 days)               | monthly sitemap + article-id bracket              |
-/// | ProTV      | —                                        | monthly sitemap (unchanged)                       |
+/// | ProTV      | "Ultimele știri", opened at the day      | monthly sitemap (2017 on), then saved copies      |
 /// | Observator | news sitemap (last 36 h)                 | numbered sitemaps, binary search + id bracket     |
 /// | Agerpres   | weekday digest `/stirile-zilei/<n>`      | section listings, interpolation search on pages   |
 /// | Kanal D    | news sitemap (last 36 h)                 | yearly / per-section sitemaps + id bracket        |
 ///
-/// Tier 3 (the local SQLite archive) is merged by the caller.
+/// Tier 3 (the local SQLite archive) is merged by the caller. A past day an outlet gave whole is
+/// remembered (`ArticleStore.archivedDay`): opened again, it comes from the index, without a request.
+/// Știrile ProTV has its own reader (`ProTVArchive`), with more time: its stories stream in at once,
+/// and what takes longer is only the search for copies of the ones it dropped.
 ///
 /// Memory: a parsed monthly sitemap is a few thousand small entries; at most four are kept
 /// (10 minutes) so stepping day by day does not download the same month again. Observator
@@ -62,19 +67,32 @@ public actor DateArchiveService {
     private let perSourceTimeout: Duration
     /// Closed months and years kept on disk (shared with the archive search); nil in tests.
     private let sitemaps: SitemapDiskCache?
+    private let store: ArticleStore?
+    private let protv: ProTVArchive
+    private let protvTimeout: Duration
     private var sitemapCache: [(url: URL, loaded: Date, entries: [SitemapEntry], validators: HTTPValidators)] = []
+    /// A day older than this no longer changes.
+    static let settledAfter = 3
     private var observatorFiles: [(number: Int, url: URL)] = []
     private var observatorStarts: [URL: Date] = [:]
     /// Agerpres listing pages seen: section → [(page, median day)].
     private var agerpresAnchors: [String: [(page: Int, day: CalendarDay)]] = [:]
 
-    public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(12), sitemaps: SitemapDiskCache? = nil) {
+    /// - Parameters:
+    ///   - store: keeps what is found, and which days are complete; nil in tests.
+    ///   - protv: the Știrile ProTV reader; by default one that uses `client`.
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(12), sitemaps: SitemapDiskCache? = nil,
+                store: ArticleStore? = nil, protv: ProTVArchive? = nil, protvTimeout: Duration = .seconds(75)) {
         self.client = client
         self.sitemaps = sitemaps
         self.perSourceTimeout = perSourceTimeout
+        self.store = store
+        self.protv = protv ?? ProTVArchive(client: client, sitemaps: sitemaps)
+        self.protvTimeout = protvTimeout
     }
 
-    public func articles(on day: CalendarDay, sources: [NewsSource] = NewsSource.allCases, now: Date = .now,
+    /// - Parameter isFresh: ask the outlets even for a day already known whole ("Reîncearcă").
+    public func articles(on day: CalendarDay, sources: [NewsSource] = NewsSource.allCases, isFresh: Bool = false, now: Date = .now,
                          onUpdate: (@Sendable (DateArchiveUpdate) async -> Void)? = nil) async -> DateArchiveResult {
         var result = DateArchiveResult(day: day)
         let today = CalendarDay(containing: now)
@@ -82,23 +100,34 @@ public actor DateArchiveService {
             for source in sources { result.statuses[source] = .unavailable("data este în viitor") }
             return result
         }
-        let timeout = perSourceTimeout
+        let timeout = perSourceTimeout, protvTimeout = protvTimeout, store = store
+        let isPast = day < today.adding(days: -Self.settledAfter)
         let outcomes = await withTaskGroup(of: (NewsSource, [Article], SourceArchiveStatus).self) { group in
             for source in sources {
                 group.addTask {
+                    if isPast, !isFresh, let known = await store?.archivedDay(day, source: source, now: now) {
+                        let status = SourceArchiveStatus.found(known.count)
+                        await onUpdate?(DateArchiveUpdate(source: source, articles: known, status: status))
+                        return (source, known, status)
+                    }
                     let box = PartialArticles(day: day, source: source, onUpdate: onUpdate)
-                    let note = await withTimeout(timeout) {
+                    let note = await withTimeout(source == .protv ? max(protvTimeout, timeout) : timeout) {
                         await self.fetch(source, day: day, now: now, into: box)
                     }
                     let articles = await box.articles
                     let status: SourceArchiveStatus
                     switch note {
-                    case nil: status = articles.isEmpty ? .failed : .partial(articles.count)   // timed out
+                    case nil:   // timed out
+                        status = articles.isEmpty ? .failed : await box.isListed ? .found(articles.count) : .partial(articles.count)
                     case .some(nil): status = articles.isEmpty ? .empty : .found(articles.count)
                     case .some(.some(let explained)):
                         status = articles.isEmpty ? explained : (explained == .failed ? .partial(articles.count) : .found(articles.count))
                     }
                     await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: status))
+                    if let store, !articles.isEmpty {
+                        await store.storeDayArchive(articles)
+                        if isPast, case .found = status { await store.recordArchiveDay(day, source: source, now: now) }
+                    }
                     return (source, articles, status)
                 }
             }
@@ -126,17 +155,12 @@ public actor DateArchiveService {
             urls += [DateArchiveProvider.digi24SitemapURL(for: day)].compactMap { $0 }
             return await sitemapDay(urls, day: day, source: .digi24, into: box)
         case .protv:
-            guard day >= CalendarDay.literal(2017, 1, 1) else { return .unavailable("arhiva publică începe în 2017") }
-            // A past month is on disk after its first use (headlines are not in it, so nothing is lost).
-            let month = day.lastOfMonth
-            if let sitemaps, month.nextStart <= now, let url = DateArchiveProvider.proTVSitemapURL(for: day) {
-                guard let entries = await sitemaps.entries(url, closedSince: month.nextStart, now: now, where: { $0.date.map(day.contains) ?? false })
-                else { return .failed }
-                await box.add(DateArchiveProvider.articles(from: entries, day: day, source: .protv))
-                return nil
+            guard day >= ProTVTimeline.firstDay else { return .unavailable("arhiva publică începe în iulie 2008") }
+            let result = await protv.fetchProTVArticles(forDateRange: day...day, now: now) { progress in
+                await box.add(progress.articles, note: progress.note, isListed: progress.isListed)
             }
-            return await sitemapDay([DateArchiveProvider.proTVSitemapURL(for: day)].compactMap { $0 }, day: day, source: .protv,
-                                    into: box, bracket: false)
+            await box.add(result.articles)
+            return result.isComplete ? nil : .failed
         case .kanald:
             guard day >= CalendarDay.literal(2017, 1, 1) else { return .unavailable("arhiva publică începe în 2017") }
             return await sitemapDay(DateArchiveProvider.kanalDSitemapURLs(for: day, now: now), day: day, source: .kanald, into: box)
@@ -203,7 +227,7 @@ public actor DateArchiveService {
         return entries
     }
 
-    // MARK: Sitemaps (Digi24, ProTV, Kanal D)
+    // MARK: Sitemaps (Digi24, Kanal D)
 
     private func sitemapDay(_ urls: [URL], day: CalendarDay, source: NewsSource, into box: PartialArticles,
                             bracket: Bool = true) async -> SourceArchiveStatus? {
@@ -428,6 +452,7 @@ actor PartialArticles {
     let onUpdate: (@Sendable (DateArchiveUpdate) async -> Void)?
     private var byID: [String: Article] = [:]
     private var order: [String] = []
+    private(set) var isListed = false
 
     init(day: CalendarDay, source: NewsSource, onUpdate: (@Sendable (DateArchiveUpdate) async -> Void)?) {
         self.day = day
@@ -438,9 +463,11 @@ actor PartialArticles {
     var articles: [Article] { order.compactMap { byID[$0] } }
 
     /// Strict day filter, then merge: a real title (REST, news sitemap) replaces a slug one.
-    func add(_ batch: [Article]) async {
+    /// - Parameter isListed: the outlet's own lists were read to the end.
+    func add(_ batch: [Article], note: String? = nil, isListed: Bool = false) async {
+        if isListed { self.isListed = true }
         let strict = DateArchiveProvider.filter(batch, to: day)
-        guard !strict.isEmpty else { return }
+        guard !strict.isEmpty || note != nil else { return }
         for article in strict {
             if let existing = byID[article.id] {
                 byID[article.id] = existing.merged(with: article)
@@ -449,6 +476,6 @@ actor PartialArticles {
                 byID[article.id] = article
             }
         }
-        await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: .loading))
+        await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: .loading, note: note))
     }
 }
