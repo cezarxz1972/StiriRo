@@ -101,7 +101,7 @@ struct SettingsView: View {
                 if model.nameIndexStatus.stories > 0 {
                     Button("Șterge indexul", role: .destructive, action: model.deleteNameIndex)
                 }
-                Text("Citește încet, doar la priză și doar cât NewsRo e aplicația din față. Ține numai titlul, linkul și numele din fiecare știre, nu textul. Un an de știri durează cam 20 de ore.")
+                Text("Citește încet, doar la priză și doar cât NewsRo e aplicația din față. Ține numai titlul, linkul și numele din fiecare știre, nu textul. În ritmul pe care îl acceptă site-ul, un an de știri durează aproape 200 de ore.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
