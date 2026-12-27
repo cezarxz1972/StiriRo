@@ -219,14 +219,6 @@ if launch; then
   shot 14-pe-surse
   ui click 60 92; sleep 1   # closes the popover
   ui press "Oprește" >/dev/null 2>&1; sleep 5
-  # The headline archive fills by itself, Știrile ProTV first. It leaves that site to the searches above, which
-  # may have asked for all the pages it allows in five minutes, and looks again five minutes after finding one running.
-  titles() { sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories WHERE source = 0" 2>/dev/null }
-  many_titles() { [[ "$(titles)" -gt 1000 ]] }
-  eventually 420 many_titles
-  TITLES=$(titles)
-  say "- titluri ProTV adunate: ${TITLES:-0}"
-  check "arhiva de titluri se adună" test "${TITLES:-0}" -gt 1000
   ui key 43 cmd; sleep 3
   ui scroll 25; sleep 1
   shot 16-arhiva-de-titluri
@@ -258,6 +250,21 @@ if launch; then
 else
   flunk "aplicația pornește pentru căutare"
 fi
+
+# The headline archive is off until the person turns it on; then it fills by itself.
+titles() { sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories$1" 2>/dev/null || echo 0 }
+check "arhiva de titluri este oprită din start" test "$(titles)" -eq 0
+defaults write "$BUNDLE_ID" titleArchiveOn -bool true
+if launch; then
+  many_titles() { [[ "$(titles)" -gt 1000 ]] }
+  eventually 180 many_titles
+  say "- titluri adunate după pornirea arhivei: $(titles), dintre care $(titles " WHERE source = 0") de la Știrile ProTV"
+  check "arhiva de titluri se adună" many_titles
+  quit
+else
+  flunk "aplicația pornește cu arhiva de titluri"
+fi
+defaults delete "$BUNDLE_ID" titleArchiveOn
 
 # Who allocated what is still in use. Recording the call stacks costs memory: no figures from here.
 echo "Call stacks…"

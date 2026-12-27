@@ -12,12 +12,21 @@ struct TitleArchiveTests {
     final class Site: HTTPFetching {
         let asked = Mutex<[String]>([])
         let body: @Sendable (String) throws -> String
+        /// How often Știrile ProTV still answers "not now" when asked for its turn.
+        let busy = Mutex(0)
         init(_ body: @escaping @Sendable (String) throws -> String) { self.body = body }
         func get(_ url: URL, validators: HTTPValidators?, policy: HTTPClient.FetchPolicy) async throws -> HTTPClient.Response {
             asked.withLock { $0.append(url.absoluteString) }
             return .data(Data(try body(url.absoluteString).utf8), HTTPValidators(etag: nil, lastModified: nil))
         }
         func prefix(_ url: URL, maxBytes: Int) async throws -> Data { Data() }
+        func expectedWait(for url: URL) async -> TimeInterval {
+            guard url.host() == "stirileprotv.ro" else { return 0 }
+            return busy.withLock { left in
+                left -= 1
+                return left >= 0 ? 200 : 0
+            }
+        }
     }
 
     static func archive(client: any HTTPFetching = Site { _ in throw HTTPClient.HTTPError.status(500) },
@@ -182,6 +191,31 @@ struct TitleArchiveTests {
         #expect(status.done == 0)
         // One question per outlet, not one per list.
         #expect(site.asked.withLock { $0.count } == 6)
+    }
+
+    @Test("While Știrile ProTV wants no more pages, the lists of the others are read; then it comes first again")
+    func turns() async throws {
+        let site = Site { _ in throw HTTPClient.HTTPError.status(404) }
+        site.busy.withLock { $0 = 3 }
+        let archive = try Self.archive(client: site)
+        // Ended before Kanal D's files, which follow ten seconds apart.
+        await archive.build(rounds: 1) { isLong in !isLong && site.asked.withLock { $0.count } < 150 }
+        let hosts = site.asked.withLock { $0.map { $0.split(separator: "/")[1] } }
+        #expect(hosts.prefix(3).allSatisfy { $0 == "www.digi24.ro" })
+        let first = try #require(hosts.firstIndex(of: "stirileprotv.ro")), last = try #require(hosts.lastIndex(of: "stirileprotv.ro"))
+        #expect(first == 3 && hosts[first...last].allSatisfy { $0 == "stirileprotv.ro" })
+        #expect(await archive.currentStatus().current == nil)
+    }
+
+    @Test("A long list stops at a page whose turn is far away and keeps its place")
+    func waiting() async throws {
+        let site = Site { _ in "[]" }
+        site.busy.withLock { $0 = 1 }
+        let archive = try Self.archive(client: site)
+        let listing = ArchiveRoute.Listing(endpoints: { [.init(url: URL(string: "https://stirileprotv.ro/x?page=\($0)")!, format: .wordpressJSON)] }, fullPage: 100)
+        let job = TitleArchive.Job(key: "k", source: .protv, label: "x", kind: .listing(listing, before: nil, until: nil), isLong: true, closed: .distantPast)
+        #expect(await archive.read(job) == .waiting)
+        #expect(await archive.progress("k")?.value == "1" && site.asked.withLock { $0.isEmpty })
     }
 
     @Test("A section is read from the page where its older part begins, and a missing file is no refusal")

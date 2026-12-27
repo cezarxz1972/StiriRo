@@ -28,7 +28,12 @@ extension TitleArchive {
         var pause: Duration = .zero
     }
 
-    enum Outcome: Sendable, Equatable { case finished, stopped, refused }
+    /// `waiting`: the site wants no more pages for now; the list goes on from there at its next turn.
+    enum Outcome: Sendable, Equatable { case finished, stopped, refused, waiting }
+
+    /// A site that asks for a longer pause than this (Știrile ProTV, most of the time) is come back
+    /// to, and the lists of the others are read meanwhile.
+    static let patience: TimeInterval = 5
 
     /// Lists that still grow are read again after a day.
     static let reread: TimeInterval = 24 * 3600
@@ -105,6 +110,13 @@ extension TitleArchive {
 
     // MARK: Reading
 
+    /// How long the site of this list wants to be left alone before its next page.
+    private func turn(_ job: Job) async -> TimeInterval {
+        if case .wayback = job.kind { return 0 }
+        guard let url = URL(string: Self.base(job.source)) else { return 0 }
+        return await client.expectedWait(for: url)
+    }
+
     /// Reads one page at a time until cancelled.
     /// - Parameters:
     ///   - mayRun: whether a quick (false) or a long (true) list may be read right now.
@@ -115,24 +127,50 @@ extension TitleArchive {
             let now = Date.now, jobs = Self.jobs(now: now)
             status.total = jobs.count
             status.done = jobs.count { isDone($0, now: now) }
-            var isComplete = true
-            for job in jobs {
+            var isComplete = true, isHeldBack = false
+            var left = jobs.filter { !isDone($0, now: now) }
+            while !left.isEmpty {
                 guard !Task.isCancelled else { return }
-                let site = Self.site(of: job)
-                guard !isDone(job, now: now) else { continue }
-                guard pausedUntil[site].map({ $0 <= .now }) ?? true, await mayRun(job.isLong) else { isComplete = false; continue }
+                // The first list whose site may be asked now, a quick one if there is any.
+                var waits: [String: TimeInterval] = [:], next: Int?
+                for (index, job) in left.enumerated() {
+                    let site = Self.site(of: job)
+                    if waits[site] == nil { waits[site] = await turn(job) }
+                    guard waits[site, default: 0] <= Self.patience else { continue }
+                    if next == nil || !job.isLong { next = index }
+                    if !job.isLong { break }
+                }
+                guard let next else {
+                    status.current = "\(left[0].source.displayName), își așteaptă rândul"
+                    try? await Task.sleep(for: .seconds(waits.values.min() ?? Self.patience))
+                    continue
+                }
+                let job = left.remove(at: next), site = Self.site(of: job)
+                guard pausedUntil[site].map({ $0 <= .now }) ?? true else { isComplete = false; continue }
+                guard await mayRun(job.isLong) else {
+                    isComplete = false
+                    if !job.isLong { isHeldBack = true }
+                    continue
+                }
                 switch await read(job, mayRun: mayRun) {
                 case .finished: status.done += 1
                 case .stopped: isComplete = false
+                case .waiting: left.insert(job, at: next)
                 case .refused:
                     isComplete = false
                     pausedUntil[site] = Date.now.addingTimeInterval(1800)
                 }
             }
             status.current = nil
-            // What may not be read now is looked at again in a few minutes; a whole archive only
-            // needs the newest lists, once in a while.
-            if round + 1 < rounds { try? await Task.sleep(for: .seconds(isComplete ? 3600 : 300)) }
+            guard round + 1 < rounds else { return }
+            if isHeldBack {
+                // The person searched: on with it soon after they finish.
+                repeat { try? await Task.sleep(for: .seconds(30)) } while !(await mayRun(false)) && !Task.isCancelled
+            } else {
+                // What may not be read now is looked at again in a few minutes; a whole archive only
+                // needs the newest lists, once in a while.
+                try? await Task.sleep(for: .seconds(isComplete ? 3600 : 300))
+            }
             guard !Task.isCancelled else { return }
         }
     }
@@ -241,6 +279,10 @@ extension TitleArchive {
             page = start.page
         }
         while !Task.isCancelled, await mayRun(job.isLong) {
+            guard await turn(job) <= Self.patience else {
+                add([], source: job.source, progress: (job.key, String(page)))
+                return .waiting
+            }
             status.current = "\(job.source.displayName), \(job.label), pagina \(page)"
             guard let endpoint = listing.endpoints(page).first else { return .refused }
             let data: Data

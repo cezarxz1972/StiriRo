@@ -208,7 +208,7 @@ public actor TitleArchive {
     }
 
     /// The same with the outlet's own host ("www." included), for opening.
-    private static func base(_ source: NewsSource) -> String {
+    static func base(_ source: NewsSource) -> String {
         "https://" + (source.homepageURL.host() ?? "")
     }
 

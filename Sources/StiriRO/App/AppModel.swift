@@ -360,7 +360,6 @@ final class AppModel {
         defaults.register(defaults: [
             Keys.refreshInterval: RefreshInterval.thirty.rawValue,
             Keys.hideNoise: true,
-            "titleArchiveOn": true,
             Keys.readerFontScale: 1.0,
         ])
         refreshInterval = RefreshInterval(rawValue: defaults.integer(forKey: Keys.refreshInterval)) ?? .thirty

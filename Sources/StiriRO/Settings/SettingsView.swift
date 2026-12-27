@@ -90,7 +90,7 @@ struct SettingsView: View {
                 if model.titleArchiveStatus.stories > 0 {
                     Button("Șterge arhiva de titluri", role: .destructive, action: model.deleteTitleArchive)
                 }
-                Text("Întâi Știrile ProTV (din 2008), apoi celelalte surse, plus Wayback Machine. Citește încet și doar cât NewsRo e aplicația din față, iar listele lungi doar la priză. Se păstrează numai titlul, linkul și data. Căutările găsesc apoi titlurile imediat.")
+                Text("Caută găsește știrile vechi și fără ea: întreabă direct site-urile. Pornită, adună pe acest Mac titlul, linkul și data știrilor din toți anii, ca să apară imediat. Citește încet și doar cât NewsRo e aplicația din față, iar listele lungi doar la priză.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
