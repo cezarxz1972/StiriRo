@@ -219,8 +219,12 @@ if launch; then
   shot 14-pe-surse
   ui click 60 92; sleep 1   # closes the popover
   ui press "Oprește" >/dev/null 2>&1; sleep 5
-  # The headline archive fills by itself, Știrile ProTV first.
-  TITLES=$(sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories WHERE source = 0" 2>/dev/null)
+  # The headline archive fills by itself, Știrile ProTV first. It leaves that site to the searches above, which
+  # may have asked for all the pages it allows in five minutes, and looks again five minutes after finding one running.
+  titles() { sqlite3 "$HOME/Library/Application Support/StiriRO/titles.sqlite" "SELECT count(*) FROM stories WHERE source = 0" 2>/dev/null }
+  many_titles() { [[ "$(titles)" -gt 1000 ]] }
+  eventually 420 many_titles
+  TITLES=$(titles)
   say "- titluri ProTV adunate: ${TITLES:-0}"
   check "arhiva de titluri se adună" test "${TITLES:-0}" -gt 1000
   ui key 43 cmd; sleep 3
