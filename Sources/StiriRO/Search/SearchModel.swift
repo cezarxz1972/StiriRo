@@ -156,8 +156,15 @@ final class SearchModel {
     /// Hidden stories whose own page is still being read ("se verifică").
     var undecidedCount: Int { undecidedLeft > 0 || !hydratingIDs.isEmpty ? outcome.undecided.count { !readIDs.contains($0.id) } : 0 }
 
-    /// "Cercetare profundă": what the user chose, else on for journalists and past periods.
-    var isResearchOn: Bool { researchChoice ?? (query.mode == .author || query.period.isPast()) }
+    /// "Cercetare profundă": what the user chose, else on for journalists and past periods, at the
+    /// outlets where it costs only time.
+    var isResearchOn: Bool { targets.contains(where: researches) }
+
+    /// Whether this outlet is read in depth. Știrile ProTV gives only a few dozen pages in a few
+    /// minutes, and one deep reading takes them all, so there it is read in depth only on request.
+    private func researches(_ source: NewsSource) -> Bool {
+        researchChoice ?? ((query.mode == .author || query.period.isPast()) && !PacedFetcher.isSlow(source.homepageURL))
+    }
 
     /// "Cercetare profundă Știrile ProTV · pagina 4 · 64 știri (28 video)"
     var progressLine: String {
@@ -409,12 +416,9 @@ final class SearchModel {
             self.task = nil
             // One part of one site is asked of that site alone.
             let asked = query.subsites.isEmpty ? NewsSource.allCases : self.targets
-            if self.isResearchOn {
-                self.continueResearch()
-                self.run(asked.filter { !self.targets.contains($0) }, pages: Self.quickPages, isDeep: false, purpose: .search)
-            } else {
-                self.run(asked, pages: Self.quickPages, isDeep: false, purpose: .search)
-            }
+            // What is read in depth starts first; `run` leaves it out of the quick reading.
+            self.continueResearch()
+            self.run(asked, pages: Self.quickPages, isDeep: false, purpose: .search)
         }
     }
 
@@ -517,7 +521,7 @@ final class SearchModel {
     /// Reads in depth every wanted outlet that was not yet.
     private func continueResearch() {
         guard isResearchOn, !isStarting, dateQuery == nil else { return }
-        run(targets.filter { !researched.contains($0) }, pages: Self.deepPages, isDeep: true, purpose: .research)
+        run(targets.filter { !researched.contains($0) && researches($0) }, pages: Self.deepPages, isDeep: true, purpose: .research)
     }
 
     private func stopRuns(where matches: (Run) -> Bool = { _ in true }) {
@@ -570,7 +574,8 @@ final class SearchModel {
         if dateQuery != nil {
             retryDay(source)
         } else {
-            run([source], pages: isResearchOn ? Self.deepPages : Self.quickPages, isDeep: isResearchOn, purpose: isResearchOn ? .research : .search)
+            let isDeep = researches(source)
+            run([source], pages: isDeep ? Self.deepPages : Self.quickPages, isDeep: isDeep, purpose: isDeep ? .research : .search)
         }
     }
 
@@ -777,7 +782,11 @@ final class SearchModel {
     /// relevance is not confirmed yet.
     private func needsPage(_ article: Article) -> Bool {
         guard !queuedIDs.contains(article.id) else { return false }
-        if ArticleHydrator.needsHydration(article, authors: true) { return true }
+        // Where pages are rationed, a row is read only for what it cannot be shown or placed
+        // without, and the site's own lists need no second look at whether they answer the words.
+        let isRationed = PacedFetcher.isSlow(article.url), isByAuthor = query.mode == .author
+        if isByAuthor ? ArticleHydrator.needsHydration(article, authors: true) : ArticleHydrator.listNeedsPage(article) { return true }
+        if isRationed, !isByAuthor { return false }
         return dateQuery == nil && !localIDs.contains(article.id) && !confirmedIDs.contains(article.id)
             && !SearchMatcher.matchesWords(article, query: query.wordsOnly)
     }

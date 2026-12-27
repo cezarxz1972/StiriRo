@@ -31,21 +31,21 @@ struct ReadingRoomTests {
         let digi = (0..<5).map { Self.article("https://www.digi24.ro/stiri/actualitate/o-stire-destul-de-lunga-\($0)-2633\($0)", source: .digi24) }
         await service.enqueue(protv + digi, priority: .background)
         await service.drain { _ in }
-        // Sixteen of the 32 pages are left for an archive, and what is on screen may use half of those.
-        #expect(site.requests(containing: "stirileprotv.ro").count == 16)
+        // Twenty of the 32 pages are left for searching, and what is on screen may use a few of those.
+        #expect(site.requests(containing: "stirileprotv.ro").count == 12)
         #expect(site.requests(containing: "digi24.ro").count == 5)
-        #expect(await service.pendingIDs == protv.dropFirst(16).map(\.id))
+        #expect(await service.pendingIDs == protv.dropFirst(12).map(\.id))
         #expect(await gate.pause(for: protv[0].url) == 0)
         // It says when to go on instead of asking again and again.
         let next = try #require(await service.nextStart())
         #expect((200...301).contains(next.timeIntervalSinceNow))
         await service.drain { _ in }
-        #expect(site.requestCount == 21)
+        #expect(site.requestCount == 17)
 
         await service.enqueue(Array(protv.suffix(12)), priority: .visible)
         await service.drain { _ in }
-        #expect(site.requests(containing: "stirileprotv.ro").suffix(8) == protv.suffix(12).prefix(8).map(\.url.absoluteString)[...])
-        #expect(site.requestCount == 29)
+        #expect(site.requests(containing: "stirileprotv.ro").suffix(4) == protv.suffix(12).prefix(4).map(\.url.absoluteString)[...])
+        #expect(site.requestCount == 21)
     }
 
     @Test("A site that asks for its browser check is left alone, and its stories stay queued")

@@ -169,6 +169,13 @@ public actor ArticleHydrator {
             || (article.imageURL.map(PromoImageFilter.isPromo) ?? images)
     }
 
+    /// Whether a row of a list is worth a page read. A site that rations its pages
+    /// (stirileprotv.ro) is not asked for a byline alone: it comes when the story is opened, and
+    /// the pages are left for searching.
+    public static func listNeedsPage(_ article: Article, images: Bool = false) -> Bool {
+        needsHydration(article, authors: !PacedFetcher.isSlow(article.url), images: images)
+    }
+
     /// Whether its page may say at what time a story appeared, when only the day is known.
     public static func wantsExactTime(_ article: Article) -> Bool {
         article.effectiveDatePrecision <= .day && !(article.source == .protv && article.hasVerifiedDate && article.publishedAt < ProTVArchiveService.firstExactDay.start)

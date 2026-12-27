@@ -22,7 +22,7 @@ struct ArchivePaceTests {
         let now = start.addingTimeInterval(60)
         // The first page leaves the window after five minutes.
         #expect(await gate.pause(for: Self.page, now: now) == 240)
-        #expect(await gate.pause(for: Self.page, spare: PacedFetcher.courtesy, now: now) == 256)
+        #expect(await gate.pause(for: Self.page, spare: PacedFetcher.courtesy, now: now) == 260)
         #expect(await gate.pause(for: Self.page, now: start.addingTimeInterval(300)) == 0)
         #expect(await gate.pause(for: Self.page, spare: PacedFetcher.courtesy, now: start.addingTimeInterval(300)) > 0)
         // Subdomains share it, other sites have none.
@@ -91,6 +91,43 @@ struct ArchivePaceTests {
         #expect(await gate.refusal(for: Self.page) == nil)
     }
 
+    @Test("A long reading leaves pages of the site for the next search")
+    func longReadingLeavesRoom() async throws {
+        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(20, ago: 10))
+        await PacedFetcher.$leftFree.withValue(PacedFetcher.keptForSearches) {
+            await #expect(throws: PacedFetcher.Impatient.self) { try await paced.waitForTurn(Self.page, patience: 2) }
+        }
+        // A new search still starts at once.
+        try await paced.waitForTurn(Self.page, patience: 2)
+    }
+
+    @Test("A surname finds the site's most used topic first, and all of them are read quickly")
+    func mostUsedTopicFirst() {
+        // In the order of the site's own list.
+        let listed = ["traian-basescu", "cutremur", "basescu", "ioana-basescu", "mircea-basescu", "elena-basescu"]
+        let topics = ProTVArchiveService.topics(in: listed, words: ["basescu"])
+        #expect(topics.whole == ["traian-basescu", "basescu", "ioana-basescu"])
+        let plan = ArchivePlanner.plan(source: .protv, query: SearchQuery(text: "basescu", sources: [.protv], period: .year(2009)),
+                                       lookups: .init(topics: topics))
+        let quick = plan.routes.filter { !$0.isDeep && $0.label == "subiect" }
+        #expect(quick.count == 3)
+    }
+
+    @Test("A list of Știrile ProTV is not read page by page for bylines alone")
+    func noPageForABylineAlone() throws {
+        let url = try #require(URL(string: "https://stirileprotv.ro/stiri/actualitate/o-stire.html"))
+        let image = URL(string: "https://static4.libertatea.ro/foto.jpg")
+        func story(_ source: NewsSource, _ url: URL, precision: DatePrecision = .minute) -> Article {
+            Article(id: url.absoluteString, source: source, title: "O știre întreagă", summary: "", url: url, imageURL: image,
+                    publishedAt: Date(timeIntervalSince1970: 1_790_000_000), category: .actualitate, rawCategory: nil, isNoise: false,
+                    datePrecision: precision)
+        }
+        #expect(!ArticleHydrator.listNeedsPage(story(.protv, url)))
+        #expect(ArticleHydrator.listNeedsPage(story(.protv, url, precision: .unknown)))
+        let other = try #require(URL(string: "https://www.digi24.ro/stiri/o-stire-1"))
+        #expect(ArticleHydrator.listNeedsPage(story(.digi24, other)))
+    }
+
     @Test("While the site asks for a pause, the search reads the month files first and says what it waits for")
     func search() async throws {
         let map = Data(ArchiveFixtures.urlset([("https://stirileprotv.ro/stiri/politic/klaus-iohannis-despre-buget.html", "2022-05-14T10:00:00+03:00")]).utf8)
@@ -105,10 +142,10 @@ struct ArchivePaceTests {
             if case .failed(let reason) = update.status.state { Issue.record("\(reason)") }
             found.formUnion(update.articles.map(\.url.lastPathComponent))
             note = update.status.note
-            if note?.hasPrefix("site-ul cere o pauză, continuă la ") == true { break }
+            if note?.hasPrefix("limită de pagini") == true { break }
         }
         reading.cancel()
         #expect(found == ["klaus-iohannis-despre-buget.html"])
-        #expect(note?.hasPrefix("site-ul cere o pauză") == true)
+        #expect(note?.hasPrefix("limită de pagini") == true)
     }
 }
