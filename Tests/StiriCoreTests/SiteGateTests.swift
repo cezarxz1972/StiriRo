@@ -78,6 +78,22 @@ struct SiteGateTests {
         #expect(await gate.reserveSlot(other, now: start) == 0)
     }
 
+    @Test("No site gets its pages in one rush, and the story just opened does not queue")
+    func rush() async {
+        let gate = SiteGate()
+        var sent: [TimeInterval] = []
+        for _ in 0..<60 { sent.append(await gate.reserveSlot(other, now: start)) }
+        #expect(sent[..<8].allSatisfy { $0 == 0 } && sent[8] == 0.25)
+        func most(in window: TimeInterval) -> Int { sent.map { from in sent.count { $0 >= from && $0 < from + window } }.max() ?? 0 }
+        #expect(most(in: 2) <= 16 && most(in: 10) <= 48)
+        #expect(await gate.reserveSlot(other, isHurried: true, now: start) == 0)
+        // Pages that are no longer wanted (the list was scrolled past them) leave their turns.
+        for _ in 0..<61 { await gate.releaseSlot(other) }
+        #expect(await gate.reserveSlot(other, now: start) == 0)
+        for _ in 0..<60 { _ = await gate.reserveSlot(other, now: start) }
+        #expect(await gate.reserveSlot(other, now: start + 60) == 0)
+    }
+
     @Test("The refusal is named, not retried, and leads to no second download of the page")
     func outcome() async {
         let client = RefusingClient()

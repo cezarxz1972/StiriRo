@@ -9,7 +9,7 @@ public actor ArticleContentService {
     /// Reads the saved copy of a story the site no longer has.
     private let wayback: WaybackService
 
-    public init(client: HTTPClient = HTTPClient(timeout: 20), externalClient: (any HTTPFetching)? = nil, wayback: WaybackService = WaybackService(),
+    public init(client: HTTPClient = HTTPClient(timeout: 20, isHurried: true), externalClient: (any HTTPFetching)? = nil, wayback: WaybackService = WaybackService(),
                 store: ArticleStore?) {
         self.client = client
         self.store = store

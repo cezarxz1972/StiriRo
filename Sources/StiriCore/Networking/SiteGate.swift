@@ -10,6 +10,7 @@ import Foundation
 ///   however slowly they follow each other. Every page counts, but only unhurried readings
 ///   (archives, thumbnails and bylines read ahead) wait when it runs low; what the person opens never does.
 /// - **Crawl delay:** pages of sites whose robots.txt asks for a pause are requested that far apart.
+/// - **No rush:** whoever asks for them, a site's pages never leave all at once.
 ///
 /// Uses no timer: the clock is only read when a request is about to start.
 public actor SiteGate {
@@ -17,6 +18,12 @@ public actor SiteGate {
 
     /// `Crawl-delay` in robots.txt (agerpres.ro: 1 s, checked Dec 2026).
     static let crawlDelays: [String: TimeInterval] = ["agerpres.ro": 1]
+
+    /// digi24.ro drops every packet from a reader that asks for some 30 pages within two seconds, for
+    /// more than ten minutes, and then "nu a răspuns" to anything (measured Dec 2026; 160 pages at
+    /// four a second were all answered). Bylines read ahead, results and an edition together went
+    /// faster than that. After this many pages at once, a site is asked for four a second.
+    static let rushBurst = 8, rushInterval: TimeInterval = 0.25
 
     /// Most pages asked of a site within a window (measured Dec 2026: 53 pages, 6 s apart, were too
     /// many, and once about 25 within a minute and a half; five minutes later it answered again).
@@ -40,6 +47,8 @@ public actor SiteGate {
     private let trialBurst: TimeInterval = 3
     private var blocks: [String: Block] = [:]
     private var nextSlot: [String: Date] = [:]
+    /// Per site: when its burst is whole again.
+    private var calmAt: [String: Date] = [:]
     private var asked: [String: [Date]] = [:]
 
     public init(baseCooldown: TimeInterval = 30 * 60, maxCooldown: TimeInterval = 6 * 3600) {
@@ -134,14 +143,29 @@ public actor SiteGate {
         return rests
     }
 
-    // MARK: Crawl delay
+    // MARK: Crawl delay and rush
 
     /// Reserves the next free moment for a page of this site; returns how long to wait for it.
-    func reserveSlot(_ url: URL, now: Date = .now) -> TimeInterval {
+    /// - Parameter isHurried: the story the person opens counts, but goes ahead of what is read for later.
+    func reserveSlot(_ url: URL, isHurried: Bool = false, now: Date = .now) -> TimeInterval {
         let site = Self.site(of: url)
-        guard let delay = Self.crawlDelays[site] else { return 0 }
-        let start = max(now, nextSlot[site] ?? now)
-        nextSlot[site] = start.addingTimeInterval(delay)
-        return start.timeIntervalSince(now)
+        if let delay = Self.crawlDelays[site] {
+            let start = max(now, nextSlot[site] ?? now)
+            nextSlot[site] = start.addingTimeInterval(delay)
+            return start.timeIntervalSince(now)
+        }
+        let calm = max(now, calmAt[site] ?? now).addingTimeInterval(Self.rushInterval)
+        calmAt[site] = calm
+        return isHurried ? 0 : max(0, calm.timeIntervalSince(now) - Double(Self.rushBurst) * Self.rushInterval)
+    }
+
+    /// A page nobody waits for any more takes no one's turn.
+    func releaseSlot(_ url: URL) {
+        let site = Self.site(of: url)
+        if let delay = Self.crawlDelays[site] {
+            nextSlot[site] = nextSlot[site]?.addingTimeInterval(-delay)
+        } else {
+            calmAt[site] = calmAt[site]?.addingTimeInterval(-Self.rushInterval)
+        }
     }
 }

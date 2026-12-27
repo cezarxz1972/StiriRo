@@ -40,9 +40,12 @@ public struct HTTPClient: Sendable {
     private let session: URLSession
 
     private let gate: SiteGate
+    private let isHurried: Bool
 
-    public init(timeout: TimeInterval = 15, gate: SiteGate = .shared) {
+    /// - Parameter isHurried: for what the person has just opened: it does not queue behind pages read ahead.
+    public init(timeout: TimeInterval = 15, gate: SiteGate = .shared, isHurried: Bool = false) {
         self.gate = gate
+        self.isHurried = isHurried
         session = SessionPool.shared.session(timeout: timeout)
     }
 
@@ -152,8 +155,16 @@ public struct HTTPClient: Sendable {
 
     private func waitForTurn(_ url: URL, forced: Bool = false) async throws {
         guard await gate.admits(url, forced: forced) else { throw HTTPError.browserCheck }
-        let pause = await gate.reserveSlot(url)
-        if pause > 0 { try await Task.sleep(for: .seconds(pause)) }
+        try Task.checkCancellation()
+        let pause = await gate.reserveSlot(url, isHurried: isHurried)
+        if pause > 0 {
+            do {
+                try await Task.sleep(for: .seconds(pause))
+            } catch {
+                await gate.releaseSlot(url)
+                throw error
+            }
+        }
         await gate.recordRequest(url)
     }
 
