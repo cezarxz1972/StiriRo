@@ -264,11 +264,9 @@ struct BriefingActionBar: View {
     @ViewBuilder
     private var actions: some View {
         let isEmpty = model.briefing.briefing.isEmpty
-        Button("Copiază briefing (MD)", systemImage: "doc.on.doc") { model.copyBriefing() }
+        Button("Copiază", systemImage: "doc.on.doc") { model.copyBriefing() }
             .disabled(isEmpty)
             .help("Copiază briefingul afișat ca Markdown")
-        Button("Exportă Markdown (.md)", systemImage: "square.and.arrow.down") { model.exportBriefing() }
-            .disabled(isEmpty)
-            .help("Salvează briefingul afișat ca fișier .md")
+        ExportMenu(isEmpty: isEmpty, help: "Salvează briefingul afișat: CSV (Excel), HTML / PDF sau Markdown") { model.exportBriefing($0) }
     }
 }

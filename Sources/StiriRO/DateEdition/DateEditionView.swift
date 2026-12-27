@@ -131,6 +131,11 @@ struct DateEditionBar: View {
 
             Spacer(minLength: 0)
 
+            ExportMenu(isEmpty: model.dateEditionLayout.isEmpty, help: "Exportă toată ediția zilei: CSV (Excel), HTML / PDF sau Markdown") { format in
+                guard let day = edition.day else { return }
+                model.exportPressReview(format, articles: model.dateEditionLayout.shownLeads, title: "Ediția din \(day.title)",
+                                        name: "NewsRO-Editia-\(day.iso)")
+            }
             SelectToggleButton()
                 .disabled(model.dateEditionLayout.isEmpty)
         }

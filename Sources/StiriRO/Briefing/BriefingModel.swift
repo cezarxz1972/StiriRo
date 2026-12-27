@@ -132,7 +132,10 @@ final class BriefingModel {
         hydrated = []
         retried = []
         subsiteCounts = [:]
+        let wasToday = pastDay == nil
         pastDay = clamped == today ? nil : clamped
+        // "Seara" is about now: another day opens whole, and today comes back at this hour.
+        if wasToday != (pastDay == nil) { period = pastDay == nil ? .current() : .allDay }
         briefing = DailyBriefing(day: clamped, period: period, scope: briefing.scope)
         load()
     }

@@ -56,11 +56,12 @@ public enum PressReviewExporter {
         return "NewsRO-Revista-Presei-\(first == last ? first.iso : "\(first.iso)-\(last.iso)").\(format.fileExtension)"
     }
 
-    public static func data(_ format: Format, entries: [ExportEntry], layout: Layout = .chronological, now: Date = .now) -> Data {
+    public static func data(_ format: Format, entries: [ExportEntry], layout: Layout = .chronological, title: String = "Revista presei",
+                            now: Date = .now) -> Data {
         switch format {
         case .csv: Data(csv(entries).utf8)
-        case .html: Data(html(entries, layout: layout, now: now).utf8)
-        case .markdown: Data(markdown(entries, layout: layout, now: now).utf8)
+        case .html: Data(html(entries, layout: layout, title: title, now: now).utf8)
+        case .markdown: Data(markdown(entries, layout: layout, title: title, now: now).utf8)
         }
     }
 
