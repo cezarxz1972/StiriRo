@@ -34,8 +34,9 @@ eventually() { # eventually <seconds> <command…>
   while (( SECONDS < end )); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
   return 1
 }
+LAUNCH_WITH=()
 launch() {
-  open "$APP"
+  open $LAUNCH_WITH "$APP"
   eventually 30 pgrep -x "$PROCESS" || return 1
   PID=$(pgrep -x "$PROCESS" | head -1)
 }
@@ -133,21 +134,25 @@ fi
 quit() { osascript -e "tell application id \"$BUNDLE_ID\" to quit"; eventually 20 stopped || kill -9 "$PID" }
 echo "Without accessibility…"
 quit
-if launch; then
+plain() { # plain <name> <text>
+  launch || return
   sleep 60
-  memory "fără accesibilitate, după un minut" plain-start
+  memory "$2, după un minut" $1-start
   for step in 1 2 3; do ui scroll 60; sleep 2; done
   sleep 6
-  memory "fără accesibilitate, după derulare" plain-scroll
+  memory "$2, după derulare" $1-scroll
   ui scroll -400; sleep 1
   ui click 45 75; sleep 12
-  shot 8-articol-fara-accesibilitate
-  memory "fără accesibilitate, cu un articol deschis" plain-article
+  shot 8-articol-$1
+  memory "$2, cu un articol deschis" $1-article
   ui scroll 200; sleep 2
-  shot 9-sfarsit-articol
-  memory "fără accesibilitate, la capătul articolului" plain-article-end
+  shot 9-sfarsit-articol-$1
+  memory "$2, la capătul articolului" $1-article-end
   quit
-fi
+}
+plain plain "fără accesibilitate"
+# Does the allocator's thrifty mode help this app?
+LAUNCH_WITH=(--env MallocSpaceEfficient=1); plain thrifty "cu alocator economic"; LAUNCH_WITH=()
 
 echo "An old day…"
 if launch; then
@@ -161,7 +166,7 @@ if launch; then
   eventually 90 has_2011; sleep 4
   shot 21-editie-2011
   ui dump > "$REPORT/ui-editie-2011.txt" 2>&1
-  say "- știri ProTV din 11 martie 2011: $(protv_2011)"
+  say "- știri ProTV din 11 martie 2011: $(protv_2011), dintre care din copii salvate (Wayback Machine): $(sql "SELECT count(*) FROM catalog WHERE outlet = 'protv' AND json_extract(json,'\$.archivedCopyURL') IS NOT NULL")"
   if has_2011; then
     pass "Ediție pe dată aduce știrile ProTV din 2011"
   elif grep -q "verificare în browser" "$REPORT/ui-editie-2011.txt"; then
