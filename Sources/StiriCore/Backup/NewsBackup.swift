@@ -258,6 +258,7 @@ extension NewsBackup.SavedArticle {
         }
         guard !content.isEmpty else { return nil }
         var result = ExtractedArticle(title: title, author: author, publishedAt: hasVerifiedDate ? publishedAt : nil,
+                                      publishedPrecision: datePrecision.flatMap(DatePrecision.init(rawValue:)),
                                       leadImageURL: (leadImageURL ?? imageURL).flatMap { BackupCodec.isWeb($0) ? $0 : nil },
                                       blocks: content, gallery: (gallery ?? []).filter(BackupCodec.isWeb), method: .sourceRules)
         result.formatVersion = nil

@@ -72,6 +72,8 @@ final class BriefingModel {
     @ObservationIgnored private var lastFetchID = 0
     /// Outlets asked again by the person: whatever is already kept, their archive answers.
     @ObservationIgnored private var retried: Set<NewsSource> = []
+    /// Outlets the person stopped ("Oprește"): only „Reîncearcă" asks them again.
+    @ObservationIgnored private var stopped: Set<NewsSource> = []
     @ObservationIgnored private var localTask: Task<Void, Never>?
     @ObservationIgnored private var rankTask: Task<Void, Never>?
     @ObservationIgnored private var buildTask: Task<Void, Never>?
@@ -131,6 +133,7 @@ final class BriefingModel {
         postponed.clear()
         hydrated = []
         retried = []
+        stopped = []
         subsiteCounts = [:]
         let wasToday = pastDay == nil
         pastDay = clamped == today ? nil : clamped
@@ -170,7 +173,13 @@ final class BriefingModel {
 
     /// „Reîncearcă": asks again every selected outlet that failed.
     func retryFailed() {
-        let failed = failedSources
+        stopped = []
+        connectionReturned()
+    }
+
+    /// Online again: the outlets that did not answer for the day on the page are asked once more.
+    func connectionReturned() {
+        let failed = failedSources.filter { !stopped.contains($0) }
         guard !isToday, !failed.isEmpty else { return }
         cache.update(day) { entry in
             for source in failed { entry.statuses[source] = nil }
@@ -182,12 +191,13 @@ final class BriefingModel {
     /// "Oprește": what was found stays on the page, and „Reîncearcă" goes on.
     func stopReading() {
         guard !isToday, !fetches.isEmpty else { return }
-        let stopped = Array(fetches.keys)
+        let fetched = Array(fetches.keys)
+        stopped.formUnion(fetched)
         for fetch in fetches.values { fetch.task.cancel() }
         fetches = [:]
         notes = [:]
         cache.update(day) { entry in
-            for source in stopped { entry.statuses[source] = .partial(entry.articles.count { $0.source == source }) }
+            for source in fetched { entry.statuses[source] = .partial(entry.articles.count { $0.source == source }) }
         }
         refreshStatuses()
         updateWorking()

@@ -544,6 +544,9 @@ final class AppModel {
     /// as the person comes back to NewsRo.
     func connectionReturned() async {
         await retryPictures()
+        search.connectionReturned()
+        dateEdition.connectionReturned()
+        briefing.connectionReturned()
         guard sourceStatus.values.contains(where: \.isOffline) || !wireFailed.isEmpty else { return }
         guard isBackgroundWorkAllowed else {
             mustRefreshOnReturn = true

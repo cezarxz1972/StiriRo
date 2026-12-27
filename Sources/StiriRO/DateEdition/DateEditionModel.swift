@@ -82,6 +82,10 @@ final class DateEditionModel {
     @ObservationIgnored private var isSuspended = false
     /// The day's archives were still loading when it fell asleep.
     @ObservationIgnored private var mustLoadAgain = false
+    /// Outlets the person stopped ("Oprește"): only "Reîncearcă" asks them again.
+    @ObservationIgnored private var stopped: Set<NewsSource> = []
+    /// The connection came back while the day was still loading.
+    @ObservationIgnored private var mustRetryFailed = false
 
     /// No window can be seen. The day asked for is read on to its end; the pages that only complete
     /// its cards wait.
@@ -125,6 +129,16 @@ final class DateEditionModel {
         if mustLoadAgain, let day { readArchives(day) }
         mustLoadAgain = false
         scheduleHydration()
+    }
+
+    /// Online again: the outlets that did not answer for the day on the page are asked once more.
+    func connectionReturned() {
+        guard !isSuspended else { return }
+        guard !isLoading else {
+            mustRetryFailed = true
+            return
+        }
+        for (source, status) in statuses where status.isFailure && !stopped.contains(source) { retry(source) }
     }
 
     // MARK: Choosing a day
@@ -181,7 +195,10 @@ final class DateEditionModel {
         task = nil
         for task in retryTasks.values { task.cancel() }
         retryTasks = [:]
-        for (source, status) in statuses where status == .loading { statuses[source] = .partial(counts[source] ?? 0) }
+        for (source, status) in statuses where status == .loading {
+            statuses[source] = .partial(counts[source] ?? 0)
+            stopped.insert(source)
+        }
         notes = [:]
         isLoading = false
     }
@@ -234,6 +251,8 @@ final class DateEditionModel {
     private func readArchives(_ day: CalendarDay) {
         let generation = generation
         statuses = Dictionary(uniqueKeysWithValues: NewsSource.allCases.map { ($0, SourceArchiveStatus.loading) })
+        stopped = []
+        mustRetryFailed = false
         isLoading = true
         task = Task { [weak self, store, archive] in
             // Tier 3: what this Mac already has for the day, at once.
@@ -246,6 +265,8 @@ final class DateEditionModel {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             let result = await archive.articles(on: day) { [weak self] update in
+                // What a stopped outlet still says ("nu a răspuns") is not news.
+                guard !Task.isCancelled else { return }
                 await self?.ingest(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
@@ -256,6 +277,7 @@ final class DateEditionModel {
             self.ingest(result.articles, dropped: result.dropped, generation: generation)
             let found = result.articles
             Task { [store] in await store?.storeDayArchive(found) }
+            if self.mustRetryFailed { self.connectionReturned() }
         }
     }
 
@@ -280,9 +302,12 @@ final class DateEditionModel {
         guard let day else { return }
         let generation = generation
         statuses[source] = .loading
+        stopped.remove(source)
         retryTasks[source]?.cancel()
         retryTasks[source] = Task { [weak self, archive, store] in
             let result = await archive.articles(on: day, sources: [source], isFresh: true) { [weak self] update in
+                // What a stopped outlet still says ("nu a răspuns") is not news.
+                guard !Task.isCancelled else { return }
                 await self?.ingest(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }

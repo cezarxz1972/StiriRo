@@ -555,7 +555,9 @@ final class SearchModel {
         if isResearchOn { researchChoice = false }
         for task in dayRetries.values { task.cancel() }
         dayRetries = [:]
+        mustRetryFailed = false
         for source in NewsSource.allCases where sourceStatuses[source] == .loading {
+            stoppedDays.insert(source)
             let found = countsBySource[source] ?? 0
             sourceStatuses[source] = found > 0 ? .partial(found) : nil
         }
@@ -621,6 +623,8 @@ final class SearchModel {
             return
         }
         for source in NewsSource.allCases { sourceStatuses[source] = .loading }
+        stoppedDays = []
+        mustRetryFailed = false
         let generation = generation
         task = Task { [weak self, store, dateService] in
             let known: [Article]
@@ -637,6 +641,8 @@ final class SearchModel {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             let result = await dateService.articles(on: date.day) { [weak self] update in
+                // What a stopped outlet still says ("nu a răspuns") is not news.
+                guard !Task.isCancelled else { return }
                 await self?.ingestDay(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
@@ -647,6 +653,7 @@ final class SearchModel {
             self.task = nil
             self.updateActivity()
             self.recompute(now: true)
+            if self.mustRetryFailed { self.connectionReturned() }
             await store?.storeDayArchive(result.articles)
         }
     }
@@ -666,10 +673,13 @@ final class SearchModel {
         guard let date = dateQuery else { return }
         let generation = generation
         sourceStatuses[source] = .loading
+        stoppedDays.remove(source)
         dayRetries[source]?.cancel()
         dayRetries[source] = Task { [weak self, store, dateService, hydrator] in
             await hydrator.reset()
             let result = await dateService.articles(on: date.day, sources: [source], isFresh: true) { [weak self] update in
+                // What a stopped outlet still says ("nu a răspuns") is not news.
+                guard !Task.isCancelled else { return }
                 await self?.ingestDay(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
@@ -740,6 +750,25 @@ final class SearchModel {
         }
         updateActivity()
         hydrate()
+    }
+
+    /// The connection came back while the day was still loading.
+    @ObservationIgnored private var mustRetryFailed = false
+    /// Outlets the person stopped while a day was read: only "Reîncearcă" asks them again.
+    @ObservationIgnored private var stoppedDays: Set<NewsSource> = []
+
+    /// Online again: the outlets that did not answer are asked once more, each from where it was.
+    func connectionReturned() {
+        guard !isSuspended, !query.isEmpty else { return }
+        guard dateQuery != nil else {
+            for source in targets where ledger.status(source).state.isFailed { retry(source) }
+            return
+        }
+        guard task == nil else {
+            mustRetryFailed = true
+            return
+        }
+        for (source, status) in sourceStatuses where status.isFailure && !stoppedDays.contains(source) { retryDay(source) }
     }
 
     // MARK: Hydration (real headlines, dates, bylines and videos)
