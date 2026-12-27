@@ -6,26 +6,33 @@ public actor ArticleContentService {
     private let store: ArticleStore?
     /// „Deschide link în Reader": arbitrary sites, strict 10 s limit, Safari User-Agent.
     private let externalClient: any HTTPFetching
+    /// Reads the saved copy of a story the site no longer has.
+    private let wayback: WaybackService
 
-    public init(client: HTTPClient = HTTPClient(timeout: 20), externalClient: (any HTTPFetching)? = nil, store: ArticleStore?) {
+    public init(client: HTTPClient = HTTPClient(timeout: 20), externalClient: (any HTTPFetching)? = nil, wayback: WaybackService = WaybackService(),
+                store: ArticleStore?) {
         self.client = client
         self.store = store
+        self.wayback = wayback
         self.externalClient = externalClient ?? HTTPClient(timeout: ExternalPage.timeout)
     }
 
     public func content(for article: Article) async throws -> ExtractedArticle {
         let cached = await store?.extracted(id: article.id).flatMap { $0.method == .feedSummary ? nil : $0 }
         if let cached, cached.isCurrentFormat { return cached }
-        let data: Data
+        let html: String
         do {
-            data = try await client.getData(article.url)
+            let data = try await client.getData(article.url)
+            html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            if article.source == .protv, ProTVRecovery.isElsewhere(html) { throw HTTPClient.HTTPError.status(404) }
         } catch {
             // Offline: a copy from an older extractor or a restored backup is still readable.
             if let cached, !Task.isCancelled { return cached }
+            // The site dropped it: the copy it was found by.
+            if let copy = article.archivedCopyURL, HTTPClient.isGone(error), !Task.isCancelled { return try await savedCopy(copy, of: article) }
             throw error
         }
         try Task.checkCancellation()
-        let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         var extracted = ArticleExtractor.extract(
             html: html,
             url: article.url,
@@ -43,6 +50,14 @@ public actor ArticleContentService {
             // cache, bylines), whether the article was opened, pre-fetched or copied.
             await store?.recordPageFacts(for: article, publishedAt: extracted.verifiedDate, author: extracted.author)
         }
+        return extracted
+    }
+
+    private func savedCopy(_ url: URL, of article: Article) async throws -> ExtractedArticle {
+        guard let snapshot = WaybackSnapshot(copyURL: url) else { throw WaybackService.Failure.invalidResponse }
+        var extracted = try await wayback.archivedContent(of: snapshot, article: article)
+        extracted.archivedCopyURL = url
+        await store?.storeExtracted(extracted, for: article)
         return extracted
     }
 

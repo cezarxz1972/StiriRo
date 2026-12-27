@@ -110,6 +110,8 @@ final class ReaderModel {
     }
 
     private func setContent(_ content: ExtractedArticle) {
+        // A story found only in the archive says so above its text.
+        if archivedSnapshot == nil { archivedSnapshot = content.archivedCopyURL.flatMap(WaybackSnapshot.init(copyURL:)) }
         phase = .loaded(content)
         quotes = content.method == .feedSummary ? [] : QuoteExtractor.extract(from: content.blocks)
     }

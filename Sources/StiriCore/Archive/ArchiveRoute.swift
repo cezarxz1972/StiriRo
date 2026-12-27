@@ -50,6 +50,8 @@ struct ArchiveRoute: Sendable {
     /// Routes that are different spellings of the same address: once one finds stories, the
     /// others are skipped.
     var group: Int?
+    /// Index of the route this one replaces: read only when that one does not exist.
+    var standsInFor: Int?
     /// Pause between two pages (Kanal D's robots.txt asks for 10 seconds between requests).
     var pause: Duration?
     /// Starts at this day even when no period was chosen (the older part of a long listing).
@@ -74,6 +76,8 @@ public struct ArchiveCursor: Hashable, Sendable {
     public struct Position: Hashable, Sendable {
         public var page = 1
         public var isDone = false
+        /// Its address does not exist.
+        public var isMissing = false
         /// Steps spent on this route.
         public var reads = 0
         /// Stories this route gave so far.
@@ -101,6 +105,7 @@ public struct ArchiveCursor: Hashable, Sendable {
     func next(in plan: ArchivePlan, deep: Bool) -> Int? {
         let open = plan.routes.indices.filter { index in
             guard !positions[index].isDone else { return false }
+            if let other = plan.routes[index].standsInFor { return positions[other].isMissing }
             guard let group = plan.routes[index].group else { return true }
             return !plan.routes.indices.contains { $0 != index && plan.routes[$0].group == group && positions[$0].found > 0 }
         }
@@ -287,7 +292,14 @@ enum ArchivePlanner {
             let parts = query.subsites.sorted().compactMap(ProTVEcosystemRegistry.subsite(id:))
             plan.routes = parts.compactMap { part($0, words: []) }
             // Some parts lost their lists; their stories are among all the others.
-            if period != .allTime, parts.isEmpty || plan.routes.count < parts.count { plan.routes.append(everything(pagesPerStep: 3)) }
+            if period != .allTime, parts.isEmpty || plan.routes.count < parts.count {
+                plan.routes.append(everything(pagesPerStep: 3))
+            } else if period != .allTime, parts.count == 1 {
+                // The same, should the list not answer.
+                var other = everything(pagesPerStep: 3)
+                other.standsInFor = 0
+                plan.routes.append(other)
+            }
         case .digi24:
             let volumes = SitemapVolume.months(from: CalendarDay.literal(2012, 6, 1), period: period, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) }
             plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perPage: 1)))

@@ -8,7 +8,11 @@ public enum ThumbnailExtractor {
 
     // MARK: Pages
 
-    /// `og:image`, `twitter:image`, then the first real picture of the article itself.
+    /// `og:image`, `twitter:image`, the picture its JSON-LD names, then the first real picture of the
+    /// article itself.
+    ///
+    /// Știrile ProTV shares its logo for many old stories whose picture is only in the JSON-LD, and
+    /// what follows the text there belongs to other stories: no picture is better than one of those.
     public static func pageImage(html: String, baseURL: URL) -> URL? {
         let head = String(html.prefix(250_000))
         return pageImage(head: head, tags: MetaTags(head), baseURL: baseURL)
@@ -18,10 +22,30 @@ public enum ThumbnailExtractor {
         for name in ["og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src"] {
             if let value = tags.value(name), let url = resolve(value, base: baseURL) { return url }
         }
-        guard let start = MarkupScan.starts(of: "<article", in: head, limit: 1).first
-                ?? MarkupScan.starts(of: "<h1", in: head, limit: 1).first
-        else { return nil }
+        if let url = structuredImage(head: head, baseURL: baseURL) { return url }
+        guard !ProTVEcosystemRegistry.isAllowed(host: baseURL.host()) else { return nil }
+        if let start = MarkupScan.starts(of: "<article", in: head, limit: 1).first {
+            let end = head.range(of: "</article", options: .caseInsensitive, range: start..<head.endIndex)?.lowerBound ?? head.endIndex
+            return firstImage(in: head[start..<end], base: baseURL)
+        }
+        guard let start = MarkupScan.starts(of: "<h1", in: head, limit: 1).first else { return nil }
         return firstImage(in: head[start...], base: baseURL)
+    }
+
+    /// `"image"` (an address, an ImageObject or a list of either) or `"thumbnailUrl"` of the page's
+    /// NewsArticle, else of its VideoObject.
+    static func structuredImage(head: String, baseURL: URL) -> URL? {
+        for script in MarkupScan.matches(of: /<script\b[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase(),
+                                         startingWith: "<script", in: head, limit: 40) {
+            let text = script.output.1
+            guard let type = text.firstMatch(of: /"@type"\s*:\s*\[?\s*"(?:[A-Za-z]*Article|LiveBlogPosting|VideoObject)"/) else { continue }
+            let node = text[type.range.upperBound...]
+            for match in node.matches(of: /"(?:image|thumbnailUrl)"\s*:\s*\[?\s*(?:\{[^{}]*?"url"\s*:\s*)?"([^"]+)"/) {
+                let value = String(match.output.1)
+                if value.contains("/"), let url = resolve(value, base: baseURL) { return url }
+            }
+        }
+        return nil
     }
 
     // MARK: Markup

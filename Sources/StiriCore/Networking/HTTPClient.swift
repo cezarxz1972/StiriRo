@@ -31,6 +31,12 @@ public struct HTTPClient: Sendable {
     public static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"
 
+    /// "404 Not Found" or "410 Gone": the page is no longer there, however often it is asked for.
+    public static func isGone(_ error: any Error) -> Bool {
+        guard case HTTPError.status(let code) = error else { return false }
+        return code == 404 || code == 410
+    }
+
     private let session: URLSession
 
     private let gate: SiteGate

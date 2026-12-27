@@ -15,6 +15,23 @@ public struct WaybackSnapshot: Hashable, Sendable {
     /// HTTP status the archive recorded for the capture (nil when it did not say).
     public let status: Int?
 
+    init(originalURL: URL, snapshotURL: URL, timestamp: String, date: Date, status: Int?) {
+        self.originalURL = originalURL
+        self.snapshotURL = snapshotURL
+        self.timestamp = timestamp
+        self.date = date
+        self.status = status
+    }
+
+    /// The capture behind `https://web.archive.org/web/<timestamp>id_/<address>` (`Article.archivedCopyURL`).
+    public init?(copyURL: URL) {
+        guard copyURL.host() == "web.archive.org",
+              let match = copyURL.absoluteString.firstMatch(of: /\/web\/(\d{14})(?:id_)?\/(.+)$/),
+              let date = WaybackService.date(fromTimestamp: String(match.output.1)), let original = URL(string: String(match.output.2)),
+              let page = URL(string: "https://web.archive.org/web/\(match.output.1)/\(match.output.2)") else { return nil }
+        self.init(originalURL: original, snapshotURL: page, timestamp: String(match.output.1), date: date, status: nil)
+    }
+
     /// The raw capture (`id_` modifier): the page as archived, without the Wayback toolbar or
     /// rewritten links, so `ArticleExtractor` sees the outlet's own markup only.
     public var rawURL: URL { WaybackService.rawSnapshotURL(timestamp: timestamp, original: archivedTarget) }

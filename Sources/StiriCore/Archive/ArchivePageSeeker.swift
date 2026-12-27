@@ -37,6 +37,8 @@ public enum ArchivePageSeeker {
         public var probes: Int
         /// false when the whole archive is newer than the period: there is nothing to read.
         public var reachesPeriod: Bool
+        /// false when not even the first page is there.
+        public var exists = true
     }
 
     /// - Parameters:
@@ -66,7 +68,7 @@ public enum ArchivePageSeeker {
             case .failed:
                 return Result(page: low, probes: probes, reachesPeriod: true)
             case .beyondEnd:
-                guard next > 1 else { return Result(page: 1, probes: probes, reachesPeriod: false) }
+                guard next > 1 else { return Result(page: 1, probes: probes, reachesPeriod: false, exists: false) }
                 high = next - 1
                 isHighSeen = false
                 isHighGuessed = true

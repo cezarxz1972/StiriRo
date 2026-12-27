@@ -81,8 +81,9 @@ public actor DateArchiveService {
     /// - Parameters:
     ///   - store: keeps what is found, and which days are complete; nil in tests.
     ///   - protv: the Știrile ProTV reader; by default one that uses `client`.
+    ///   - protvTimeout: covers the pauses that site asks for; every request has a limit of its own.
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(12), sitemaps: SitemapDiskCache? = nil,
-                store: ArticleStore? = nil, protv: ProTVArchive? = nil, protvTimeout: Duration = .seconds(75)) {
+                store: ArticleStore? = nil, protv: ProTVArchive? = nil, protvTimeout: Duration = .seconds(480)) {
         self.client = client
         self.sitemaps = sitemaps
         self.perSourceTimeout = perSourceTimeout
@@ -111,8 +112,8 @@ public actor DateArchiveService {
                         return (source, known, status)
                     }
                     let box = PartialArticles(day: day, source: source, onUpdate: onUpdate)
-                    let note = await withTimeout(source == .protv ? max(protvTimeout, timeout) : timeout) {
-                        await self.fetch(source, day: day, now: now, into: box)
+                    let note = await PacedFetcher.$onWait.withValue({ _, until in await box.add([], note: ArchiveProgress.waiting(until: until)) }) {
+                        await withTimeout(source == .protv ? max(protvTimeout, timeout) : timeout) { await self.fetch(source, day: day, now: now, into: box) }
                     }
                     let articles = await box.articles
                     let status: SourceArchiveStatus

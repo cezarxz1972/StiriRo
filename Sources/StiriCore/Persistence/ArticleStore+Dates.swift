@@ -90,7 +90,7 @@ extension ArticleStore {
             for (table, outlet) in [("catalog", "outlet"), ("articles", "source")] {
                 let rows = try db.query("SELECT json FROM \(table) WHERE \(outlet) = ? AND published >= ?",
                                         [.text(NewsSource.digi24.rawValue), .double(cutoff)]) { $0.blob(0) }
-                for case let data? in rows {
+                for data in rows {
                     guard var article = try? decoder.decode(Article.self, from: data), article.effectiveDatePrecision > .day else { continue }
                     article.outletUpdatedAt = article.publishedAt
                     article.datePrecision = .unknown

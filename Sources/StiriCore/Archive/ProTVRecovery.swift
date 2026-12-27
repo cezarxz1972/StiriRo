@@ -88,25 +88,32 @@ public actor ProTVRecovery {
                                   wayback: @Sendable (URL) async throws -> Data) async -> Article? {
         do {
             let html = String(decoding: try await pages.data(from: capture.url), as: UTF8.self)
-            if isPage(html, of: capture.url) { return article(html: html, capture: capture, from: first, to: last, isCopy: false) }
-        } catch HTTPClient.HTTPError.status(let code) where code == 404 || code == 410 {
+            // The site may file it under another address by now; the lists use that one.
+            if !isElsewhere(html) { return article(html: html, url: canonical(html) ?? capture.url, capture: capture, from: first, to: last, isCopy: false) }
+        } catch let error where HTTPClient.isGone(error) {
             // Gone from the site.
         } catch {
             // Unreachable is not gone: nothing is claimed about it.
             return nil
         }
         guard !Task.isCancelled, let data = try? await wayback(capture.copyURL) else { return nil }
-        return article(html: String(decoding: data, as: UTF8.self), capture: capture, from: first, to: last, isCopy: true)
+        return article(html: String(decoding: data, as: UTF8.self), url: capture.url, capture: capture, from: first, to: last, isCopy: true)
     }
 
-    /// The answer is the story asked for, not the homepage or a section it was sent to instead.
-    static func isPage(_ html: String, of url: URL) -> Bool {
-        guard let canonical = ListingPager(html: html, parameter: .page, path: "").canonical else { return true }
-        return ProTVArchiveService.isStoryPath(canonical.path()) && URLCanonicalizer.slug(of: canonical) == URLCanonicalizer.slug(of: url)
+    /// The answer is the homepage or a section the site sent the request to instead of a story.
+    static func isElsewhere(_ html: String) -> Bool {
+        guard let address = ListingPager(html: html, parameter: .page, path: "").canonical, ProTVEcosystemRegistry.isAllowed(address) else { return false }
+        return !address.path().hasSuffix(".html") && !ProTVArchiveService.isVideoPage(address)
     }
 
-    static func article(html: String, capture: WaybackCatalog.Capture, from first: CalendarDay, to last: CalendarDay, isCopy: Bool) -> Article? {
-        let facts = PageMetadataParser.parse(html: html, url: capture.url)
+    private static func canonical(_ html: String) -> URL? {
+        guard let address = ListingPager(html: html, parameter: .page, path: "").canonical, ProTVEcosystemRegistry.isAllowed(address),
+              address.path().hasSuffix(".html") else { return nil }
+        return address
+    }
+
+    static func article(html: String, url: URL, capture: WaybackCatalog.Capture, from first: CalendarDay, to last: CalendarDay, isCopy: Bool) -> Article? {
+        let facts = PageMetadataParser.parse(html: html, url: url)
         var published = facts.publishedAt, precision = facts.publishedPrecision ?? .second
         if published == nil, let printed = printedDate(html: html, title: facts.title ?? "") {
             published = printed.date
@@ -117,7 +124,7 @@ public actor ProTVRecovery {
         // A date after the copy was made cannot be the story's.
         guard day >= first, day <= last, published <= capture.savedAt.addingTimeInterval(24 * 3600) else { return nil }
         guard let title = facts.title ?? heading(html), title.count >= 8 else { return nil }
-        var article = ArticleListingParser.article(url: capture.url, title: title, summary: facts.summary ?? "", imageURL: facts.imageURL, published: published,
+        var article = ArticleListingParser.article(url: url, title: title, summary: facts.summary ?? "", imageURL: facts.imageURL, published: published,
                                                    author: AuthorNormalizer.normalize(facts.author), source: .protv, precision: precision).withVideo(facts.video)
         if isCopy { article.archivedCopyURL = capture.copyURL }
         return article

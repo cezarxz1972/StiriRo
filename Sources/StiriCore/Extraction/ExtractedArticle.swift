@@ -12,6 +12,8 @@ public struct ExtractedArticle: Hashable, Codable, Sendable {
     public var gallery: [URL]
     /// Main video, if the page has one (decoded as nil from caches written before video support).
     public var video: ArticleVideo?
+    /// The saved copy the text was read from, when the site no longer has the page.
+    public var archivedCopyURL: URL?
     /// Which strategy produced the body (useful for diagnostics and tests).
     public var method: ExtractionMethod
     /// Extractor version that produced this value; nil in caches written before versioning.

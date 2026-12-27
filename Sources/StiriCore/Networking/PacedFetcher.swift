@@ -22,6 +22,12 @@ public actor PacedFetcher: HTTPFetching {
     /// Per site: when its allowance is full again.
     private var fullAt: [String: Date] = [:]
 
+    /// Told when a page has to wait more than a moment for its turn, and until when, so that the
+    /// page that waits can say why nothing moves.
+    @TaskLocal public static var onWait: (@Sendable (URL, Date) async -> Void)?
+    /// Waits shorter than this are part of the usual pace.
+    static let noticeableWait: TimeInterval = 5
+
     /// Pages left for the archive the person waits for by readings that only complete a page.
     public static let courtesy = 16
 
@@ -59,7 +65,10 @@ public actor PacedFetcher: HTTPFetching {
         let pause = reserve(url)
         do {
             if pause > 0 { try await Task.sleep(for: .seconds(pause)) }
-            while case let rest = await gate.pause(for: url, spare: spare), rest > 0 { try await Task.sleep(for: .seconds(rest)) }
+            while case let rest = await gate.pause(for: url, spare: spare), rest > 0 {
+                if rest > Self.noticeableWait { await Self.onWait?(url, .now.addingTimeInterval(rest)) }
+                try await Task.sleep(for: .seconds(rest))
+            }
             try Task.checkCancellation()
         } catch {
             // A page nobody waits for any more takes no one's turn.
@@ -88,6 +97,13 @@ public actor PacedFetcher: HTTPFetching {
         let client = client
         return try await patiently(url) { try await client.get(url, validators: validators, policy: policy) }
     }
+
+    public func get(_ url: URL, within limit: Duration) async throws -> HTTPClient.Response {
+        let client = client
+        return try await patiently(url) { try await client.get(url, within: limit) }
+    }
+
+    public func expectedWait(for url: URL) async -> TimeInterval { await gate.pause(for: url, spare: spare) }
 
     public func prefix(_ url: URL, maxBytes: Int) async throws -> Data {
         let client = client
