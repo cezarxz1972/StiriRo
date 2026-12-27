@@ -331,4 +331,21 @@ struct HealthEducationCategoryTests {
         #expect(BriefingDomain.classify(make("Ministrul Sănătății și-a dat demisia", .sanatate)) == .politica)
         #expect(BriefingDomain.sanatate.title == "Sănătate")
     }
+
+    @Test("Observator: a journalist's page is known before any of their stories was seen")
+    func observatorAuthors() async throws {
+        #expect(ObservatorAuthors.pages(of: "Lucia Cujbă").map(\.absoluteString) == ["https://observatornews.ro/autori/lucia-cujba-id175.html"])
+        #expect(ObservatorAuthors.pages(of: "Iancu Iulia").map(\.lastPathComponent) == ["iulia-iancu-id133.html"])
+        #expect(ObservatorAuthors.pages(of: "Cineva Necunoscut").isEmpty && ObservatorAuthors.pages(of: "").isEmpty)
+
+        let page = """
+        <html><body><h1>Lucia Cujbă</h1><ul><li><a href="https://observatornews.ro/politic/primele-masuri-in-romania-dupa-refuzul-austriei-500100.html">\
+        Primele măsuri în România, după refuzul Austriei</a><p>pe 13.12.2022 la 10:39</p></li></ul></body></html>
+        """
+        let site = RouteStub { $0.hasPrefix("https://observatornews.ro/autori/lucia-cujba-id175.html") ? (200, Data(page.utf8)) : nil }
+        let query = SearchQuery(text: "Lucia Cujbă", mode: .author, sources: [.observator])
+        let step = await ArchiveSearchService(client: site, health: SourceHealthTracker()).step(source: .observator, query: query, cursor: ArchiveCursor(), now: .now)
+        #expect(step.articles?.map(\.title) == ["Primele măsuri în România, după refuzul Austriei"])
+        #expect(step.articles?.first?.author == "Lucia Cujbă")
+    }
 }

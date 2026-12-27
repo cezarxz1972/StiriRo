@@ -136,7 +136,7 @@ enum ArchivePlanner {
         var hotNewsAuthor: Int?
         var wordPressAuthor: Int?
         /// `https://observatornews.ro/autori/<nume>-id<N>.html`
-        var observatorAuthorPage: URL?
+        var observatorAuthorPages: [URL] = []
         /// Author slugs of the outlet's own list that fit the name.
         var knownSlugs: [String] = []
         /// Știrile ProTV topics that answer the words; nil when the list could not be read.
@@ -365,11 +365,11 @@ enum ArchivePlanner {
                 }
             }
         case .observator:
-            guard let page = lookups.observatorAuthorPage else { return [] }
-            let slug = page.deletingPathExtension().lastPathComponent
-            return [pages(slug, parameter: .p, fullPage: 40, group: 1, checksHeading: true) {
-                $0 > 1 ? URL(string: page.absoluteString + "?p=\($0)") : page
-            }]
+            return lookups.observatorAuthorPages.map { page in
+                pages(page.deletingPathExtension().lastPathComponent, parameter: .p, fullPage: 40, group: 1, checksHeading: true) {
+                    $0 > 1 ? URL(string: page.absoluteString + "?p=\($0)") : page
+                }
+            }
         case .hotnews:
             guard let id = lookups.hotNewsAuthor else { return [] }
             return [ArchiveRoute(label: "pagina autorului", kind: .listing(.init(

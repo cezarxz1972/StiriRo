@@ -426,11 +426,13 @@ extension ArchiveSearchService {
             let entries = await sitemaps.entries(ProTVArchiveService.authorListURL, closedSince: nil, now: now) ?? []
             lookups.knownSlugs = AuthorQueryResolver.slugs(in: ProTVArchiveService.authorSlugs(in: entries), matching: name)
         case .observator:
-            // The address ends in a number only the author's own stories link to.
-            for story in (hints.signedStories[.observator] ?? []).prefix(2) {
+            // The address ends in a number: from the outlet's list, or for someone newer from one of
+            // their stories.
+            lookups.observatorAuthorPages = ObservatorAuthors.pages(of: name)
+            for story in (lookups.observatorAuthorPages.isEmpty ? hints.signedStories[.observator] ?? [] : []).prefix(2) {
                 guard let data = try? await client.data(from: story, within: perSourceTimeout) else { continue }
                 if let page = Self.observatorAuthorPage(in: String(decoding: data, as: UTF8.self), name: name) {
-                    lookups.observatorAuthorPage = page
+                    lookups.observatorAuthorPages = [page]
                     break
                 }
             }
