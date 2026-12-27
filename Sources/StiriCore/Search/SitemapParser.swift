@@ -14,6 +14,11 @@ public struct SitemapEntry: Sendable, Hashable {
 /// regex over the whole file, and truncated input (an HTTP Range probe) yields every complete
 /// entry before the cut.
 public enum SitemapParser {
+    /// The entries of one of an outlet's files, without the dates that are known not to be theirs.
+    static func entries(_ data: Data, of url: URL) -> [SitemapEntry] {
+        KanalDDates.isListed(url) ? KanalDDates.settled(entries(data)) : entries(data)
+    }
+
     public static func entries(_ data: Data) -> [SitemapEntry] {
         let bytes = [UInt8](data)
         var result: [SitemapEntry] = []

@@ -57,6 +57,26 @@ struct TitleArchiveTests {
         #expect(await archive.currentStatus().stories == 0)
     }
 
+    @Test("Kanal D's old dates are set aside once, and only its files are read again")
+    func kanalDDates() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "titles-\(UUID().uuidString)/t.sqlite"), client = Site { _ in "" }
+        let old = TitleArchive.Story(url: URL(string: "https://www.kanald.ro/o-reteta-veche-de-cozonac-18500000")!, title: nil,
+                                     published: CalendarDay.literal(2022, 8, 29).start, precision: .day)
+        do {
+            let archive = try TitleArchive(fileURL: file, client: client)
+            await archive.add([old], source: .kanald, progress: ("sitemap-kanald-2022-1", TitleArchive.finished))
+            await archive.add([Self.story("/stiri/social/cozonac-de-casa-pentru-toti.html")], source: .protv, progress: ("sitemap-protv-2017-1", TitleArchive.finished))
+        }
+        do { try SQLiteDatabase(path: file.path(percentEncoded: false)).execute("DELETE FROM progress WHERE key = 'kanald-dates'") }
+        for _ in 0..<2 {
+            let archive = try TitleArchive(fileURL: file, client: client)
+            let found = Dictionary(uniqueKeysWithValues: await archive.search(SearchQuery(text: "cozonac")).map { ($0.source, $0.effectiveDatePrecision) })
+            #expect(found == [.kanald: .unknown, .protv: .day])
+            #expect(await archive.progress("sitemap-kanald-2022-1") == nil)
+            #expect(await archive.progress("sitemap-protv-2017-1") != nil)
+        }
+    }
+
     @Test("Opens the outlet's own address")
     func addresses() async throws {
         let archive = try Self.archive()

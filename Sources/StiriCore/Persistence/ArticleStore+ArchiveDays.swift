@@ -71,6 +71,15 @@ extension ArticleStore {
         }
     }
 
+    /// Kanal D's stories found in its sitemaps carried the day of their last edit (`KanalDDates`).
+    /// They stay in the index without a day; times read from pages and feeds are kept.
+    static func forgetKanalDDays(_ db: SQLiteDatabase) throws {
+        try db.execute("""
+            UPDATE catalog SET json = CAST(replace(CAST(json AS TEXT), '"datePrecision":"day"', '"datePrecision":"unknown"') AS BLOB)
+            WHERE outlet = ? AND instr(json, CAST('"datePrecision":"day"' AS BLOB)) > 0
+            """, [.text(NewsSource.kanald.rawValue)])
+    }
+
     // MARK: Days
 
     /// Indexed stories of one outlet on one Bucharest calendar day, newest first.

@@ -305,7 +305,7 @@ public actor DateArchiveService {
             guard let inflated = Gzip.decompress(data) else { return .failed }
             data = inflated
         }
-        let entries = SitemapParser.entries(data)
+        let entries = SitemapParser.entries(data, of: url)
         return entries.isEmpty ? .failed : .entries(entries, newValidators)
     }
 

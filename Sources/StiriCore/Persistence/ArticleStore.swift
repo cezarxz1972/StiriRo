@@ -139,6 +139,7 @@ public actor ArticleStore {
             // been taken for a reporter's name.
             try addArchiveColumns(db)
             try removeDateBylines(db)
+            try forgetKanalDDays(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")

@@ -170,15 +170,15 @@ extension TitleArchive {
         }
         guard !Task.isCancelled else { return nil }
         let began = ContinuousClock.now
-        let stories = await Self.stories(sitemap: data, volume: volume, source: source)
+        let stories = await Self.stories(sitemap: data, of: url, volume: volume, source: source)
         await rest(after: .now - began)
         return stories
     }
 
     /// Off the actor: a search never waits for a file to be read.
-    @concurrent static func stories(sitemap data: Data, volume: SitemapVolume, source: NewsSource) async -> [Story]? {
+    @concurrent static func stories(sitemap data: Data, of url: URL, volume: SitemapVolume, source: NewsSource) async -> [Story]? {
         guard let plain = Gzip.isGzip(data) ? Gzip.decompress(data) : data else { return nil }
-        let entries = SitemapParser.entries(plain)
+        let entries = SitemapParser.entries(plain, of: url)
         guard !entries.isEmpty else { return nil }
         return entries.compactMap { entry in
             guard isStory(entry.url, source: source) else { return nil }

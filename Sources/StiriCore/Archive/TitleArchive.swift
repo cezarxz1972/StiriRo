@@ -56,6 +56,19 @@ public actor TitleArchive {
         // Only the words' places are kept, not a second copy of the text.
         try database.execute("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, content='', detail=none, columnsize=0)")
         try database.execute("CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID")
+        try Self.recheckKanalD(database)
+    }
+
+    /// Kanal D's stories were once dated by their last edit (`KanalDDates`): those dates are set
+    /// aside and its few files are read again. Done once.
+    private static func recheckKanalD(_ database: SQLiteDatabase) throws {
+        let done = try database.query("SELECT 1 FROM progress WHERE key = 'kanald-dates'") { $0.double(0) }
+        guard done.isEmpty, let number = sources.firstIndex(of: .kanald) else { return }
+        try database.transaction {
+            try database.execute("UPDATE stories SET precise = 0 WHERE source = ? AND precise = 1", [.integer(Int64(number))])
+            try database.execute("DELETE FROM progress WHERE key LIKE 'sitemap-kanald-%'")
+            try database.execute("INSERT INTO progress (key, value, at) VALUES ('kanald-dates', '1', 0)")
+        }
     }
 
     // MARK: Search
