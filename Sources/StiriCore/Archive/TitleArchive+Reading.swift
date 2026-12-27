@@ -67,12 +67,12 @@ extension TitleArchive {
             estimate: { ProTVTimeline.estimate(before: $0, now: $1) }), before: turn, until: nil), isLong: true, closed: turn))
         protv += wayback(.protv)
 
-        quick += sitemaps(.digi24, SitemapVolume.months(from: CalendarDay.literal(2012, 6, 1), period: .allTime, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) })
+        quick += sitemaps(.digi24, SitemapVolume.months(from: DateArchiveProvider.digi24FirstDay, period: .allTime, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) })
         quick.append(Job(key: "sitemap-observator", source: .observator, label: "arhiva", kind: .observator, isLong: false))
         // robots.txt asks for ten seconds between requests.
         quick += sitemaps(.kanald, ArchivePlanner.kanalDVolumes(for: .allTime, now: now), pause: .seconds(10))
 
-        for month in SitemapVolume.months(from: CalendarDay.literal(2015, 1, 1), period: .allTime, now: now, url: { _ in URL(string: "https://hotnews.ro") }) {
+        for month in SitemapVolume.months(from: CalendarDay.literal(2008, 1, 1), period: .allTime, now: now, url: { _ in URL(string: "https://hotnews.ro") }) {
             let window = WordPressSite.window(.customRange(from: month.first, to: month.last))
             long.append(Job(key: "luna-hotnews-\(month.first.year)-\(month.first.month)", source: .hotnews, label: ArchiveSearchService.span(month.first, month.last), kind: .listing(.init(
                 endpoints: { page in

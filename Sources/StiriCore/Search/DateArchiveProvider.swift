@@ -58,6 +58,9 @@ public enum DateArchiveProvider {
         return urls
     }
 
+    /// Its first files (June to November 2012) name programmes, and a story a week.
+    public static let digi24FirstDay = CalendarDay.literal(2012, 9, 16)
+
     // MARK: Observator
 
     public static let observatorIndex = URL(string: "https://observatornews.ro/o_cache/sitemap/sitemap.xml")!
@@ -182,6 +185,7 @@ public enum DateArchiveProvider {
     /// Strict Bucharest-day filter for any article list (API timestamps, URL dates).
     public static func filter(_ articles: [Article], to day: CalendarDay) -> [Article] {
         articles.filter { article in
+            guard !isDigi24Show(article.url) else { return false }
             if let urlDay = urlDay(article.url) { return urlDay == day }
             // An unknown date is only when the item was found, not when it was published.
             return article.hasVerifiedDate && day.contains(article.publishedAt)
@@ -201,11 +205,20 @@ public enum DateArchiveProvider {
         guard path.count > 12 else { return false }
         switch source {
         case .observator: return path.hasSuffix(".html")
-        case .digi24, .kanald: return path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
+        case .digi24: return !isDigi24Show(url) && path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
+        case .kanald: return path.range(of: #"-\d{4,}/?$"#, options: .regularExpression) != nil
         case .hotnews: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/")
         case .agerpres: return true
         default: return !path.hasPrefix("/category/") && !path.hasPrefix("/tag/") && !path.hasPrefix("/author/") && path.count > 1
         }
+    }
+
+    /// Digi24's month files of 2012–2018 also name every part of its programmes, national and regional: a quarter of
+    /// the addresses, nearly all of them until September 2012. They now lead to the programme's own page, which has
+    /// neither the part nor its date (Dec 2026).
+    static func isDigi24Show(_ url: URL) -> Bool {
+        let path = url.path()
+        return (path.hasPrefix("/emisiuni/") || path.hasPrefix("/emisiuni-regionale/")) && SiteGate.site(of: url) == "digi24.ro"
     }
 
     static func noon(of day: CalendarDay) -> Date { day.start.addingTimeInterval(12 * 3600) }

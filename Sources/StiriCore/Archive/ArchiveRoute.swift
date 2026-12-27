@@ -301,7 +301,7 @@ enum ArchivePlanner {
                 plan.routes.append(other)
             }
         case .digi24:
-            let volumes = SitemapVolume.months(from: CalendarDay.literal(2012, 6, 1), period: period, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) }
+            let volumes = SitemapVolume.months(from: DateArchiveProvider.digi24FirstDay, period: period, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) }
             plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perPage: 1)))
         case .observator:
             plan.routes.append(ArchiveRoute(label: "arhiva", kind: .observatorSitemaps))

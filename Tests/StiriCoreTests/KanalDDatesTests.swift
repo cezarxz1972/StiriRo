@@ -47,10 +47,13 @@ struct KanalDDatesTests {
         let february = (0..<8).map { (20_201_100 + $0 * 3, String(format: "2022-02-24T%02d:00+02:00", 9 + $0)) }
         let november = (0..<8).map { (20_290_000 + $0 * 3, String(format: "2022-11-24T%02d:00+02:00", 9 + $0)) }
         let entries = SitemapParser.entries(Self.xml(february + november + [(20_201_107, "2022-11-24T01:20+02:00")]), of: Self.file)
-        let day = DateArchiveProvider.bracketedArticles(from: entries, day: .literal(2022, 2, 24), source: .kanald)
-        #expect(day.count == 9)
-        #expect(day.first { $0.id.hasSuffix("20201107") }?.effectiveDatePrecision == .day)
-        #expect(DateArchiveProvider.bracketedArticles(from: entries, day: .literal(2022, 11, 24), source: .kanald).count == 8)
+        let day = DateArchiveProvider.listedDay(from: entries, day: .literal(2022, 2, 24), source: .kanald)
+        #expect(day.sure.count == 8)
+        // Its own page says whether it is of that day.
+        #expect(day.doubtful.map { $0.id.hasSuffix("20201107") } == [true])
+        #expect(day.doubtful.first?.effectiveDatePrecision == .day)
+        let edited = DateArchiveProvider.listedDay(from: entries, day: .literal(2022, 11, 24), source: .kanald)
+        #expect(edited.sure.count == 8 && edited.doubtful.isEmpty)
     }
 
     @Test("What was stored before is not believed any more, and is read again once")

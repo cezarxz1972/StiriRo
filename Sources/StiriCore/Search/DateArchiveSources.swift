@@ -68,48 +68,72 @@ extension DateArchiveProvider {
         return Int(match.output.1)
     }
 
-    /// Sitemap entries of `day`, completed by article-id range: the ids of entries dated on the
-    /// day (robust band, outliers edited years later dropped) bracket the entries edited on a
-    /// later day, which are kept with an interpolated time. Entries dated on the day whose id
-    /// is far outside the band (an old article re-saved that day) are dropped.
-    public static func bracketedArticles(from entries: [SitemapEntry], day: CalendarDay, source: NewsSource) -> [Article] {
-        let candidates = entries.filter { isArticle($0.url, source: source) }
-        var dated: [(id: Int, entry: SitemapEntry, date: Date)] = []
-        for entry in candidates {
-            guard let date = entry.date, day.contains(date), let id = articleID(entry.url) else { continue }
-            dated.append((id, entry, date))
+    /// What an outlet's files say about one day.
+    public struct ListedDay: Sendable {
+        /// Dated by the file itself.
+        public var sure: [Article] = []
+        /// Maybe of the day: their own page tells (`DateArchiveService.confirm`). Until then they carry
+        /// an estimated time and the precision `.day`.
+        public var doubtful: [Article] = []
+    }
+
+    /// Sitemap entries of `day`.
+    ///
+    /// Digi24's files give the time of publication, so their dates are all there is to it. (Stories
+    /// written days ahead, one in 25, carry far lower numbers than the day's; checked Dec 2026.)
+    ///
+    /// Observator and Kanal D give the last edit. Numbers grow with time, so the day's own (`idBand`)
+    /// show which stories edited later may belong to it, and which ones dated on it are old and were
+    /// only saved again. The same goes for the evening before: a story edited after higher numbers
+    /// had already appeared, early in the day, may be from then.
+    public static func listedDay(from entries: [SitemapEntry], day: CalendarDay, source: NewsSource) -> ListedDay {
+        let dated = articles(from: entries, day: day, source: source)
+        guard source != .digi24 else { return ListedDay(sure: dated) }
+        let anchors = dated.compactMap { article in articleID(article.url).map { (id: $0, date: article.publishedAt) } }.sorted { $0.id < $1.id }
+        guard let band = idBand(anchors.map(\.id)) else {
+            // Kanal D's own dates were weighed against their neighbours already (`KanalDDates`).
+            return source == .kanald ? ListedDay(sure: dated) : ListedDay(doubtful: dated.map { estimated($0, at: $0.publishedAt) })
         }
-        guard let band = idBand(dated.map(\.id)) else {
-            return articles(from: entries, day: day, source: source)
-        }
-        let anchors = dated.filter { band.contains($0.id) }.sorted { $0.id < $1.id }
-        var seen = Set<String>()
-        var result: [Article] = []
-        for entry in candidates {
-            guard let id = articleID(entry.url), band.contains(id) else { continue }
-            let published: Date
-            var precision = DatePrecision.second
-            if let date = entry.date, day.contains(date) {
-                published = date
-            } else if let date = entry.date, date < day.start {
-                continue // dated before the day: belongs to an earlier day
+        let own = anchors.filter { band.contains($0.id) }
+        let late = source == .kanald ? [] : editedLate(own, day: day)
+        var result = ListedDay()
+        for article in dated {
+            if let id = articleID(article.url), !band.contains(id) || late.contains(id) {
+                result.doubtful.append(estimated(article, at: interpolate(id: id, anchors: own, day: day)))
             } else {
-                // Estimated from neighbouring ids: the day is right, the time is not known.
-                published = interpolate(id: id, anchors: anchors.map { ($0.id, $0.date) }, day: day)
-                precision = .day
+                result.sure.append(article)
             }
-            guard seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
-            result.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
-                                                       summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source,
-                                                       precision: precision))
         }
-        // Dated entries without an id (rare) are kept as they are.
-        for entry in candidates where articleID(entry.url) == nil {
-            guard let date = entry.date, day.contains(date), seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
-            result.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
-                                                       summary: "", imageURL: entry.imageURL, published: date, author: nil, source: source))
+        var seen = Set(dated.map(\.id))
+        for entry in entries {
+            // Dated before the day: it had appeared by then.
+            guard let id = articleID(entry.url), band.contains(id), entry.date.map({ $0 >= day.nextStart }) ?? true,
+                  isArticle(entry.url, source: source), seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
+            result.doubtful.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+                                                                summary: "", imageURL: entry.imageURL, published: interpolate(id: id, anchors: own, day: day),
+                                                                author: nil, source: source, precision: .day))
         }
         return result
+    }
+
+    private static func estimated(_ article: Article, at date: Date) -> Article {
+        var copy = article
+        copy.publishedAt = date
+        copy.datePrecision = .day
+        return copy
+    }
+
+    /// Stories dated over an hour after a higher number, one from before nine in the morning: they
+    /// were edited then, and may have appeared the evening before. So may those edited in the night
+    /// (14 of 24 checked had).
+    static func editedLate(_ anchors: [(id: Int, date: Date)], day: CalendarDay) -> Set<Int> {
+        let night = day.start.addingTimeInterval(3 * 3600), morning = day.start.addingTimeInterval(9 * 3600)
+        var late = Set<Int>(), earliest = Date.distantFuture
+        for anchor in anchors.reversed() {
+            if anchor.date < night || earliest < morning && anchor.date.timeIntervalSince(earliest) > 3600 { late.insert(anchor.id) }
+            earliest = min(earliest, anchor.date)
+        }
+        return late
     }
 
     /// The id range of one day's articles: the largest run of dated ids without a big jump

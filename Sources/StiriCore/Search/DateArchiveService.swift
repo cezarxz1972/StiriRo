@@ -55,11 +55,11 @@ public struct DateArchiveUpdate: Sendable {
 /// | Outlet     | Tier 1 (native)                         | Tier 2 (sitemap / listing)                         |
 /// |------------|------------------------------------------|----------------------------------------------------|
 /// | HotNews    | WordPress REST date window (paged)       | per-day sitemap                                   |
-/// | Digi24     | news sitemap (last 2 days)               | monthly sitemap + article-id bracket              |
+/// | Digi24     | news sitemap (last 2 days)               | monthly sitemap                                   |
 /// | ProTV      | "Ultimele știri", opened at the day      | monthly sitemap (2017 on), then saved copies      |
-/// | Observator | news sitemap (last 36 h)                 | numbered sitemaps, binary search + id bracket     |
+/// | Observator | news sitemap (last 36 h)                 | numbered sitemaps, binary search, then pages      |
 /// | Agerpres   | weekday digest `/stirile-zilei/<n>`      | section listings, interpolation search on pages   |
-/// | Kanal D    | news sitemap (last 36 h)                 | yearly / per-section sitemaps + id bracket        |
+/// | Kanal D    | news sitemap (last 36 h)                 | yearly / per-section sitemaps, then pages         |
 ///
 /// Tier 3 (the local SQLite archive) is merged by the caller. A past day an outlet gave whole is
 /// remembered (`ArticleStore.archivedDay`): opened again, it comes from the index, without a request.
@@ -70,11 +70,13 @@ public struct DateArchiveUpdate: Sendable {
 /// (10 minutes) so stepping day by day does not download the same month again. Observator
 /// sitemap start dates and the Agerpres page anchors are a few numbers.
 public actor DateArchiveService {
-    private let client: any HTTPFetching
+    let client: any HTTPFetching
+    /// Story pages, one a second after a first handful.
+    let pages: PacedFetcher
     private let perSourceTimeout: Duration
     /// Closed months and years kept on disk (shared with the archive search); nil in tests.
     private let sitemaps: SitemapDiskCache?
-    private let store: ArticleStore?
+    let store: ArticleStore?
     private let protv: ProTVArchive
     private let protvTimeout: Duration
     private var sitemapCache: [(url: URL, loaded: Date, entries: [SitemapEntry], validators: HTTPValidators)] = []
@@ -94,6 +96,7 @@ public actor DateArchiveService {
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), perSourceTimeout: Duration = .seconds(12), sitemaps: SitemapDiskCache? = nil,
                 store: ArticleStore? = nil, protv: ProTVArchive? = nil, protvTimeout: Duration = .seconds(480)) {
         self.client = client
+        pages = PacedFetcher(client: client, burst: 8)
         self.sitemaps = sitemaps
         self.perSourceTimeout = perSourceTimeout
         self.store = store
@@ -156,12 +159,13 @@ public actor DateArchiveService {
         return result
     }
 
-    /// Two outlets ask for patience: stirileprotv.ro allows a number of pages in a few minutes, and
-    /// agerpres.ro wants a second between pages (some thirty for a day, in all its sections).
+    /// Where a day takes many pages: stirileprotv.ro allows a number of them in a few minutes,
+    /// agerpres.ro wants a second between them (some thirty for a day, in all its sections), and the
+    /// files of Observator and Kanal D leave stories whose own page has to be opened (`confirm`).
     private nonisolated func timeout(for source: NewsSource) -> Duration {
         switch source {
         case .protv: max(protvTimeout, perSourceTimeout)
-        case .agerpres: perSourceTimeout * 6
+        case .agerpres, .observator, .kanald: perSourceTimeout * 6
         default: perSourceTimeout
         }
     }
@@ -171,7 +175,7 @@ public actor DateArchiveService {
         switch source {
         case .hotnews: return await hotNews(day, into: box)
         case .digi24:
-            guard day >= CalendarDay.literal(2012, 6, 1) else { return .unavailable("arhiva publică începe în 2012") }
+            guard day >= DateArchiveProvider.digi24FirstDay else { return .unavailable("arhiva publică începe în septembrie 2012") }
             var urls: [URL] = []
             if DateArchiveProvider.isRecent(day, now: now) { urls.append(DateArchiveProvider.digi24NewsSitemap) }
             urls += [DateArchiveProvider.digi24SitemapURL(for: day)].compactMap { $0 }
@@ -255,7 +259,7 @@ public actor DateArchiveService {
     /// - Parameter needsAll: a day with a file missing is not whole ("Reîncearcă" completes it). The
     ///   last days are in the news sitemap as well, so any file will do.
     private func sitemapDay(_ urls: [URL], day: CalendarDay, source: NewsSource, needsAll: Bool, into box: PartialArticles) async -> SourceArchiveStatus? {
-        var loaded = 0
+        var loaded = 0, doubtful: [Article] = []
         // Up to four files at once (Kanal D's current year has one per section).
         await withTaskGroup(of: [SitemapEntry]?.self) { group in
             var queue = urls.makeIterator()
@@ -267,13 +271,17 @@ public actor DateArchiveService {
             while let entries = await group.next() {
                 if let entries {
                     loaded += 1
-                    await box.add(DateArchiveProvider.bracketedArticles(from: entries, day: day, source: source))
+                    let listed = DateArchiveProvider.listedDay(from: entries, day: day, source: source)
+                    await box.add(listed.sure)
+                    doubtful += listed.doubtful
                 }
                 if Task.isCancelled { group.cancelAll(); break }
                 addNext()
             }
         }
-        return loaded >= (needsAll ? max(1, urls.count) : 1) ? nil : .failed
+        guard loaded > 0 else { return .failed }
+        let isSettled = await confirm(doubtful, on: day, source: source, into: box)
+        return isSettled && loaded >= (needsAll ? urls.count : 1) ? nil : .failed
     }
 
     private func sitemap(_ url: URL) async -> [SitemapEntry]? {
@@ -359,8 +367,10 @@ public actor DateArchiveService {
             loaded = true
             entries += file
         }
-        await box.add(DateArchiveProvider.bracketedArticles(from: entries, day: day, source: .observator))
-        return loaded && isWhole ? nil : .failed
+        let listed = DateArchiveProvider.listedDay(from: entries, day: day, source: .observator)
+        await box.add(listed.sure)
+        let isSettled = await confirm(listed.doubtful, on: day, source: .observator, into: box)
+        return loaded && isWhole && isSettled ? nil : .failed
     }
 
     private func observatorStart(_ url: URL) async -> Date? {

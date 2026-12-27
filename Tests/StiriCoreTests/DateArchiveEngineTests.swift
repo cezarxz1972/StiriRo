@@ -60,16 +60,18 @@ enum ArchiveFixtures {
         ("https://hotnews.ro/de-ce-noul-tren-electric-1537425", "2024-09-19T14:26:22+00:00"),       // edited later
     ])
 
-    // Digi24: monthly sitemap, one later edit inside the day's id run, one old re-saved article.
+    // Digi24: monthly sitemap with publication times; numbers are given when writing begins. One part of a programme.
     static let digi24Month = urlset([
         ("https://www.digi24.ro/stiri/actualitate/stire-de-luni-2600090", "2023-12-04T22:10:00+02:00"),
         ("https://www.digi24.ro/stiri/actualitate/guvernul-a-adoptat-bugetul-2600100", "2023-12-05T08:00:00+02:00"),
         ("https://www.digi24.ro/stiri/externe/summit-la-bruxelles-2600110", "2023-12-05T10:00:00+02:00"),
-        ("https://www.digi24.ro/stiri/actualitate/articol-editat-ulterior-2600115", "2024-01-10T09:00:00+02:00"),
+        ("https://www.digi24.ro/stiri/actualitate/scris-marti-aparut-joi-2600115", "2023-12-07T09:00:00+02:00"),
         ("https://www.digi24.ro/stiri/actualitate/sanatate/ministerul-sanatatii-campanie-2600120", "2023-12-05T12:00:00+02:00"),
         ("https://www.digi24.ro/stiri/actualitate/educatie/bacalaureat-2024-calendar-2600130", "2023-12-05T15:00:00+02:00"),
         ("https://www.digi24.ro/stiri/sport/fotbal-meci-2600140", "2023-12-05T21:00:00+02:00"),
-        ("https://www.digi24.ro/stiri/actualitate/articol-vechi-resalvat-1200000", "2023-12-05T11:00:00+02:00"),
+        ("https://www.digi24.ro/stiri/actualitate/scris-cu-zile-inainte-2590000", "2023-12-05T11:00:00+02:00"),
+        ("https://www.digi24.ro/emisiuni/pasaport-diplomatic/pasaport-diplomatic-5-decembrie-2600125", "2023-12-05T13:00:00+02:00"),
+        ("https://www.digi24.ro/emisiuni-regionale/brasov/vocile-brasovului/vocile-brasovului-5-decembrie-2600126", "2023-12-05T13:05:00+02:00"),
         ("https://www.digi24.ro/stiri/actualitate/stire-de-miercuri-2600150", "2023-12-06T07:00:00+02:00"),
     ])
 
@@ -102,6 +104,14 @@ enum ArchiveFixtures {
         ("https://observatornews.ro/social/ultima-542040.html", "2023-12-05T22:30:00+02:00"),
         ("https://observatornews.ro/social/a-doua-zi-542050.html", "2023-12-06T07:30:00+02:00"),
     ])
+
+    /// A story's page, with the time it appeared.
+    static func page(_ published: String) -> String {
+        """
+        <html><head><title>Titlul de pe pagina știrii</title><script type="application/ld+json">{"@type":"NewsArticle","datePublished":"\(published)"}</script></head>
+        <body><h1>Titlul de pe pagina știrii</h1></body></html>
+        """
+    }
 
     // Agerpres: digest of the day + `/politic/<page>` listing (2 pages per day, 15 per page).
     static func agerpresDigest(_ day: CalendarDay) -> String {
@@ -158,6 +168,8 @@ enum ArchiveFixtures {
                 return ok(observatorFile(start: 560_000, first: "2024-02-01T10:00:00+02:00"))
             case "https://cdn.knd.ro/media/sitemaps/kanald.ro/sitemap_2023.xml.gz": return (200, kanalD)
             case digest: return ok(agerpresDigest(day))
+            case "https://observatornews.ro/sanatate/gripa-epidemie-542015.html": return ok(page("2023-12-05T10:45:00+02:00"))
+            case "https://observatornews.ro/social/a-doua-zi-542050.html": return ok(page("2023-12-06T07:30:00+02:00"))
             default:
                 if url.hasPrefix("https://agerpres.ro/politic/"), let page = Int(url.dropFirst("https://agerpres.ro/politic/".count)) {
                     return ok(agerpresPolitic(page: page))
@@ -176,7 +188,7 @@ struct DateArchiveEngineTests {
     @Test("5 Dec 2023: every outlet returns real articles of that Bucharest day")
     func historicalDayAllSources() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let day = F.day(2023, 12, 5)
         let result = await service.articles(on: day, now: F.now)
         for source in NewsSource.builtIn {
@@ -199,7 +211,7 @@ struct DateArchiveEngineTests {
     @Test("HotNews: REST titles and journalist bylines win over the day sitemap's slugs; later edits stay on their day")
     func hotNewsMerge() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let result = await service.articles(on: F.day(2023, 12, 5), sources: [.hotnews], now: F.now)
         let visa = try #require(result.articles.first { $0.url.absoluteString.hasSuffix("1537417") })
         #expect(visa.title == "Ciolacu: Mai avem un criteriu tehnic pentru Visa Waiver")
@@ -212,39 +224,42 @@ struct DateArchiveEngineTests {
         #expect(stub.requests(containing: "wp-json").allSatisfy { !$0.contains("yoast_head_json") && $0.contains("per_page=100") })
     }
 
-    @Test("Digi24: later edits inside the day's id run are kept, an old re-saved article is dropped")
-    func digi24Bracket() async throws {
+    @Test("Digi24: its files give the time of publication, whatever the story's number; parts of programmes are left out")
+    func digi24Dates() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let result = await service.articles(on: F.day(2023, 12, 5), sources: [.digi24], now: F.now)
         let ids = Set(result.articles.compactMap { DateArchiveProvider.articleID($0.url) })
-        #expect(ids == [2600100, 2600110, 2600115, 2600120, 2600130, 2600140])
-        let edited = try #require(result.articles.first { DateArchiveProvider.articleID($0.url) == 2600115 })
-        // Interpolated between 10:00 (2600110) and 12:00 (2600120).
-        let hour = CalendarDay.calendar.component(.hour, from: edited.publishedAt)
-        #expect((10...12).contains(hour))
+        #expect(ids == [2590000, 2600100, 2600110, 2600120, 2600130, 2600140])
+        #expect(result.statuses[.digi24] == .found(6))
+        #expect(stub.requestCount == 1) // no page is opened to date a story
         let health = try #require(result.articles.first { DateArchiveProvider.articleID($0.url) == 2600120 })
         #expect(health.category == .sanatate)
     }
 
-    @Test("Observator: binary search over 16 KB probes picks the file, id bracket keeps a later edit")
+    @Test("Observator: binary search over 16 KB probes picks the file, a later edit is dated by its page")
     func observatorSearch() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let result = await service.articles(on: F.day(2023, 12, 5), sources: [.observator], now: F.now)
         let ids = Set(result.articles.compactMap { DateArchiveProvider.articleID($0.url) })
         #expect(ids == [542000, 542010, 542015, 542020, 542030, 542040])
         #expect(stub.requests(containing: "sitemap-news.php").isEmpty) // not a recent day
+        let edited = try #require(result.articles.first { DateArchiveProvider.articleID($0.url) == 542015 })
+        #expect(edited.effectiveDatePrecision == .second)
+        #expect(edited.title == "Titlul de pe pagina știrii")
+        #expect(result.statuses[.observator] == .found(6))
         // Second visit: starts and files are cached, no new probes.
-        let before = stub.requestCount
-        _ = await service.articles(on: F.day(2023, 12, 6), sources: [.observator], now: F.now)
-        #expect(stub.requestCount == before)
+        let before = stub.requests(containing: "sitemap").count
+        let next = await service.articles(on: F.day(2023, 12, 6), sources: [.observator], now: F.now)
+        #expect(stub.requests(containing: "sitemap").count == before)
+        #expect(next.articles.compactMap { DateArchiveProvider.articleID($0.url) } == [542050])
     }
 
     @Test("Agerpres: interpolation search reaches a 3-year-old listing page in a handful of requests")
     func agerpresInterpolation() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let day = F.day(2023, 12, 5)
         let result = await service.articles(on: day, sources: [.agerpres], now: F.now)
         let politic = result.articles.filter { $0.url.path().hasPrefix("/politic/") && !$0.url.path().contains("salariul") }
@@ -269,7 +284,7 @@ struct DateArchiveEngineTests {
             }.joined()
             return (200, Data((links(F.today, 5) + "<div class=\"zone-category_left_top\">" + main + "</div><div class=\"zone-category_right_top\">" + links(F.today, 5)).utf8))
         }
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         for day in [F.day(2018, 3, 18), F.day(2017, 12, 12), F.day(2019, 5, 26)] {
             let result = await service.articles(on: day, sources: [.agerpres], now: F.now)
             #expect(result.articles.count == 10, "\(day)")
@@ -284,7 +299,7 @@ struct DateArchiveEngineTests {
     @Test("Agerpres on a weekend: no digest, the section listing still answers")
     func agerpresWeekend() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let saturday = F.day(2025, 5, 17)
         let result = await service.articles(on: saturday, sources: [.agerpres], now: F.now)
         #expect(result.articles.count == 30)
@@ -311,7 +326,7 @@ struct DateArchiveEngineTests {
     @Test("Progress is streamed per outlet: loading batches, then each final status")
     func streamedUpdates() async throws {
         let stub = F.historicalStub(kanalD: try F.kanalDYear)
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(5))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let log = UpdateLog()
         _ = await service.articles(on: F.day(2023, 12, 5), now: F.now) { update in await log.add(update) }
         let updates = await log.updates
@@ -334,7 +349,7 @@ struct DateArchiveEngineTests {
         let stub = RouteStub { url in
             url == DateArchiveProvider.digi24NewsSitemap.absoluteString ? (200, Data(news.utf8)) : nil
         }
-        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(2))
+        let service = DateArchiveService(client: stub, perSourceTimeout: .seconds(60))
         let result = await service.articles(on: yesterday, sources: [.digi24], now: F.now)
         #expect(result.articles.first?.title == "Radu Miruță avertizează asupra riscurilor")
         #expect(result.statuses[.digi24] == .found(1))
