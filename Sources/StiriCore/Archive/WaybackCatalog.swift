@@ -26,6 +26,14 @@ enum WaybackCatalog {
         var copyURL: URL { WaybackService.rawSnapshotURL(timestamp: timestamp, original: original) }
     }
 
+    /// `YYYYMMDDhhmmss`, UTC: the archive answers with the copy nearest to it.
+    static func timestamp(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(format: "%04d%02d%02d%02d%02d%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+    }
+
     /// Stories saved from a day on, for `days` days, on any host of the site. Few of them are from
     /// that day: only the page itself says when it was published.
     static func url(domain: String, from day: CalendarDay, days: Int, limit: Int = 3000) -> URL? {

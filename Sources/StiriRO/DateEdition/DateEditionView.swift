@@ -1,3 +1,4 @@
+import AppKit
 import StiriCore
 import SwiftUI
 
@@ -92,42 +93,31 @@ struct DateEditionBar: View {
     var body: some View {
         @Bindable var edition = model.dateEdition
         HStack(spacing: 8) {
-            Button {
-                edition.step(by: -1)
-            } label: {
-                Label("Ziua anterioară", systemImage: "chevron.left")
-            }
-            .help("Ziua anterioară")
+            // The same bar as in Briefing: words where they say something, so nothing is cut in a narrow window.
+            Button("Ziua anterioară", systemImage: "chevron.left") { edition.step(by: -1) }
+                .labelStyle(.iconOnly)
+                .help("Ziua anterioară")
 
             DateField(text: $edition.inputText, error: edition.inputError) { edition.submit() }
-                .frame(maxWidth: 300)
+                .frame(minWidth: 170, maxWidth: 240)
 
-            Button {
-                calendarShown.toggle()
-            } label: {
-                Label("Calendar", systemImage: "calendar")
-            }
-            .help("Alege o zi din calendar")
-            .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
-                EditionCalendar(day: edition.day ?? edition.today, onPick: { day in
-                    calendarShown = false
-                    edition.select(day)
-                }, onYear: { edition.select($0) })
-                .padding(12)
-            }
+            Button("Calendar", systemImage: "calendar") { calendarShown.toggle() }
+                .labelStyle(.iconOnly)
+                .help("Alege o zi din calendar")
+                .popover(isPresented: calendarShownState.projectedValue, arrowEdge: .bottom) {
+                    EditionCalendar(day: edition.day ?? edition.today, onPick: { day in
+                        calendarShown = false
+                        edition.select(day)
+                    }, onYear: { edition.select($0) })
+                    .padding(12)
+                }
 
             YearMenu(day: edition.day ?? edition.today) { edition.select(year: $0) }
 
-            Button {
-                edition.step(by: 1)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Ziua următoare")
-                    Image(systemName: "chevron.right")
-                }
-            }
-            .disabled(!edition.canGoForward)
-            .help("Ziua următoare")
+            Button("Ziua următoare", systemImage: "chevron.right") { edition.step(by: 1) }
+                .labelStyle(.iconOnly)
+                .disabled(!edition.canGoForward)
+                .help("Ziua următoare")
 
             Spacer(minLength: 0)
 
@@ -175,6 +165,15 @@ struct DateField: View {
         }
         .onAppear {
             if focusOnAppear { focus.wrappedValue = true }
+        }
+        .onChange(of: focus.wrappedValue) { _, isFocused in
+            guard isFocused, !text.wrappedValue.isEmpty else { return }
+            // The day shown is there to be replaced: typing starts a new date, as after a Tab.
+            // The click that gave the focus places its cursor first.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+            }
         }
     }
 }

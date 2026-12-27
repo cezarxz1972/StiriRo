@@ -99,6 +99,18 @@ extension ArticleStore {
                         [.text(day.iso), .text(source.rawValue), .double(Double(count)), .double(now.timeIntervalSince1970)])
     }
 
+    /// The day an indexed story was given turned out not to be known: it stays findable by its words,
+    /// and leaves the day. An exact time read from its page is never touched.
+    public func forgetDate(of id: String) {
+        guard let article = (try? db.query("SELECT json FROM catalog WHERE id = ?", [.text(id)]) { row in
+            row.blob(0).flatMap { try? self.decoder.decode(Article.self, from: $0) }
+        })?.first, article.effectiveDatePrecision == .day else { return }
+        var undated = article
+        undated.datePrecision = .unknown
+        guard let json = try? encoder.encode(undated) else { return }
+        try? db.execute("UPDATE catalog SET json = ? WHERE id = ?", [.blob(json), .text(id)])
+    }
+
     /// Which of these stories are indexed with a date of their own.
     public func datedIDs(among ids: [String]) -> Set<String> {
         var known = Set<String>()

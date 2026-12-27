@@ -86,18 +86,48 @@ public actor ProTVRecovery {
     /// The story behind one saved address, nil when its own page is not from the period.
     @concurrent static func story(_ capture: WaybackCatalog.Capture, from first: CalendarDay, to last: CalendarDay, pages: any HTTPFetching,
                                   wayback: @Sendable (URL) async throws -> Data) async -> Article? {
+        guard case .story(let article) = await look(at: capture, from: first, to: last, pages: pages, wayback: wayback) else { return nil }
+        return article
+    }
+
+    /// What an address turned out to be.
+    enum Look: Sendable {
+        case story(Article)
+        /// The page is there, but says no date of the period.
+        case undated
+        /// The site has no such page, and no copy of it could be read.
+        case gone
+        /// Unreachable is not gone: nothing is claimed about it.
+        case unanswered
+    }
+
+    @concurrent static func look(at capture: WaybackCatalog.Capture, from first: CalendarDay, to last: CalendarDay, pages: any HTTPFetching,
+                                 wayback: @Sendable (URL) async throws -> Data) async -> Look {
         do {
             let html = String(decoding: try await pages.data(from: capture.url), as: UTF8.self)
             // The site may file it under another address by now; the lists use that one.
-            if !isElsewhere(html) { return article(html: html, url: canonical(html) ?? capture.url, capture: capture, from: first, to: last, isCopy: false) }
+            if !isElsewhere(html) {
+                return article(html: html, url: canonical(html) ?? capture.url, capture: capture, from: first, to: last, isCopy: false).map(Look.story) ?? .undated
+            }
         } catch let error where HTTPClient.isGone(error) {
             // Gone from the site.
         } catch {
-            // Unreachable is not gone: nothing is claimed about it.
-            return nil
+            return .unanswered
         }
-        guard !Task.isCancelled, let data = try? await wayback(capture.copyURL) else { return nil }
-        return article(html: String(decoding: data, as: UTF8.self), url: capture.url, capture: capture, from: first, to: last, isCopy: true)
+        guard !Task.isCancelled, let data = try? await wayback(capture.copyURL) else { return .gone }
+        return article(html: String(decoding: data, as: UTF8.self), url: capture.url, capture: capture, from: first, to: last, isCopy: true).map(Look.story) ?? .gone
+    }
+
+    /// An address the site's month file names and its list does not: see `ProTVArchive.settle`.
+    /// - Parameter edited: the time the file gives, never before the story appeared.
+    func look(at url: URL, edited: Date, now: Date) async -> Look {
+        let isResting = now < pausedUntil
+        let wayback = wayback
+        return await Self.look(at: .init(url: url, original: url, timestamp: WaybackCatalog.timestamp(edited), savedAt: edited),
+                               from: ProTVTimeline.firstDay, to: CalendarDay(containing: now), pages: pages) { copy in
+            guard !isResting else { throw URLError(.cannotConnectToHost) }
+            return try await wayback(copy)
+        }
     }
 
     /// The answer is the homepage or a section the site sent the request to instead of a story.

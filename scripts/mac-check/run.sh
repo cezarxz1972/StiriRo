@@ -34,9 +34,8 @@ eventually() { # eventually <seconds> <command…>
   while (( SECONDS < end )); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
   return 1
 }
-LAUNCH_WITH=()
 launch() {
-  open $LAUNCH_WITH "$APP"
+  open "$APP"
   eventually 30 pgrep -x "$PROCESS" || return 1
   PID=$(pgrep -x "$PROCESS" | head -1)
 }
@@ -57,6 +56,8 @@ PID=0
 if ! launch; then flunk "aplicația pornește"; exit 1; fi
 sleep 25
 check "aplicația pornește și rămâne deschisă" running
+thrifty() { ps eww -o command= -p "$PID" | grep -q "MallocSpaceEfficient=1" }
+check "alocatorul economic este pornit" thrifty
 shot 1-pornire
 check "fereastra principală se deschide" ui exists "Astăzi"
 sleep 35
@@ -151,8 +152,6 @@ plain() { # plain <name> <text>
   quit
 }
 plain plain "fără accesibilitate"
-# Does the allocator's thrifty mode help this app?
-LAUNCH_WITH=(--env MallocSpaceEfficient=1); plain thrifty "cu alocator economic"; LAUNCH_WITH=()
 
 echo "An old day…"
 if launch; then

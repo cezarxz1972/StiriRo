@@ -9,6 +9,8 @@ import Foundation
 /// 2. **Sitemap**: from 2017 on, one small file names every story of a month.
 /// 3. **Ultimele știri**: the site's own list of everything, with real headlines, times, pictures and
 ///    video marks, opened right at the day asked for (`ProTVTimeline`).
+///    From 2017 on, what the file has and the list does not is opened to learn when it appeared:
+///    the file gives the time of the last edit, and still names stories the site dropped (`settle`).
 /// 4. **Copies**: addresses the Wayback Machine saved around those days that no list shows, checked on
 ///    the site first (`ProTVRecovery`). For years up to 2019, and wherever the lists gave little.
 ///
@@ -32,7 +34,7 @@ public actor ProTVArchive {
     public struct Progress: Sendable {
         /// Everything found that fits, newest first.
         public var articles: [Article]
-        /// The day being read, and where ("pagina 10118", "copii din Wayback Machine").
+        /// The day being read, and where ("pagina 10118", "data exactă a 3 știri", "copii din Wayback Machine").
         public var day: CalendarDay?
         public var note: String?
         /// The site's own lists were read to the end; only saved copies are still looked for.
@@ -57,6 +59,8 @@ public actor ProTVArchive {
     static let sparseDay = 12
     /// Saved addresses opened for a day the lists cover, and for one they do not.
     static let completeLimit = 8, sparseLimit = 24
+    /// Stories only the month's file names that are opened in one search.
+    static let settledLimit = 12
     /// Saved addresses opened in one search, however long its period.
     static let recoveryBudget = 48
     /// Up to this year stories were dropped from the site now and then.
@@ -69,6 +73,8 @@ public actor ProTVArchive {
     private let recovery: ProTVRecovery?
     /// Days whose saved copies were already looked through.
     private var recovered: Set<CalendarDay> = []
+    /// Addresses the site no longer has a story at, or not under that address.
+    private var gone: Set<String> = []
 
     /// - Parameter recovery: nil leaves the Wayback Machine out.
     public init(client: any HTTPFetching, store: ArticleStore? = nil, sitemaps: SitemapDiskCache? = nil, recovery: ProTVRecovery? = nil) {
@@ -125,13 +131,14 @@ public actor ProTVArchive {
         } catch {
             if !Task.isCancelled { result.failure = ArchiveSearchService.noAnswer }
         }
-        let isFiled = await filed
+        let isListRead = result.isComplete, isFiled = await filed
         await tagged
         if isFiled { result.isComplete = true }
+        if isListRead, last >= ProTVArchiveService.firstSitemapMonth, !Task.isCancelled { await settle(collector, now: now) }
 
         // 4. What the lists no longer show.
         if let recovery, !Task.isCancelled {
-            await collector.finishLists(isComplete: result.isComplete)
+            await collector.finishLists(isComplete: result.isComplete, note: "copii din Wayback Machine")
             var budget = Self.recoveryBudget
             for day in newestFirst where budget > 0 && !Task.isCancelled {
                 if let wanted = await recoveryLimit(on: day, isAlone: first == last, collector: collector, now: now) {
@@ -164,6 +171,49 @@ public actor ProTVArchive {
     }
 
     // MARK: Sitemaps
+
+    /// The list of the period was read whole, so a story only the month's file has appeared on
+    /// another day and was edited on this one, was moved to another address, or is no longer on the
+    /// site. Its page tells which: it gets its own time, or it leaves the period.
+    private func settle(_ collector: Collector, now: Date) async {
+        var doubtful = await collector.unlisted
+        guard !doubtful.isEmpty else { return }
+        // Pages opened before.
+        if let store {
+            let known = await store.settlingDates(doubtful).filter { $0.effectiveDatePrecision > .day }
+            await collector.add(known, tier: .local, day: nil, note: nil)
+            let ids = Set(known.map(\.id))
+            doubtful.removeAll { ids.contains($0.id) }
+        }
+        for story in doubtful where gone.contains(story.id) { await collector.remove(story.id) }
+        doubtful.removeAll { gone.contains($0.id) }
+        // Advertising last.
+        let queue = (doubtful.filter { !$0.isNoise } + doubtful.filter(\.isNoise)).prefix(Self.settledLimit)
+        guard !queue.isEmpty else { return }
+        await collector.finishLists(isComplete: true, note: queue.count == 1 ? "data exactă a unei știri" : "data exactă a \(queue.count) știri")
+        let reader = recovery ?? ProTVRecovery(pages: client) { _ in throw URLError(.unsupportedURL) }
+        await withTaskGroup(of: (Article, ProTVRecovery.Look).self) { group in
+            for story in queue { group.addTask { (story, await reader.look(at: story.url, edited: story.publishedAt, now: now)) } }
+            for await (story, look) in group {
+                switch look {
+                case .story(let found):
+                    // Its own page says everything; under another address it is a story the list may have.
+                    await collector.remove(story.id)
+                    await collector.add([found], tier: found.archivedCopyURL == nil ? .sitemap : .copies, day: nil, note: nil)
+                    await store?.indexMetadata([found])
+                    if found.id != story.id {
+                        gone.insert(story.id)
+                        await store?.forgetDate(of: story.id)
+                    }
+                case .gone:
+                    gone.insert(story.id)
+                    await collector.remove(story.id)
+                    await store?.forgetDate(of: story.id)
+                case .undated, .unanswered: break
+                }
+            }
+        }
+    }
 
     /// true when files covering the whole period were read.
     private func readSitemaps(from first: CalendarDay, to last: CalendarDay, into collector: Collector, now: Date) async -> Bool {
@@ -249,6 +299,7 @@ public actor ProTVArchive {
         private let onUpdate: (@Sendable (Progress) async -> Void)?
         private var byID: [String: Article] = [:]
         private var perDay: [CalendarDay: Int] = [:]
+        private var listed: Set<String> = []
         private(set) var tiers: Set<Tier> = []
         private var isListed = false
 
@@ -261,12 +312,20 @@ public actor ProTVArchive {
         var seen: Set<String> { Set(byID.keys) }
         var articles: [Article] { byID.values.filter(filter.accepts).sorted { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) } }
         func count(on day: CalendarDay) -> Int { perDay[day] ?? 0 }
+        /// Stories that fit, dated to the day by the month's file alone.
+        var unlisted: [Article] {
+            articles.filter { $0.effectiveDatePrecision == .day && !listed.contains($0.id) && CalendarDay(containing: $0.publishedAt) >= ProTVArchiveService.firstSitemapMonth }
+        }
+        func remove(_ id: String) { byID[id] = nil }
 
         func add(_ batch: [Article], tier: Tier, day: CalendarDay?, note: String?) async {
             var isChanged = false
+            if tier == .list { listed.formUnion(batch.map(\.id)) }
             for article in batch where article.source == .protv {
                 if let known = byID[article.id] {
-                    let merged = known.merged(with: article)
+                    var merged = known.merged(with: article)
+                    // The month's file still names what the site dropped.
+                    if tier == .sitemap { merged.archivedCopyURL = known.archivedCopyURL }
                     if merged != known { isChanged = true }
                     byID[article.id] = merged
                 } else {
@@ -279,9 +338,9 @@ public actor ProTVArchive {
             if isChanged || note != nil { await onUpdate?(Progress(articles: articles, day: day, note: note, isListed: isListed)) }
         }
 
-        func finishLists(isComplete: Bool) async {
+        func finishLists(isComplete: Bool, note: String) async {
             isListed = isComplete
-            await onUpdate?(Progress(articles: articles, day: nil, note: "copii din Wayback Machine", isListed: isListed))
+            await onUpdate?(Progress(articles: articles, day: nil, note: note, isListed: isListed))
         }
     }
 }

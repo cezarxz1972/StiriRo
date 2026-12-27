@@ -180,9 +180,68 @@ struct ProTVArchiveEngineTests {
         #expect(result.failure != nil)
 
         let site = SimulatedProTV()
+        // The list was read whole, and the site has none of the three any more.
         let both = await ProTVArchive(client: site.client { $0.hasSuffix("/sitemap/2018.05.xml") ? (200, map) : nil }).fetchProTVArticles(forDateRange: day...day, now: Self.now)
-        #expect(both.tiers == [.sitemap, .list])
-        #expect(both.articles.count == site.all(from: day, to: day).count + 3)
+        #expect(Self.ids(both.articles) == site.all(from: day, to: day) && both.isComplete)
+    }
+
+    /// A page of today's site, as its metadata dates it.
+    static func page(_ title: String, _ published: String, at address: String) -> Data {
+        Data("""
+        <html><head><title>\(title)</title><link rel="canonical" href="\(address)"><meta property="og:title" content="\(title)">
+        <meta property="article:published_time" content="\(published)"></head><body><h1>\(title)</h1><p>Textul știrii.</p></body></html>
+        """.utf8)
+    }
+
+    @Test("A story only the month's file has on a day is dated by its own page: an edit does not move it, and a dead address is dropped")
+    func editedLater() async throws {
+        let day = CalendarDay.literal(2023, 5, 14), site = SimulatedProTV(), base = "https://stirileprotv.ro/stiri/social/"
+        let names = ["publicata-in-ziua-ceruta", "publicata-cu-o-zi-inainte", "mutata-la-alta-sectiune", "trimisa-la-prima-pagina", "scoasa-dar-salvata", "site-ul-nu-raspunde"]
+        let map = Data(ArchiveFixtures.urlset(names.map { ("\(base)\($0).html", "2023-05-14T10:53:44+03:00") }).utf8)
+        let home = Data("<html><head><link rel=\"canonical\" href=\"https://stirileprotv.ro/\"></head><body><h1>Știrile ProTV</h1></body></html>".utf8)
+        let moved = "https://stirileprotv.ro/stiri/actualitate/mutata-la-alta-sectiune.html"
+        let client = site.client { address in
+            switch address {
+            case let x where x.hasSuffix("/sitemap/2023.05.xml"): (200, map)
+            case let x where x.contains(names[0]): (200, Self.page("O știre publicată în ziua cerută", "2023-05-14T09:12:00+03:00", at: x))
+            case let x where x.contains(names[1]): (200, Self.page("O știre publicată cu o zi înainte", "2023-05-13T21:29:00+03:00", at: x))
+            case let x where x.contains(names[2]): (200, Self.page("O știre mutată la altă secțiune", "2023-05-14T08:00:00+03:00", at: moved))
+            case let x where x.contains(names[3]): (200, home)
+            case let x where x.contains(names[5]): (503, Data())
+            default: (404, Data())
+            }
+        }
+        let recovery = ProTVRecovery(pages: client) { url in
+            guard url.absoluteString == "https://web.archive.org/web/20230514075344id_/\(base)scoasa-dar-salvata.html" else { throw URLError(.timedOut) }
+            return Self.oldPage("O știre scoasă, dar salvată", "14 mai 2023, 07:05")
+        }
+        let store = try ArticleStore(fileURL: TestFolder.root.appending(path: "edited-\(UUID().uuidString).sqlite"))
+        // Search had read the month's file before.
+        await store.indexMetadata(names.map { name in
+            let url = URL(string: "\(base)\(name).html")!
+            return ArticleListingParser.article(url: url, title: SitemapParser.title(fromSlug: url), summary: "", imageURL: nil,
+                                                published: day.start.addingTimeInterval(39_224), author: nil, source: .protv, precision: .day)
+        })
+        let archive = ProTVArchive(client: client, store: store, recovery: recovery)
+        let result = await archive.fetchProTVArticles(forDateRange: day...day, now: Self.now)
+        let listed = site.all(from: day, to: day), extra = Dictionary(uniqueKeysWithValues: result.articles.filter { !listed.contains($0.id) }.map { ($0.url.lastPathComponent, $0) })
+        #expect(Set(extra.keys) == Set([0, 2, 4, 5].map { names[$0] + ".html" }))
+        #expect(extra["publicata-in-ziua-ceruta.html"].map { ProTVLegacyPageTests.bucharest.string(from: $0.publishedAt) }?.hasPrefix("2023-05-14 09:12") == true)
+        #expect(extra["publicata-in-ziua-ceruta.html"]?.title == "O știre publicată în ziua cerută")
+        #expect(extra["mutata-la-alta-sectiune.html"]?.url.absoluteString == moved)
+        #expect(extra["scoasa-dar-salvata.html"]?.archivedCopyURL != nil)
+        #expect(extra["site-ul-nu-raspunde.html"]?.effectiveDatePrecision == .day)
+        // The index knows it too, so the day is not refilled with them.
+        #expect(await store.storedDate(id: "\(base)publicata-cu-o-zi-inainte.html")?.precision == .second)
+        #expect(await store.articles(on: .literal(2023, 5, 13), source: .protv).map(\.url.lastPathComponent) == ["publicata-cu-o-zi-inainte.html"])
+        #expect(await store.storedDate(id: "\(base)trimisa-la-prima-pagina.html")?.precision == .unknown)
+        #expect(await store.articles(on: day, source: .protv).contains { $0.url.lastPathComponent == "trimisa-la-prima-pagina.html" } == false)
+        // Asked once: only the one that did not answer is tried again.
+        let asked = names.map { client.requests(containing: $0).count }
+        let again = await archive.fetchProTVArticles(forDateRange: day...day, now: Self.now).articles
+        #expect(Self.ids(again) == Self.ids(result.articles) && again.filter { $0.archivedCopyURL != nil }.count == 1)
+        let askedAgain = zip(names, asked).map { client.requests(containing: $0).count - $1 }
+        #expect(askedAgain == [0, 0, 0, 0, 0, 1])
     }
 
     @Test("What this Mac already has shows first, without waiting for the site")
