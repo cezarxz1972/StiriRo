@@ -39,7 +39,7 @@ struct ProTVLegacyPageTests {
         .init(file: "2011_2", url: "show-buzz/61/taurii-merg-astazi-la-opera.html", published: "2011-05-14 16:51",
               title: "", text: 1900, picture: "2011/05/14/095002/60490951.webp", video: "2011/05/14/095002/60490951.mp4", duration: 109, subsite: "show-buzz"),
         .init(file: "2011_3", url: "stiri/international/un-muncitor-de-la-centrala-nucleara-fukushima-a-murit-vezi-de-ce.html", published: "2011-05-14 14:26",
-              title: "Un muncitor de la centrala nucleara", text: 850, picture: "2011/05/08/210000/60489868.jpg", subsite: "international"),
+              title: "Un muncitor de la centrala nucleara", text: 600, picture: "2011/05/08/210000/60489868.jpg", subsite: "international"),
         .init(file: "2012_1", url: "stiri/international/cazul-claudiu-crulic-are-o-trista-continuare-un-roman-aflat-in-greva-foamei-a-murit-in-italia.html",
               published: "2012-05-14 16:53", title: "Un detinut roman aflat in greva foamei", text: 2900, picture: "2012/01/22/220000/60543852.jpg",
               video: "2012/05/15/063109/60575248.mp4", duration: 144, subsite: "international"),
@@ -102,7 +102,7 @@ struct ProTVLegacyPageTests {
         #expect(text.count >= page.text)
         #expect(story.method != .feedSummary)
         // Text of other stories, of the share buttons or of the page's tools is not the story's.
-        for stray in ["Articol recomandat", "Recomandările noastre", "Generează rezumat", "canalul de social media", "protv.md", "adevarul.ro"] {
+        for stray in ["Articol recomandat", "Recomandările noastre", "Generează rezumat", "canalul de social media", "protv.md", "adevarul.ro", "Osama bin Laden"] {
             #expect(!text.contains(stray), "\(stray)")
         }
 

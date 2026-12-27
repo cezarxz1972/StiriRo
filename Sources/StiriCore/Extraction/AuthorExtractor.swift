@@ -7,7 +7,8 @@ import SwiftSoup
 ///    `sailthru.author`, `dc.creator` (names only; numeric / hex ids and profile URLs rejected).
 /// 3. Author-archive links (`/autor/…`, `/autori/…`, `/author/…`): the link `title`, its text,
 ///    or, when the text is only initials ("M.I."), the name in the link's slug.
-/// 4. Agerpres credit line "AGERPRES/(AS - autor: Ion Pop, editor: Maria Nica, editor online: …)".
+/// 4. Agerpres credit line "AGERPRES/(AS - autor: Ion Pop, editor: Maria Nica, editor online: …)", and
+///    Digi24's until 2020 (`StaffLine`).
 /// 5. Source-specific HTML selectors, then generic ones (`[rel=author]`, `.author`).
 /// 6. When all of that names only the desk: the journalist named in the story (`SignOff`).
 ///
@@ -25,7 +26,7 @@ public enum AuthorExtractor {
     /// Fast path for enrichment: regex over the raw HTML; the DOM is parsed only when none of the
     /// regex layers names a journalist.
     public static func author(html: String, url: URL) -> String? {
-        let fast = jsonLDAuthors(html: html) + metaAuthors(html: html) + linkAuthors(html: html) + [agerpresCredit(html: html)]
+        let fast = jsonLDAuthors(html: html) + metaAuthors(html: html) + linkAuthors(html: html) + [agerpresCredit(html: html), StaffLine.byline(html: html)]
         if let named = AuthorNormalizer.best(fast), !AuthorNormalizer.isDesk(named), !AuthorNormalizer.isInitials(named) { return named }
         let selectors = (try? SwiftSoup.parse(html, url.absoluteString)).map { selectorAuthors(document: $0, url: url) } ?? []
         return best(fast + selectors, html: html, url: url)
@@ -38,7 +39,7 @@ public enum AuthorExtractor {
         }
         let html = (try? document.outerHtml()) ?? ""
         let links = linkAuthors(html: html)
-        return best([structuredAuthor] + metas + links + [agerpresCredit(html: html)] + selectorAuthors(document: document, url: url),
+        return best([structuredAuthor] + metas + links + [agerpresCredit(html: html), StaffLine.byline(html: html)] + selectorAuthors(document: document, url: url),
                     html: html, url: url)
     }
 

@@ -48,6 +48,7 @@ public enum ArticleExtractor {
         var blocks: [ArticleBlock] = []
         var method = ExtractionMethod.sourceRules
         var found = false
+        var short: [ArticleBlock] = []
         for selector in rules.body {
             if let element = try? document.select(selector).first() {
                 let candidate = BlockWalker.blocks(from: element, baseURL: url)
@@ -58,6 +59,7 @@ public enum ArticleExtractor {
                     found = true
                     break
                 }
+                if !isGeneric, short.isEmpty { short = candidate }
             }
         }
         if !found, let body = structured.articleBody, body.count > 200 {
@@ -73,6 +75,12 @@ public enum ArticleExtractor {
             blocks = BlockWalker.blocks(from: element, baseURL: url)
             method = .readability
             found = isSubstantial(blocks)
+        }
+        // A sentence or two is all the outlet wrote: still more than the summary, which is cut short.
+        if !found, words(short) >= max(8, fallbackSummary.split(whereSeparator: \.isWhitespace).count) {
+            blocks = short
+            method = .sourceRules
+            found = true
         }
         if !found {
             var summary = summaryOnly(title: title, summary: fallbackSummary, image: leadImage, author: author, date: published)
@@ -128,6 +136,10 @@ public enum ArticleExtractor {
             blocks: summary.isEmpty ? [] : [.paragraph(summary)],
             method: .feedSummary
         )
+    }
+
+    private static func words(_ blocks: [ArticleBlock]) -> Int {
+        blocks.reduce(0) { total, block in if case .paragraph = block { total + block.wordCount } else { total } }
     }
 
     private static func isSubstantial(_ blocks: [ArticleBlock]) -> Bool {

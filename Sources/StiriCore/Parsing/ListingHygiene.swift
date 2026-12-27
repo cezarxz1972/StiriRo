@@ -141,8 +141,8 @@ public enum PromoImageFilter {
         "badge", "sprite", "favicon", "store-btn", "download-app", "descarca-aplicatia",
     ] + outletCards
     /// What an outlet shares for a story without a picture of its own: Știrile ProTV's card, and
-    /// HotNews's, a file named only after its size.
-    static let outletCards = ["placeholder", "stirileprotv-og", "/1200x630."]
+    /// HotNews's, a file named only after its size or after the site; Digi24's stands behind its gateway.
+    static let outletCards = ["placeholder", "stirileprotv-og", "/1200x630.", "/hotnews.jpg", "/bin/images/digi24"]
     static let tokens: Set<String> = ["logo", "logos", "avatar", "avatars", "icon", "icons", "ico", "huawei", "spacer"]
     /// A file named only after a store ("…/google.png", "…/apple.svg").
     static let storeStems: Set<String> = ["google", "apple", "huawei", "android", "ios"]
@@ -159,11 +159,11 @@ public enum PromoImageFilter {
         return storeStems.contains(stem)
     }
 
-    public static func isPromo(_ url: URL) -> Bool { isPromo(url.absoluteString) }
+    public static func isPromo(_ url: URL) -> Bool { isPromo(url.absoluteString) || isOutletCard(url) }
 
     /// The picture an outlet shares for every story that has none.
     public static func isOutletCard(_ url: URL) -> Bool {
-        let path = url.path().lowercased()
+        let path = ImageIdentity.original(url).path().lowercased()
         return outletCards.contains(where: path.contains)
     }
 
