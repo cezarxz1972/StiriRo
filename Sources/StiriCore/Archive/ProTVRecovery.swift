@@ -114,7 +114,8 @@ public actor ProTVRecovery {
         } catch {
             return .unanswered
         }
-        guard !Task.isCancelled, let data = try? await wayback(capture.copyURL) else { return .gone }
+        guard !Task.isCancelled else { return .unanswered }
+        guard let data = try? await wayback(capture.copyURL) else { return Task.isCancelled ? .unanswered : .gone }
         return article(html: String(decoding: data, as: UTF8.self), url: capture.url, capture: capture, from: first, to: last, isCopy: true).map(Look.story) ?? .gone
     }
 
