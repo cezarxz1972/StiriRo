@@ -73,6 +73,8 @@ struct SiteGateTests {
         #expect(await gate.reserveSlot(page, now: start) == 0)
         #expect(await gate.reserveSlot(page, now: start) == 1)
         #expect(await gate.reserveSlot(page, now: start) == 2)
+        await gate.releaseSlot(page)
+        #expect(await gate.reserveSlot(page, now: start) == 3)
         #expect(await gate.reserveSlot(page, now: start + 60) == 0)
         #expect(await gate.reserveSlot(other, now: start) == 0)
         #expect(await gate.reserveSlot(other, now: start) == 0)

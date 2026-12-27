@@ -159,13 +159,11 @@ public actor SiteGate {
         return isHurried ? 0 : max(0, calm.timeIntervalSince(now) - Double(Self.rushBurst) * Self.rushInterval)
     }
 
-    /// A page nobody waits for any more takes no one's turn.
+    /// A page nobody waits for any more takes no one's turn. Where robots.txt asks for a pause its
+    /// moment stays empty: the ones behind it keep theirs, and two must never fall together.
     func releaseSlot(_ url: URL) {
         let site = Self.site(of: url)
-        if let delay = Self.crawlDelays[site] {
-            nextSlot[site] = nextSlot[site]?.addingTimeInterval(-delay)
-        } else {
-            calmAt[site] = calmAt[site]?.addingTimeInterval(-Self.rushInterval)
-        }
+        guard Self.crawlDelays[site] == nil else { return }
+        calmAt[site] = calmAt[site]?.addingTimeInterval(-Self.rushInterval)
     }
 }
