@@ -149,3 +149,14 @@ struct ArchivePaceTests {
         #expect(note?.hasPrefix("limită de pagini") == true)
     }
 }
+
+extension ArchivePaceTests {
+    @Test("A reporter's name among all fields reads their own page, not years of clip headlines")
+    func reporterName() {
+        let lookups = ArchivePlanner.Lookups(knownSlugs: ["cosmin-stan"], topics: .init(whole: ["cosmin-stan"]))
+        let plan = ArchivePlanner.plan(source: .protv, query: SearchQuery(text: "cosmin stan", sources: [.protv], period: .year(2020)), lookups: lookups)
+        #expect(plan.routes.first?.label == "pagina autorului")
+        #expect(plan.routes.first?.isDeep == false)
+        #expect(!plan.routes.contains { $0.label.hasPrefix("arhiva video") })
+    }
+}

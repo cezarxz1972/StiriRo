@@ -150,7 +150,10 @@ extension ArchiveSearchService {
                         var step = await PacedFetcher.$leftFree.withValue(leftFree) {
                             await PacedFetcher.$onWait.withValue({ _, until in
                                 var status = current.status(source)
-                                status.note = ArchiveProgress.waiting(until: until)
+                                status.state = .loading
+                                // What was being read stays said, so a long reading is seen to move on.
+                                status.note = [ArchiveProgress.waiting(until: until), current.status(source).note.map { "până acum \($0)" }]
+                                    .compactMap { $0 }.joined(separator: " · ")
                                 await onUpdate(ArchiveHarvestUpdate(source: source, articles: [], status: status))
                             }) { await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints) }
                         }
