@@ -421,13 +421,10 @@ extension ArchiveSearchService {
                 if !topics.whole.contains(typed) { topics.whole.insert(typed, at: 0) }
                 lookups.topics = topics
             }
-            // A full name typed among all fields may be a reporter's: headlines never carry it, so only
-            // their own page finds what they signed. The list says whether the site has one.
-            guard isAuthor || SearchMatcher.terms(name).count > 1 else { return lookups }
+            guard isAuthor else { return lookups }
             // Finds people by surname alone; full names work without it, so a failure is no obstacle.
             let entries = await sitemaps.entries(ProTVArchiveService.authorListURL, closedSince: nil, now: now) ?? []
-            let slugs = AuthorQueryResolver.slugs(in: ProTVArchiveService.authorSlugs(in: entries), matching: name)
-            lookups.knownSlugs = isAuthor ? slugs : slugs.filter(AuthorQueryResolver.slugs(name).contains)
+            lookups.knownSlugs = AuthorQueryResolver.slugs(in: ProTVArchiveService.authorSlugs(in: entries), matching: name)
         case .observator:
             // The address ends in a number: from the outlet's list, or for someone newer from one of
             // their stories.

@@ -160,12 +160,6 @@ enum ArchivePlanner {
             plan.routes.append(search(source, query: query, pager: nil, fullPage: ArchiveSearchProvider.hotnewsPageSize, isDeep: isAuthor))
         case .protv:
             plan.isInterleaved = true
-            // The words are the name of someone with a page of their own on the site.
-            let isReporter = !isAuthor && !lookups.knownSlugs.isEmpty
-            if isReporter, period.end.map({ $0 > ProTVArchiveService.firstSignedDay.start }) ?? true {
-                plan.routes += authorPages(source: source, name: text, period: period,
-                                           lookups: lookups).prefix(lookups.knownSlugs.count)
-            }
             for index in plan.routes.indices { plan.routes[index].turns = 3 }
             let typed = words.joined(separator: "-")
             // The slug as typed stays when the topic list could not be read.
@@ -234,10 +228,8 @@ enum ArchivePlanner {
                 endpoints: { page in ProTVArchiveService.videoArchiveURL(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
                 pager: (.page, "arhiva"), fullPage: 20,
                 estimate: { ProTVArchiveService.videoArchivePage(of: $0, now: $1) }, isVideoArchive: true, pagesPerStep: 3)), words: words)
-            // Clips are matched by their headline, which never names its reporter, and there are
-            // hundreds of list pages to a year.
-            if !isReporter { plan.routes.append(videos) }
-            if period == .allTime, !isReporter {
+            plan.routes.append(videos)
+            if period == .allTime {
                 var older = videos
                 older.label = "arhiva video 2008–2016"
                 older.before = ProTVArchiveService.firstSitemapMonth.start
