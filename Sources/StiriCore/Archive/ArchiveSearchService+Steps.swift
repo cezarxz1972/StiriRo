@@ -43,9 +43,13 @@ extension ArchiveSearchService {
         }
         while cursor.positions.count < plan.routes.count { cursor.positions.append(ArchiveCursor.Position()) }
 
-        var didRead = false
+        var didRead = false, pause: String?
         for _ in 0..<Self.maxRoutesPerStep {
-            guard !Task.isCancelled, let index = await ready(cursor.next(in: plan, deep: deep), cursor: cursor, plan: plan, deep: deep) else { break }
+            guard !Task.isCancelled, let index = await ready(cursor.next(in: plan, deep: deep), cursor: cursor, plan: plan, deep: deep, period: query.period, now: now) else { break }
+            if Self.neverWaits, let until = await turn(for: plan.routes[index], position: cursor.positions[index], period: query.period, now: now) {
+                pause = ArchiveProgress.paused(until: until)
+                break
+            }
             didRead = true
             let route = plan.routes[index]
             switch await read(route, source: source, query: query, position: &cursor.positions[index], now: now) {
@@ -59,14 +63,23 @@ extension ArchiveSearchService {
                 return ArchiveStep(articles: result.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: result.note)
             }
         }
-        return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), didRead: didRead)
+        return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: pause, didRead: didRead)
+    }
+
+    /// When the route's next page would get its turn, nil when that is now. Finding where a period
+    /// begins takes several pages at once, so it needs room for them.
+    private func turn(for route: ArchiveRoute, position: ArchiveCursor.Position, period: ArchiveDateFilter, now: Date) async -> Date? {
+        guard case .listing(let listing) = route.kind, let url = listing.endpoints(position.page).first?.url else { return nil }
+        let client = client
+        let room = (route.before != nil || period.isPast(now: now)) && !position.isSeeked ? Self.seekRoom : 0
+        let wait = await PacedFetcher.$leftFree.withValue(PacedFetcher.leftFree + room) { await client.expectedWait(for: url) }
+        return wait > PacedFetcher.noticeableWait ? .now.addingTimeInterval(wait) : nil
     }
 
     /// While the site must be left alone for a while, a route that asks nothing of its pages (the
     /// sitemaps, mostly on disk already) goes first, so the wait is not spent looking at nothing.
-    private func ready(_ index: Int?, cursor: ArchiveCursor, plan: ArchivePlan, deep: Bool) async -> Int? {
-        guard let index, case .listing(let listing) = plan.routes[index].kind, let url = listing.endpoints(1).first?.url,
-              await client.expectedWait(for: url) > PacedFetcher.noticeableWait else { return index }
+    private func ready(_ index: Int?, cursor: ArchiveCursor, plan: ArchivePlan, deep: Bool, period: ArchiveDateFilter, now: Date) async -> Int? {
+        guard let index, await turn(for: plan.routes[index], position: cursor.positions[index], period: period, now: now) != nil else { return index }
         return plan.routes.indices.first { other in
             guard !cursor.positions[other].isDone, deep || !plan.routes[other].isDeep, case .sitemaps = plan.routes[other].kind else { return false }
             return true
@@ -142,6 +155,7 @@ extension ArchiveSearchService {
         for _ in 0..<listing.pagesPerStep {
             guard !position.isDone, !Task.isCancelled else { break }
             let page = position.page
+            if Self.neverWaits, page > first, await turn(for: route, position: position, period: period, now: now) != nil { break }
             switch await load(page, of: listing, route: route, source: source, endpoint: position.endpoint) {
             case .failed(let reason):
                 // What the earlier pages of this step gave is kept; this page is asked for again next time.
@@ -389,7 +403,7 @@ extension ArchiveSearchService {
     // MARK: Plans and lookups
 
     /// nil when a lookup the plan needs could not be made.
-    private func plan(source: NewsSource, query: SearchQuery, hints: ArchiveHints, now: Date) async -> ArchivePlan? {
+    func plan(source: NewsSource, query: SearchQuery, hints: ArchiveHints, now: Date) async -> ArchivePlan? {
         let key = PlanKey(source: source, words: SearchMatcher.terms(query.text), mode: query.mode, period: query.period, subsites: query.subsites, isBrowsing: query.isBrowsing)
         if let known = plans.first(where: { $0.key == key }) { return known.plan }
         var lookups = ArchivePlanner.Lookups()
@@ -427,7 +441,8 @@ extension ArchiveSearchService {
             // Finds people by surname alone; full names work without it, so a failure is no obstacle.
             let entries = await sitemaps.entries(ProTVArchiveService.authorListURL, closedSince: nil, now: now) ?? []
             let slugs = AuthorQueryResolver.slugs(in: ProTVArchiveService.authorSlugs(in: entries), matching: name)
-            lookups.knownSlugs = isAuthor ? slugs : slugs.filter(AuthorQueryResolver.slugs(name).contains)
+            // Among all fields only a person counts: "pro-tv-1" is the newsroom's own page.
+            lookups.knownSlugs = isAuthor ? slugs : slugs.filter { !$0.hasPrefix("pro-tv") }
         case .observator:
             // The address ends in a number: from the outlet's list, or for someone newer from one of
             // their stories.

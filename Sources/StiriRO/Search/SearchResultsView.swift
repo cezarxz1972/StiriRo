@@ -322,6 +322,17 @@ struct SearchResultsView: View {
 
     @ViewBuilder
     private func footer(_ search: SearchModel) -> some View {
+        // An outlet that stopped at its page limit says so, instead of counting down.
+        if search.dateQuery == nil {
+            ForEach(search.query.activeSources, id: \.self) { source in
+                if let note = search.sourceProgress[source]?.note, note.hasPrefix(ArchiveProgress.pausedText) {
+                    Label("\(source.displayName): \(note)", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
         HStack {
             Spacer()
             if search.isLoadingMore {

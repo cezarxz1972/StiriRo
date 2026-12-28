@@ -116,6 +116,11 @@ extension ArchiveSearchService {
     static let noAnswer = "Sursa nu a răspuns (timp depășit sau limită de cereri)"
     /// Steps of a deep reading that may use a site's whole allowance.
     static let firstSteps = 3
+    /// Pages that must be free before looking for where a period begins.
+    static let seekRoom = ArchivePageSeeker.maxProbes
+    /// Set for a search: a site's pages are read only while they are free. It never sits counting
+    /// down to the next one, whatever was typed; what needs no page is still read.
+    @TaskLocal static var neverWaits = false
 
     /// Reads every outlet's archive concurrently (pages in order within an outlet), reporting each
     /// page through `onUpdate` as it lands. An outlet stops early once it runs out; cancelling the
@@ -155,12 +160,18 @@ extension ArchiveSearchService {
                                 status.note = [ArchiveProgress.waiting(until: until), current.status(source).note.map { "până acum \($0)" }]
                                     .compactMap { $0 }.joined(separator: " · ")
                                 await onUpdate(ArchiveHarvestUpdate(source: source, articles: [], status: status))
-                            }) { await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints) }
+                            }) {
+                                await Self.$neverWaits.withValue(true) {
+                                    await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints)
+                                }
+                            }
                         }
                         // One slow answer does not end a long reading.
                         if step.state == .failed(Self.noAnswer), count > 1, !Task.isCancelled {
                             try? await Task.sleep(for: .seconds(2))
-                            step = await self.step(source: source, query: query, cursor: local.status(source).cursor, deep: deep, hints: hints)
+                            step = await Self.$neverWaits.withValue(true) { [local] in
+                                await self.step(source: source, query: query, cursor: local.status(source).cursor, deep: deep, hints: hints)
+                            }
                         }
                         if Task.isCancelled { break }
                         let fresh = local.record(source, step: step)
