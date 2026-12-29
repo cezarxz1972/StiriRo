@@ -141,21 +141,23 @@ public enum ArticleListingParser {
         }
     }
 
-    static func article(url: URL, title: String, summary: String, imageURL: URL?, published: Date, author: String?,
+    static func article(url: URL, title: String?, summary: String, imageURL: URL?, published: Date, author: String?,
                         source: NewsSource, precision: DatePrecision = .second) -> Article {
-        Article(
+        let headline = title ?? SitemapParser.title(fromSlug: url)
+        return Article(
             id: URLCanonicalizer.canonical(url),
             source: source,
-            title: title,
+            title: headline,
             summary: summary,
             url: url,
             imageURL: imageURL,
             publishedAt: published,
-            category: CategoryClassifier.classify(source: source, rawCategory: nil, url: url, title: title, summary: summary),
+            category: CategoryClassifier.classify(source: source, rawCategory: nil, url: url, title: headline, summary: summary),
             rawCategory: nil,
-            isNoise: NoiseFilter.isNoise(title: title, rawCategory: nil, url: url),
+            isNoise: NoiseFilter.isNoise(title: headline, rawCategory: nil, url: url),
             author: author,
-            datePrecision: precision
+            datePrecision: precision,
+            isSlugStub: title == nil ? true : nil
         )
     }
 }

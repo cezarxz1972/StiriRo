@@ -162,7 +162,7 @@ public enum DateArchiveProvider {
                   seen.insert(URLCanonicalizer.canonical(url)).inserted else { continue }
             let anchor = HTMLText.plainText(String(match.output.2))
             let folded = RomanianText.normalize(anchor)
-            let title = anchor.count >= 15 && !folded.hasPrefix("citeste") ? anchor : SitemapParser.title(fromSlug: url)
+            let title = anchor.count >= 15 && !folded.hasPrefix("citeste") ? anchor : nil
             articles.append(ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
                                                          published: noon(of: day), author: nil, source: .agerpres, precision: .day))
         }
@@ -177,7 +177,7 @@ public enum DateArchiveProvider {
         return entries.compactMap { entry in
             guard let date = entry.date, day.contains(date), isArticle(entry.url, source: source),
                   seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { return nil }
-            return ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+            return ArticleListingParser.article(url: entry.url, title: entry.title,
                                                 summary: "", imageURL: entry.imageURL, published: date, author: nil, source: source)
         }
     }

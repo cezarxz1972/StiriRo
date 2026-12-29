@@ -44,6 +44,8 @@ public actor ArticleContentService {
         if extracted.leadImageURL == nil { extracted.leadImageURL = article.imageURL }
         if extracted.title.isEmpty { extracted.title = article.title }
         if extracted.method != .feedSummary {
+            // Found by its address alone: the page that was just read has its headline, summary and picture.
+            let article = article.isPlaceholderTitle ? ArticleHydrator.apply(PageMetadataParser.parse(html: html, url: article.url), to: article) : article
             await store?.storeExtracted(extracted, for: article)
             // Single source of truth for bylines and dates: whatever the page names (or "none")
             // and its own publication date are stored and indexed at once (search index, feed
@@ -57,6 +59,8 @@ public actor ArticleContentService {
         guard let snapshot = WaybackSnapshot(copyURL: url) else { throw WaybackService.Failure.invalidResponse }
         var extracted = try await wayback.archivedContent(of: snapshot, article: article)
         extracted.archivedCopyURL = url
+        let article = article.isPlaceholderTitle && extracted.title.count >= 8 && extracted.title != article.title
+            ? article.headlined(extracted.title, summary: article.summary, isSlugStub: false) : article
         await store?.storeExtracted(extracted, for: article)
         return extracted
     }

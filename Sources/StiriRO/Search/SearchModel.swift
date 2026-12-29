@@ -15,9 +15,11 @@ import StiriCore
 /// A month or a year ("decembrie 2014", "inundații mai 2012") sets the period; with no other words
 /// everything published in it is wanted.
 ///
-/// Rows are then hydrated from their own pages (6 at once, 6 s each): real headline, exact date (a
-/// card that printed none is never shown as "chiar acum"), byline, thumbnail and video, written
-/// back to SQLite and to every card. Stories only their page can place (no date in a period, no
+/// Cards found by their address alone (month files, saved addresses) carry no real headline yet: what
+/// was read of them before comes from SQLite with the results, and `SearchCardHydrationQueue` reads
+/// the pages of the first ones and of those scrolled to. Other rows are completed from their own pages
+/// (6 at once, 6 s each): exact date (a card that printed none is never shown as "chiar acum"),
+/// byline, thumbnail and video, written back to SQLite and to every card. Stories only their page can place (no date in a period, no
 /// byline, "Doar video") stay hidden until it is read. Hits whose page never mentions the query are
 /// dropped and never stored.
 ///
@@ -116,11 +118,21 @@ final class SearchModel {
     /// Hits whose page proved they do not mention the query, and those it confirmed.
     @ObservationIgnored private var evictedIDs: Set<String> = []
     @ObservationIgnored private var confirmedIDs: Set<String> = []
+    /// Reads the cards that have no real headline (or nothing but one).
+    @ObservationIgnored private let cards = SearchCardHydrationQueue()
+    /// How far each of them is, for its row alone.
+    @ObservationIgnored let cardStates = KeyedFacts<SearchCardHydrationQueue.State>()
+    /// Found by the words of their address, which the real headline need not repeat.
+    @ObservationIgnored private var addressIDs: Set<String> = []
+    /// The date each card was listed by before its page was read: it keeps its place.
+    @ObservationIgnored private var places: [String: Date] = [:]
     /// Rows of a site that allows only so many pages, read when it has room again.
     @ObservationIgnored private let postponed = PostponedPages()
     @ObservationIgnored private let reading = LongReading("Căutare în arhive")
     /// No window can be seen: the pages behind the rows wait.
     @ObservationIgnored private var isHidden = false
+    /// Another page of the app is open instead of the results.
+    @ObservationIgnored private var isElsewhere = false
     /// The Mac sleeps: nothing starts, and what was running waits here.
     @ObservationIgnored private var isSuspended = false
     @ObservationIgnored private var pausedRuns: [Run] = []
@@ -159,6 +171,8 @@ final class SearchModel {
         self.service = service
         self.dateService = dateService
         self.hydrator = hydrator
+        cards.onChange = { [weak self] id, state in self?.cardStates.set(state, for: id) }
+        cards.read = { [weak self] article, isAsked in await self?.readCard(article, isAsked: isAsked) ?? .cancelled }
     }
 
     var isActive: Bool { !query.isEmpty }
@@ -259,6 +273,7 @@ final class SearchModel {
     func setSort(_ sort: SearchQuery.Sort) {
         guard sort != query.sort else { return }
         query.sort = sort
+        places = [:]
         recompute(now: true)
     }
 
@@ -357,6 +372,9 @@ final class SearchModel {
         hydrationTask?.cancel()
         hydrationTask = nil
         postponed.clear()
+        cards.begin()
+        addressIDs = []
+        places = [:]
         continuation?.cancel()
         continuation = nil
         continuations = 0
@@ -419,7 +437,7 @@ final class SearchModel {
             }
             // Headlines of all years, gathered beforehand. They never carry the reporter's name.
             if let titles, query.mode != .author {
-                let found = await titles.search(query)
+                let found = await self?.enriched(await titles.search(query)) ?? []
                 guard let self, !Task.isCancelled, generation == self.generation else { return }
                 for article in found {
                     self.merge(article)
@@ -428,7 +446,7 @@ final class SearchModel {
             }
             // The name index knows who each indexed story talks about.
             if let names, query.mode != .title {
-                let found = query.isBrowsing ? [] : await names.search(query.trimmed)
+                let found = query.isBrowsing ? [] : await self?.enriched(await names.search(query.trimmed)) ?? []
                 guard let self, !Task.isCancelled, generation == self.generation else { return }
                 for article in found {
                     self.merge(article)
@@ -458,6 +476,16 @@ final class SearchModel {
         }
         localOffset += hits.count
         localHasMore = hits.count >= Self.localPageSize
+    }
+
+    /// Cards found by their address alone take what was read of them before, so they are complete the
+    /// moment they are shown and their pages are not read again.
+    private func enriched(_ articles: [Article]) async -> [Article] {
+        guard let store else { return articles }
+        let bare = articles.filter { $0.isPlaceholderTitle || $0.summary.isEmpty || $0.imageURL == nil }
+        guard !bare.isEmpty else { return articles }
+        let known = Dictionary(await store.enriching(bare).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return articles.map { known[$0.id] ?? $0 }
     }
 
     private func merge(_ article: Article) {
@@ -519,10 +547,13 @@ final class SearchModel {
     }
 
     /// One outlet's page landed: merged, indexed locally (metadata only), its chip updated.
-    private func ingest(_ update: ArchiveHarvestUpdate, generation: Int) {
+    private func ingest(_ update: ArchiveHarvestUpdate, generation: Int) async {
         guard generation == self.generation, runs.values.contains(where: { $0.sources.contains(update.source) }) else { return }
         sourceProgress[update.source] = update.status
-        let fresh = update.articles.filter { !evictedIDs.contains($0.id) }
+        guard !update.articles.isEmpty else { return }
+        let found = await enriched(update.articles)
+        guard generation == self.generation else { return }
+        let fresh = found.filter { !evictedIDs.contains($0.id) }
         guard !fresh.isEmpty else { return }
         fresh.forEach(merge)
         recompute()
@@ -723,8 +754,10 @@ final class SearchModel {
                 await self?.ingestDay(update, generation: generation)
             }
             guard let self, !Task.isCancelled, generation == self.generation else { return }
+            let found = await self.enriched(result.articles)
+            guard !Task.isCancelled, generation == self.generation else { return }
             for id in result.dropped { self.pool[id] = nil }
-            result.articles.forEach(self.merge)
+            found.forEach(self.merge)
             self.sourceStatuses = result.statuses
             self.dayNotes = [:]
             self.task = nil
@@ -736,13 +769,15 @@ final class SearchModel {
     }
 
     /// One outlet's batch or final status landed.
-    private func ingestDay(_ update: DateArchiveUpdate, generation: Int) {
+    private func ingestDay(_ update: DateArchiveUpdate, generation: Int) async {
         guard generation == self.generation, dateQuery != nil else { return }
         sourceStatuses[update.source] = update.status
         dayNotes[update.source] = update.status == .loading ? update.note : nil
         guard !update.articles.isEmpty || !update.dropped.isEmpty else { return }
+        let found = await enriched(update.articles)
+        guard generation == self.generation else { return }
         for id in update.dropped { pool[id] = nil }
-        update.articles.forEach(merge)
+        found.forEach(merge)
         recompute()
     }
 
@@ -779,6 +814,7 @@ final class SearchModel {
         isHidden = true
         continuation?.cancel()
         continuation = nil
+        paceCards()
         guard !readsCredits else { return }
         stopHydration()
     }
@@ -786,6 +822,7 @@ final class SearchModel {
     func windowsShown() {
         guard isHidden else { return }
         isHidden = false
+        paceCards()
         continueAfterPause()
         hydrate()
     }
@@ -817,12 +854,14 @@ final class SearchModel {
         pausedRuns += runs.values.map { Run(sources: $0.sources, pages: $0.pages, isDeep: $0.isDeep, purpose: $0.purpose) }
         stopRuns()
         stopHydration()
+        paceCards()
     }
 
     /// Awake again: every outlet goes on from where it was.
     func resume() {
         guard isSuspended else { return }
         isSuspended = false
+        paceCards()
         guard !query.isEmpty else { return }
         let paused = pausedRuns
         pausedRuns = []
@@ -845,6 +884,7 @@ final class SearchModel {
     /// Online again: the outlets that did not answer are asked once more, each from where it was.
     func connectionReturned() {
         guard !isSuspended, !query.isEmpty else { return }
+        cards.retryFailed(results)
         guard dateQuery != nil else {
             for source in targets where ledger.status(source).state.isFailed { readAgain(source) }
             return
@@ -871,9 +911,64 @@ final class SearchModel {
             && !SearchMatcher.matchesWords(article, query: query.wordsOnly)
     }
 
+    /// A card without a real headline, or with nothing but one: not a row to complete in passing, it
+    /// has to be read before it says anything.
+    private func isBareCard(_ article: Article) -> Bool {
+        article.isPlaceholderTitle || (article.imageURL == nil && article.summary.isEmpty && article.author == nil && !readIDs.contains(article.id))
+    }
+
+    /// What a row shows of that; nil for one that is complete.
+    func cardState(_ article: Article) -> SearchCardHydrationQueue.State? {
+        cardStates[article.id] ?? (article.isPlaceholderTitle ? .waiting : nil)
+    }
+
+    /// The page of this story is read here, or was: no other service needs to ask for it.
+    func completes(_ article: Article) -> Bool {
+        isActive && (hydratingIDs.contains(article.id) || cards.takesCare(of: article.id) || (pool[article.id].map(isBareCard) ?? false))
+    }
+
+    /// "Reîncearcă" on one card.
+    func retryCard(_ article: Article) {
+        cards.retry(pool[article.id] ?? article)
+    }
+
+    /// The page of one card: real headline, author, summary, exact time, picture and video, stored
+    /// together and shown in the same place.
+    private func readCard(_ article: Article, isAsked: Bool) async -> SearchCardHydrationQueue.Outcome {
+        let generation = generation, relevance = dateQuery == nil ? query.wordsOnly : nil
+        // Its address has the words: that is how it was found, and its headline may say them otherwise.
+        var words = query.wordsOnly
+        if let dateQuery { words.text = dateQuery.keywords }
+        if article.isPlaceholderTitle, SearchMatcher.matchesWords(article, query: words) { addressIDs.insert(article.id) }
+        switch await hydrator.card(article, relevance: relevance, isAsked: isAsked) {
+        case .read(let result):
+            if result.mentionsQuery == false, evict(article.id, generation: generation) { return .done }
+            let stored = await store?.storeHydrated([result.article], pageAuthors: [result.article.id: result.pageAuthor]) ?? [:]
+            guard generation == self.generation else { return .cancelled }
+            applyHydrated(result.article, authors: stored, generation: generation)
+            return .done
+        case .paused(let until): return .paused(until: until)
+        case .failed(let isGone): return .failed(isGone: isGone)
+        case .cancelled: return .cancelled
+        }
+    }
+
+    func rowDisappeared(_ article: Article) { cards.disappeared(article.id) }
+
+    /// The results are on screen, or gave way to another page: cards are read only for who sees them.
+    func pageShown(_ isShown: Bool) {
+        isElsewhere = !isShown
+        paceCards()
+    }
+
+    private func paceCards() {
+        if isHidden || isSuspended || isElsewhere { cards.pause() } else { cards.resume() }
+    }
+
     /// A row scrolled into view: hydrate it too, so every displayed row gets its exact date and
     /// byline before it is clicked.
     func rowAppeared(_ article: Article) {
+        guard !isBareCard(article) else { return cards.appeared(article) }
         guard mayHydrate, needsPage(article) else { return }
         appeared.append(article)
         hydrate()
@@ -883,7 +978,7 @@ final class SearchModel {
     private func nextHydrationBatch() -> [Article] {
         var batch: [Article] = [], ids = Set<String>()
         for article in appeared + results.prefix(Self.hydrationDepth) where batch.count < Self.hydrationBatch {
-            if needsPage(article), ids.insert(article.id).inserted { batch.append(article) }
+            if !isBareCard(article), needsPage(article), ids.insert(article.id).inserted { batch.append(article) }
         }
         // The rest of them come next.
         appeared.removeAll { ids.contains($0.id) || !needsPage($0) }
@@ -904,6 +999,7 @@ final class SearchModel {
 
     private func hydrate() {
         guard mayHydrate, !query.isEmpty else { return }
+        cards.offer(results.prefix(SearchCardHydrationQueue.firstBatch).filter(isBareCard))
         let generation = generation
         postponed.start { [weak self] article in
             _ = await self?.read([article], isPatient: true, generation: generation)
@@ -970,6 +1066,7 @@ final class SearchModel {
     private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {
         guard generation == self.generation else { return }
         confirmedIDs.insert(article.id)
+        if let listed = pool[article.id], listed.hasVerifiedDate, places[article.id] == nil { places[article.id] = listed.publishedAt }
         pool[article.id] = pool[article.id].map { article.merged(with: $0) } ?? article
         readIDs.insert(article.id)
         recompute()
@@ -984,7 +1081,7 @@ final class SearchModel {
     /// search and never stored for it. Local matches stay.
     private func evict(_ id: String, generation: Int) -> Bool {
         guard generation == self.generation else { return true }
-        guard !localIDs.contains(id), query.mode != .author || pool[id]?.taggedPerson == nil else { return false }
+        guard !localIDs.contains(id), !addressIDs.contains(id), query.mode != .author || pool[id]?.taggedPerson == nil else { return false }
         evictedIDs.insert(id)
         pool[id] = nil
         readIDs.insert(id)
@@ -1033,8 +1130,8 @@ final class SearchModel {
                 query.period = .customRange(from: date.day, to: date.day)
                 checksWords = date.hasKeywords
             }
-            let found = Array(self.pool.values), local = self.dateQuery == nil ? self.localIDs : []
-            let outcome = await ArchiveResults.built(found, local: local, query: query, checksWords: checksWords)
+            let found = Array(self.pool.values), local = self.dateQuery == nil ? self.localIDs.union(self.addressIDs) : self.addressIDs
+            let outcome = await ArchiveResults.built(found, local: local, query: query, checksWords: checksWords, places: self.places)
             guard count == self.recomputeCount else { return }
             self.show(outcome)
         }

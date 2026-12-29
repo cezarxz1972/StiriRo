@@ -6,6 +6,9 @@ import SwiftUI
 struct StoryThumbnail: View {
     let article: Article
     var badgeSize: BadgeSize = .regular
+    /// The page is read, or was in vain, by the search: the picture does not ask for it once more.
+    var isAwaited = false
+    var isLoading = false
 
     enum BadgeSize {
         case regular
@@ -16,7 +19,7 @@ struct StoryThumbnail: View {
     @Environment(\.upcomingImages) private var upcomingImages
 
     var body: some View {
-        RemoteImage(url: article.imageURL, source: article.source, articleURL: article.url)
+        photo
             .overlay(alignment: .bottomLeading) {
                 if model.hasVideo(article) {
                     VideoBadge(compact: badgeSize == .small, duration: article.videoDuration)
@@ -24,6 +27,15 @@ struct StoryThumbnail: View {
                 }
             }
             .onAppear { upcomingImages?.appeared(article.id) }
+    }
+
+    @ViewBuilder
+    private var photo: some View {
+        if isLoading, article.imageURL == nil {
+            Rectangle().fill(.quaternary.opacity(0.5)).accessibilityHidden(true)
+        } else {
+            RemoteImage(url: article.imageURL, source: article.source, articleURL: isAwaited ? nil : article.url)
+        }
     }
 }
 

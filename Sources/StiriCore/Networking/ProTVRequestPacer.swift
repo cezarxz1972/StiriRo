@@ -62,6 +62,10 @@ public actor ProTVRequestPacer {
             self.breath = breath
             self.debt = max(0, debt)
         }
+
+        /// Stories on screen: a dozen cards at once and as many again while scrolling, then one every
+        /// second and a half, three under way, 200 to 350 ms apart.
+        public static let stories = Pace(burst: 30, refill: 1.5, concurrent: 3, breath: 0.2...0.35)
     }
 
     /// The page's turn would come later than its reader is ready to wait.
