@@ -281,11 +281,16 @@ struct OnlineSearchResilienceTests {
         await #expect(throws: GdeltSearchService.UnsuitableQuery.self) { try await Self.gdelt { _ in throw URLError(.badURL) }.page("UE", sourceDomain: nil) }
     }
 
-    @Test("Diacritics and quotes are escaped, and the period is one GDELT accepts")
-    func gdeltAddress() throws {
-        let url = try #require(GdeltSearchService.url(question: "\"Nicușor Dan\" sourcecountry:romania", end: GdeltSearchService.stamp(Self.now + 3600)))
+    @Test("Diacritics and quotes are escaped, and the period is the three months GDELT holds")
+    func gdeltAddress() async throws {
+        let asked = Mutex<URL?>(nil), service = Self.gdelt { url in
+            asked.withLock { $0 = url }
+            return Data("{}".utf8)
+        }
+        _ = try await service.page("„Nicușor Dan”", sourceDomain: nil, now: Self.now + 3600)
+        let url = try #require(asked.withLock { $0 })
         #expect(url.absoluteString.contains("query=%22Nicu%C8%99or%20Dan%22%20sourcecountry%3Aromania&"))
-        #expect(url.absoluteString.hasSuffix("&startdatetime=20170101000000&enddatetime=20261228230000"))
+        #expect(url.absoluteString.hasSuffix("&startdatetime=20260929230000&enddatetime=20261228230000"))
     }
 
     @Test("While GDELT stalls, Google News finishes; then GDELT alone can be asked again")

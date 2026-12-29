@@ -74,7 +74,7 @@ struct OnlineSearchView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if progress.texts.canRetry {
                     Button("Reîncearcă GDELT", action: search.retryTexts)
-                        .help("Întreabă din nou GDELT, care caută și în textul știrilor")
+                        .help("Întreabă din nou GDELT, care caută nume și în textul știrilor din ultimele trei luni")
                 }
                 Spacer(minLength: 8)
                 continueButton(search)
@@ -86,7 +86,7 @@ struct OnlineSearchView: View {
         } else if search.shown != nil, search.failure == nil {
             Button("Caută în toți anii, din 2008", systemImage: "clock.arrow.circlepath") { search.searchAllYears() }
                 .buttonStyle(.bordered)
-                .help("Întreabă Google News pe perioade și GDELT, care caută și în textul știrilor din 2017 încoace")
+                .help("Întreabă Google News pe perioade și GDELT, care caută nume și în textul știrilor din ultimele trei luni")
         }
     }
 

@@ -1,6 +1,9 @@
 import Foundation
 
-/// Searches the text of stories through GDELT, a free public index of the world's news, from 2017 on.
+/// Searches the text of stories through GDELT, a free public index of the world's news.
+///
+/// It holds the last three months, whatever period is asked for, and reads stories translated into
+/// English: names are found, Romanian words mostly are not (measured December 2026).
 ///
 /// Asked only as part of "Caută în toți anii", and never in the way of anything else: GDELT wants five
 /// seconds between questions (`GDELTPacer`), answers slowly and often refuses, so it has its own line,
@@ -11,7 +14,8 @@ public actor GdeltSearchService {
     /// Most stories one answer holds.
     static let pageSize = 250
     static let maxPages = 4
-    static let firstDay = "20170101000000"
+    /// How far back it looks.
+    static let period: TimeInterval = 90 * 24 * 3600
     static let timeToLive: TimeInterval = 30 * 60
     static let cacheLimit = 12
     /// Longest a question may take. Measured 29 December 2026: over https good answers came after 14 to
@@ -60,7 +64,7 @@ public actor GdeltSearchService {
         let key = Key(question: terms + (sourceDomain.map { " domainis:\($0)" } ?? " sourcecountry:romania"), end: end)
         cache = cache.filter { (0..<Self.timeToLive).contains(now.timeIntervalSince($0.value.at)) }
         if let hit = cache[key] { return hit.page }
-        guard let url = Self.url(question: key.question, end: end ?? Self.stamp(now)) else { throw UnsuitableQuery() }
+        guard let url = Self.url(question: key.question, start: Self.stamp(now - Self.period), end: end ?? Self.stamp(now)) else { throw UnsuitableQuery() }
         do {
             let page = try await flights.run(key) { [pacer, retryPause, timeLimit, fetch] in
                 do {
@@ -83,7 +87,7 @@ public actor GdeltSearchService {
 
     /// Asked too often, or a connection that broke; not a silence, which has taken long enough.
     private static func mayPass(_ error: any Error) -> Bool {
-        if let code = (error as? URLError)?.code { return [.networkConnectionLost, .secureConnectionFailed].contains(code) }
+        if let code = (error as? URLError)?.code { return [.networkConnectionLost, .secureConnectionFailed, .unknown].contains(code) }
         return !NewsSearchService.isCancellation(error) && NewsSearchService.failure(for: error) == .blocked
     }
 
@@ -124,9 +128,9 @@ public actor GdeltSearchService {
         text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
-    static func url(question: String, end: String) -> URL? {
+    static func url(question: String, start: String, end: String) -> URL? {
         URL(string: "https://api.gdeltproject.org/api/v2/doc/doc?query=\(WaybackService.percentEncoded(question))"
-            + "&mode=artlist&format=json&sort=datedesc&maxrecords=\(pageSize)&startdatetime=\(firstDay)&enddatetime=\(end)")
+            + "&mode=artlist&format=json&sort=datedesc&maxrecords=\(pageSize)&startdatetime=\(start)&enddatetime=\(end)")
     }
 
     struct Story: Decodable, Sendable {
