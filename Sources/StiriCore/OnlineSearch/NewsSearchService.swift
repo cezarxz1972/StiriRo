@@ -10,84 +10,127 @@ public enum NewsSearchFailure: Error, Equatable, Sendable {
     /// Google News refuses for now (too many requests, or a page meant for a person).
     case blocked
     case server
+    /// The person pressed "Oprește".
+    case stopped
 
     public var message: String {
         switch self {
         case .network: "Nu m-am putut conecta la căutarea online. Verifică conexiunea la internet."
         case .blocked: "Google News nu acceptă acum căutări din aplicație. Încearcă peste câteva minute sau în browser."
+        case .stopped: "Căutarea online a fost oprită."
         case .server: "Căutarea online nu a răspuns corect. Încearcă din nou sau deschide căutarea în browser."
         }
     }
 }
 
-/// Fetches online searches, one request per search the person makes, never on its own.
+/// Asks Google News, only for what the person searches and never on its own.
 ///
-/// Answers stay in memory for two hours, keyed by query and outlet, so the same search is not asked
-/// twice. Cancelling the calling task cancels the request. After a refusal, typing makes no new
-/// requests for a minute; only an explicit retry does.
+/// Questions leave one at a time (`GoogleNewsPacer`), each with a hard time limit and one more try after
+/// a refusal: Google often refuses a single question and answers the next. Answers stay in memory,
+/// so nothing already read is asked again. Cancelling the calling task cancels the request. After a
+/// second refusal typing makes no new requests for a minute; only an explicit retry does.
 public actor NewsSearchService {
     public typealias Fetch = @Sendable (URL) async throws -> Data
 
     public static let timeToLive: TimeInterval = 2 * 3600
-    static let cacheLimit = 30
+    /// How long a stretch of "Caută în toți anii" is kept.
+    static let windowTimeToLive: TimeInterval = 30 * 60
+    static let cacheLimit = 60
     static let refusalPause: TimeInterval = 60
+    /// Longest a question may take.
+    static let timeLimit: Duration = .seconds(12)
+
+    struct Answer: Sendable {
+        var results: [NewsSearchResult] = []
+        /// Google News cut the list at its limit.
+        var isFull = false
+    }
 
     private struct Key: Hashable {
         var query: String
         var sourceDomain: String?
+        var window: NewsSearchWindow?
     }
 
-    private var cache: [Key: (results: [NewsSearchResult], at: Date)] = [:]
+    private var cache: [Key: (answer: Answer, at: Date)] = [:]
     private var refusedUntil: Date?
+    private let pacer: GoogleNewsPacer
+    private let flights = SingleFlight<URL, Answer>()
+    private let timeLimit: Duration
+    /// Seconds before the second try.
+    private let retryPause: ClosedRange<Double>
     private let fetch: Fetch
 
     public init() {
         let client = HTTPClient(timeout: 12)
-        fetch = { try await client.getData($0) }
+        self.init(pacer: GoogleNewsPacer(), retryPause: 2...4) { try await client.getData($0) }
     }
 
-    init(fetch: @escaping Fetch) { self.fetch = fetch }
+    init(pacer: GoogleNewsPacer, retryPause: ClosedRange<Double>, timeLimit: Duration = NewsSearchService.timeLimit, fetch: @escaping Fetch) {
+        self.pacer = pacer
+        self.retryPause = retryPause
+        self.timeLimit = timeLimit
+        self.fetch = fetch
+    }
 
     /// - Parameter isExplicit: Enter or "Reîncearcă", which may ask again right after a refusal.
     public func search(_ query: String, sourceDomain: String?, isExplicit: Bool = false, now: Date = .now) async throws -> [NewsSearchResult] {
-        let key = Key(query: NewsSearchURL.normalized(query), sourceDomain: sourceDomain)
-        cache = cache.filter { (0..<Self.timeToLive).contains(now.timeIntervalSince($0.value.at)) }
-        if let hit = cache[key] { return hit.results }
-        guard let url = NewsSearchURL.buildNewsSearchURL(query: key.query, sourceDomain: sourceDomain) else { return [] }
+        try await answer(query, sourceDomain: sourceDomain, window: nil, isExplicit: isExplicit, now: now).results
+    }
+
+    /// One stretch of time of "Caută în toți anii".
+    func search(_ query: String, sourceDomain: String?, window: NewsSearchWindow, now: Date = .now) async throws -> Answer {
+        try await answer(query, sourceDomain: sourceDomain, window: window, isExplicit: true, now: now)
+    }
+
+    private func answer(_ query: String, sourceDomain: String?, window: NewsSearchWindow?, isExplicit: Bool, now: Date) async throws -> Answer {
+        let key = Key(query: NewsSearchURL.normalized(query), sourceDomain: sourceDomain, window: window)
+        cache = cache.filter { (0..<($0.key.window == nil ? Self.timeToLive : Self.windowTimeToLive)).contains(now.timeIntervalSince($0.value.at)) }
+        if let hit = cache[key] { return hit.answer }
+        guard let url = NewsSearchURL.buildNewsSearchURL(query: key.query, sourceDomain: sourceDomain, window: window) else { return Answer() }
         if !isExplicit, let refusedUntil, now < refusedUntil { throw NewsSearchFailure.blocked }
 
-        let results: [NewsSearchResult]
+        let answer: Answer
         do {
-            let data = try await fetch(url)
-            try Task.checkCancellation()
-            // A consent or "unusual traffic" page arrives as an ordinary answer, but is no feed.
-            guard data.prefix(2048).range(of: Data("<rss".utf8)) != nil else { throw NewsSearchFailure.blocked }
-            results = try NewsSearchParser.results(from: data)
+            answer = try await flights.run(url) { [pacer, retryPause, timeLimit, fetch] in
+                do {
+                    return try await Self.ask(url, pacer: pacer, timeLimit: timeLimit, fetch: fetch)
+                } catch where Self.mayPass(error) {
+                    try await Task.sleep(for: .seconds(Double.random(in: retryPause)))
+                    return try await Self.ask(url, pacer: pacer, timeLimit: timeLimit, fetch: fetch)
+                }
+            }
         } catch {
-            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            if Task.isCancelled || Self.isCancellation(error) { throw CancellationError() }
             let failure = Self.failure(for: error)
             if failure == .blocked { refusedUntil = now.addingTimeInterval(Self.refusalPause) }
             throw failure
         }
         refusedUntil = nil
-        cache[key] = (results, now)
+        cache[key] = (answer, now)
         if cache.count > Self.cacheLimit, let oldest = cache.min(by: { $0.value.at < $1.value.at })?.key { cache[oldest] = nil }
-        return results
+        return answer
     }
 
-    /// One stretch of time of "Caută în toți anii". Not kept in memory: the page holds what it found.
-    /// - Returns: the stories, and whether Google News cut the list at its limit.
-    func search(_ query: String, sourceDomain: String?, window: NewsSearchWindow) async throws -> (results: [NewsSearchResult], isFull: Bool) {
-        guard let url = NewsSearchURL.buildNewsSearchURL(query: query, sourceDomain: sourceDomain, window: window) else { return ([], false) }
-        do {
-            let data = try await fetch(url)
-            try Task.checkCancellation()
+    private static func ask(_ url: URL, pacer: GoogleNewsPacer, timeLimit: Duration, fetch: @escaping Fetch) async throws -> Answer {
+        try await pacer.run {
+            let data = try await Deadline.run(timeLimit) { try await fetch(url) }
+            // A consent or "unusual traffic" page arrives as an ordinary answer, but is no feed.
             guard data.prefix(2048).range(of: Data("<rss".utf8)) != nil else { throw NewsSearchFailure.blocked }
-            return (try NewsSearchParser.results(from: data), try RSSParser.parse(data).count >= NewsSearchWindow.feedLimit)
-        } catch {
-            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-            throw Self.failure(for: error)
+            let (results, count) = try NewsSearchParser.read(data)
+            return Answer(results: results, isFull: count >= NewsSearchWindow.feedLimit)
         }
+    }
+
+    static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// Whether the same question may be answered a moment later: not without a connection.
+    private static func mayPass(_ error: any Error) -> Bool {
+        if isCancellation(error) { return false }
+        guard let code = (error as? URLError)?.code else { return true }
+        return ![.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(code)
     }
 
     static func failure(for error: any Error) -> NewsSearchFailure {

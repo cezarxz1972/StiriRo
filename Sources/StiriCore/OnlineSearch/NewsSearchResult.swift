@@ -33,9 +33,13 @@ public struct NewsSearchResult: Identifiable, Hashable, Sendable {
 
 /// Reads the search feed with the app's own `RSSParser`.
 enum NewsSearchParser {
-    static func results(from data: Data) throws -> [NewsSearchResult] {
-        let dates = RSSDateParser()
-        return deduplicated(try RSSParser.parse(data).compactMap { result($0, dates: dates) })
+    static func results(from data: Data) throws -> [NewsSearchResult] { try read(data).results }
+
+    /// The stories, and how many entries the feed itself had.
+    static func read(_ data: Data) throws -> (results: [NewsSearchResult], count: Int) {
+        let dates = RSSDateParser(), items = try RSSParser.parse(data)
+        var known = KnownStories()
+        return (known.new(in: items.compactMap { result($0, dates: dates) }), items.count)
     }
 
     private static func result(_ item: RSSItem, dates: RSSDateParser) -> NewsSearchResult? {
@@ -83,18 +87,28 @@ enum NewsSearchParser {
         return text
     }
 
-    /// The same headline of the same outlet is listed once.
-    static func deduplicated(_ results: [NewsSearchResult]) -> [NewsSearchResult] {
-        var seen: Set<String> = []
-        return results.filter { seen.insert(NewsTitleKey.key($0.title, domain: $0.domain)).inserted }
-    }
-
     /// Online results that are not already in the local ones, by address or by headline and outlet.
     static func excluding(_ local: [Article], from online: [NewsSearchResult]) -> [NewsSearchResult] {
-        let titles = Set(local.map { NewsTitleKey.key($0.title, domain: ExternalURL.domain(of: $0.url)) })
-        let addresses = Set(local.map { ExternalURL.articleID(for: $0.url) })
-        return online.filter {
-            !titles.contains(NewsTitleKey.key($0.title, domain: $0.domain)) && !addresses.contains(ExternalURL.articleID(for: $0.link))
+        var known = KnownStories(local: local)
+        return known.new(in: online)
+    }
+}
+
+/// The stories a page already lists, so each new answer is only compared with them, not read again
+/// together with everything found before.
+struct KnownStories: Sendable {
+    private var titles: Set<String> = []
+    private var addresses: Set<String> = []
+
+    init(local: [Article] = []) {
+        titles = Set(local.map { NewsTitleKey.key($0.title, domain: ExternalURL.domain(of: $0.url)) })
+        addresses = Set(local.map { ExternalURL.articleID(for: $0.url) })
+    }
+
+    /// Keeps, and remembers, what is not listed yet: the same headline of the same outlet is listed once.
+    mutating func new(in results: [NewsSearchResult]) -> [NewsSearchResult] {
+        results.filter {
+            !addresses.contains(ExternalURL.articleID(for: $0.link)) && titles.insert(NewsTitleKey.key($0.title, domain: $0.domain)).inserted
         }
     }
 }

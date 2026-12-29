@@ -30,8 +30,10 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
+      # One after another: some follow pauses of a few seconds on the real clock, and with 700 at once
+      # they wait some 40 seconds for their turn between two lines.
       - name: Unit tests
-        run: swift test --skip DatabaseBenchmarkTests
+        run: swift test --no-parallel --skip DatabaseBenchmarkTests
       # On its own: it keeps a core busy for half a minute, which starves the tests with short time limits.
       - name: Database tests at 20,000 articles
         run: swift test --filter DatabaseBenchmarkTests
