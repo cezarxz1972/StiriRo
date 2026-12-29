@@ -133,7 +133,7 @@ public struct HydrationResult: Sendable {
 public struct UnreadPages: Sendable, Equatable {
     /// The page did not load.
     public var failed: Set<String> = []
-    /// Never asked for: its site allows only so many pages in a few minutes.
+    /// Never asked for, or held back by a pause of its site: may be asked for again.
     public var postponed: Set<String> = []
     public var all: Set<String> { failed.union(postponed) }
 }
@@ -152,6 +152,8 @@ public actor ArticleHydrator {
     private let pacer: PacedFetcher?
     private let pacesEverySite: Bool
     private var attempted: Set<String> = []
+    /// Longest wait of a row for a page of a site that rations them.
+    static let patience: TimeInterval = 5
 
     public init(client: any HTTPFetching = HTTPClient(timeout: 6), maxConcurrent: Int = 4, perArticleTimeout: Duration = .seconds(6),
                 pacer: PacedFetcher? = nil, pacesEverySite: Bool = false) {
@@ -192,8 +194,9 @@ public actor ArticleHydrator {
     /// Reads the pages of `articles` in order (4 at once, 6 s each). Without `relevance`, only rows
     /// that `needsHydration`; with it, every given row is read once for that query and the result
     /// says whether the article really mentions it (search false-positive eviction).
-    /// - Parameter isPatient: also reads pages the site only gives after a long wait. Otherwise they
-    ///   are left out: rows wait for no one, and opening the article reads its page anyway.
+    /// - Parameter isPatient: also reads the pages a site that rations them (stirileprotv.ro) only gives
+    ///   after a wait. Otherwise they are left out: rows wait for no one, and opening the article reads
+    ///   its page anyway.
     /// Returns the rows whose page was not read; the postponed ones may be asked for again.
     @discardableResult
     public func hydrate(_ articles: [Article], authors: Bool = true, images: Bool = false, relevance: SearchQuery?, isPatient: Bool = false,
@@ -222,12 +225,31 @@ public actor ArticleHydrator {
                 guard let article = iterator.next() else { return }
                 group.addTask {
                     guard !Task.isCancelled else { return (article.id, .failed) }
-                    if let pacer, pacesEverySite || PacedFetcher.isSlow(article.url) {
-                        let turn: Void? = try? await pacer.waitForTurn(article.url, spare: PacedFetcher.courtesy, patience: isPatient ? .infinity : 5)
-                        guard turn != nil else { return (article.id, .postponed) }
-                    }
-                    let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
-                    guard let data = data ?? nil, !data.isEmpty else { return (article.id, .failed) }
+                    var data: Data?
+                    do {
+                        if let pacer, pacesEverySite || PacedFetcher.isSlow(article.url) {
+                            // What fills a row in comes after what finds stories.
+                            @Sendable func page() async throws -> Data {
+                                try await pacer.inTurn(article.url, as: isPatient ? .further : .visible, patience: isPatient ? .infinity : Self.patience) {
+                                    try await client.data(from: article.url, within: timeout)
+                                }
+                            }
+                            do {
+                                data = try await page()
+                            } catch HTTPClient.HTTPError.paused(let until) where isPatient {
+                                // Whoever can wait goes on when the site's short pause is over.
+                                try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1), tolerance: .seconds(2))
+                                data = try await page()
+                            }
+                        } else {
+                            data = try await client.data(from: article.url, within: timeout)
+                        }
+                    } catch is ProTVRequestPacer.Impatient {
+                        return (article.id, .postponed)
+                    } catch HTTPClient.HTTPError.paused {
+                        return (article.id, .postponed)
+                    } catch {}
+                    guard let data, !data.isEmpty else { return (article.id, .failed) }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
                     return (article.id, .read(Self.result(html: html, for: article, relevance: relevance)))
                 }

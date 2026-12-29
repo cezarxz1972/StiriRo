@@ -10,7 +10,7 @@ public protocol HTTPFetching: Sendable {
     func get(_ url: URL, within limit: Duration) async throws -> HTTPClient.Response
     /// About how long before a request for this address may start.
     func expectedWait(for url: URL) async -> TimeInterval
-    /// Why this site is not asked at all for now ("site-ul cere o verificare în browser…"), nil when it is.
+    /// Why this address is not asked for now ("site-ul cere o verificare în browser…"), nil when it may be.
     func refusal(for url: URL) async -> String?
 }
 
@@ -72,18 +72,22 @@ public enum FetchOutcome: Sendable {
     }
 
     private static func outcome(_ request: () async throws -> HTTPClient.Response) async -> FetchOutcome {
-        do {
-            switch try await request() {
-            case .notModified: return .notModified
-            case .data(let data, let validators): return .data(data, validators, status: 200)
-            }
-        } catch HTTPClient.HTTPError.status(let code) {
-            return .failed(status: code, reason: "HTTP \(code)")
-        } catch HTTPClient.HTTPError.browserCheck {
-            return .failed(status: 403, reason: HTTPClient.HTTPError.browserCheckReason)
-        } catch {
-            if FetchFailureKind(error) == .cancelled { return .failed(status: nil, reason: cancelledReason) }
-            return .failed(status: nil, reason: FetchOutcome.describe(error))
+        do { return FetchOutcome(try await request()) } catch { return FetchOutcome(error) }
+    }
+
+    init(_ response: HTTPClient.Response) {
+        self = switch response {
+        case .notModified: .notModified
+        case .data(let data, let validators): .data(data, validators, status: 200)
+        }
+    }
+
+    init(_ error: any Error) {
+        self = switch error {
+        case HTTPClient.HTTPError.status(let code): .failed(status: code, reason: "HTTP \(code)")
+        case HTTPClient.HTTPError.browserCheck: .failed(status: 403, reason: HTTPClient.HTTPError.browserCheckReason)
+        case HTTPClient.HTTPError.paused(let until): .failed(status: 429, reason: ArchiveProgress.pausedPages(until: until))
+        default: .failed(status: nil, reason: FetchFailureKind(error) == .cancelled ? Self.cancelledReason : Self.describe(error))
         }
     }
 

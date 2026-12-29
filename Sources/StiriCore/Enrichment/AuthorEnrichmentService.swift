@@ -23,9 +23,9 @@ public struct VerifiedDate: Sendable, Hashable {
 ///   (`authors.checked`), so it is never fetched again across launches. A network failure is not
 ///   recorded and retries on a later launch.
 /// - **Bounded:** at most `maxConcurrent` (4) pages at once, each with a strict 6 s budget.
-/// - **Leaves room for the reader:** a site that allows only so many pages in a few minutes
-///   (`SiteGate`: stirileprotv.ro) keeps most of them for the archives the person asks for. Pages
-///   without room stay queued, the other sites go on, and `nextStart` says when to drain again.
+/// - **Leaves room for the reader:** a site that rations its pages (`ProTVRequestPacer`) keeps most
+///   of them for the archives the person asks for. Pages without room stay queued, the other sites
+///   go on, and `nextStart` says when to drain again.
 /// - **Zero work while idle:** `pause()` (window minimized, hidden, occluded, Mac asleep, Low
 ///   Power Mode) cancels in-flight page reads at once and puts them back at the front of the
 ///   queue; `drain` refuses to start while paused. `resume()` + `drain` pick the queue up again.
@@ -50,6 +50,8 @@ public actor AuthorEnrichmentService {
     /// Queued for a card on screen.
     private var visible: Set<String> = []
     private let gate: SiteGate
+    /// For stirileprotv.ro.
+    private let paced: PacedFetcher
     /// Fetched (or in flight) this session.
     private var attempted: Set<String> = []
     /// When each page was last read, for `enqueueEditCheck`.
@@ -66,6 +68,7 @@ public actor AuthorEnrichmentService {
                 gate: SiteGate = .shared) {
         self.client = client
         self.gate = gate
+        paced = PacedFetcher(client: client, gate: gate)
         self.store = store
         self.maxConcurrent = max(1, maxConcurrent)
         self.perArticleTimeout = perArticleTimeout
@@ -173,8 +176,7 @@ public actor AuthorEnrichmentService {
     }
 
     private func rests(now: Date = .now) async -> Rests {
-        Rests(visible: await gate.resting(spare: PacedFetcher.visibleCourtesy, now: now),
-              background: await gate.resting(spare: PacedFetcher.courtesy, now: now))
+        Rests(visible: await gate.resting(as: .visible, now: now), background: await gate.resting(as: .background, now: now))
     }
 
     /// Takes the first queued article whose site has room for a page.
@@ -185,11 +187,17 @@ public actor AuthorEnrichmentService {
               let index = queue.firstIndex(where: { rests.date(for: $0, isVisible: visible.contains($0.id)) == nil }) else { return nil }
         let article = queue.remove(at: index)
         queued.remove(article.id)
-        visible.remove(article.id)
         attempted.insert(article.id)
         lastRead[article.id] = .now
+        if ProTVEndpointClass.isCounted(article.url), await !gate.protv.claim(as: urgency(article)) {
+            // Someone else took that page meanwhile.
+            requeue(article)
+            return nil
+        }
         return article
     }
+
+    private func urgency(_ article: Article) -> ProTVRequestPacer.Urgency { visible.contains(article.id) ? .visible : .background }
 
     /// Stops all work now: in-flight page reads are cancelled (and re-queued at the front) and
     /// no drain starts until `resume()`.
@@ -251,17 +259,26 @@ public actor AuthorEnrichmentService {
                            onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
                           onEdits: @escaping @Sendable ([String: Date]) async -> Void,
                           onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
-        let client = client, timeout = perArticleTimeout
+        let client = client, paced = paced, timeout = perArticleTimeout
         var pending: [PageFacts] = []
         var lastFlush = ContinuousClock.now
-        await withTaskGroup(of: (Article, PageFacts?).self) { group in
+        await withTaskGroup(of: (Article, PageFacts?, isPaused: Bool).self) { group in
             var running = 0
             func start(_ article: Article) {
                 running += 1
+                let urgency = urgency(article)
                 group.addTask {
-                    guard !Task.isCancelled else { return (article, nil) }
-                    let data = await withTimeout(timeout) { try? await client.data(from: article.url) }
-                    guard let data = data ?? nil, !data.isEmpty, !Task.isCancelled else { return (article, nil) }
+                    var data: Data?
+                    if ProTVEndpointClass.isCounted(article.url) {
+                        do {
+                            data = try await paced.inTurn(article.url, as: urgency, isPaid: true) { try await client.data(from: article.url, within: timeout) }
+                        } catch HTTPClient.HTTPError.paused {
+                            return (article, nil, isPaused: true)
+                        } catch {}
+                    } else if !Task.isCancelled {
+                        data = await withTimeout(timeout) { try? await client.data(from: article.url) } ?? nil
+                    }
+                    guard let data, !data.isEmpty, !Task.isCancelled else { return (article, nil, isPaused: false) }
                     let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
                     let metadata = PageMetadataParser.parse(html: html, url: article.url)
                     let applied = ArticleHydrator.apply(metadata, to: article)
@@ -269,19 +286,23 @@ public actor AuthorEnrichmentService {
                                                dateChanged: applied.publishedAt != article.publishedAt
                                                    || applied.effectiveDatePrecision != article.effectiveDatePrecision,
                                                foundEdit: applied.outletUpdatedAt != article.outletUpdatedAt ? applied.outletUpdatedAt : nil,
-                                               foundImage: article.imageURL == nil ? applied.imageURL : nil))
+                                               foundImage: article.imageURL == nil ? applied.imageURL : nil), isPaused: false)
                 }
             }
             while !Task.isCancelled && !isPausedFlag {
                 while running < maxConcurrent, let article = await takeNext() { start(article) }
                 guard running > 0, let next = await group.next() else { break }
-                let (article, result) = next
+                let (article, result, isPaused) = next
                 running -= 1
                 if let result {
                     pending.append(result)
-                } else if Task.isCancelled || isPausedFlag {
-                    // Paused mid-fetch: read it first when resumed.
+                    visible.remove(article.id)
+                } else if isPaused || Task.isCancelled || isPausedFlag {
+                    // Paused mid-fetch: read it first when resumed. The same when its site asked for a
+                    // pause: `nextStart` says when that is over.
                     requeue(article)
+                } else {
+                    visible.remove(article.id)
                 }
                 let due = lastFlush.duration(to: .now) >= flushInterval
                 if pending.count >= batchSize || (running == 0 && queue.isEmpty) || (due && !pending.isEmpty) {
@@ -290,7 +311,7 @@ public actor AuthorEnrichmentService {
                 }
             }
             group.cancelAll()
-            for await (article, result) in group {
+            for await (article, result, _) in group {
                 if let result { pending.append(result) } else { requeue(article) }
             }
         }

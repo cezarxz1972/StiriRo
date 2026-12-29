@@ -14,7 +14,7 @@ public actor ArticleStore {
     /// Sent-alert log kept for 30 days: long enough that a story never notifies twice.
     public static let sentAlertRetention: TimeInterval = 30 * 24 * 3600
     /// Schema version stored in `PRAGMA user_version`.
-    static let schemaVersion = 13
+    static let schemaVersion = 14
     /// Revision rows kept at most (newest by publication); saved stories always keep theirs.
     public static let revisionLimit = 6000
     /// Distinct headline / summary variants remembered per URL, so outlets that alternate
@@ -141,6 +141,10 @@ public actor ArticleStore {
             try removeDateBylines(db)
             try removeSectionBylines(db)
             try forgetKanalDDays(db)
+        }
+        if version < 14 {
+            // v14: which journalists have a page on an outlet's site. One table; nothing is removed.
+            try createAuthorPagesTable(db)
         }
         if version < schemaVersion {
             try db.execute("PRAGMA user_version = \(schemaVersion)")
@@ -381,6 +385,7 @@ public actor ArticleStore {
         trimReads()
         pruneSyncState(now: now)
         pruneHTTPValidators(now: now)
+        pruneAuthorPages(now: now)
         // Plain-text bodies of unsaved articles: rolling 7 days / 150 articles.
         pruneBodies(now: now)
         // Body-text revision snapshots follow the same bound; saved stories keep theirs.

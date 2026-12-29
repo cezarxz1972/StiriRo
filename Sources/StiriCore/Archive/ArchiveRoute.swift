@@ -5,8 +5,8 @@ import Foundation
 struct ArchiveRoute: Sendable {
     enum Kind: Sendable {
         case listing(Listing)
-        /// Sitemap files read a few at a time; "page" N is the N-th group.
-        case sitemaps([SitemapVolume], perPage: Int)
+        /// Sitemap files, newest first, a few in one step.
+        case sitemaps([SitemapVolume], perStep: Int)
         /// Observator's numbered files; what each covers is read from the files themselves.
         case observatorSitemaps
     }
@@ -23,6 +23,8 @@ struct ArchiveRoute: Sendable {
         var pagesPerDay: Double?
         /// A closer first guess of the page where a day is, for listings measured beforehand.
         var estimate: (@Sendable (_ day: Date, _ now: Date) -> Int)?
+        /// The listing holds nothing older than this day.
+        var begins: CalendarDay?
         /// Agerpres section, read by its own parser.
         var agerpresSection: String?
         /// The page is only right when its heading names the journalist (sites that answer an
@@ -50,7 +52,8 @@ struct ArchiveRoute: Sendable {
     /// Routes that are different spellings of the same address: once one finds stories, the
     /// others are skipped.
     var group: Int?
-    /// Index of the route this one replaces: read only when that one does not exist.
+    /// Index of the route this one replaces: read only when that one does not exist, or while the
+    /// site holds it back.
     var standsInFor: Int?
     /// Pause between two pages (Kanal D's robots.txt asks for 10 seconds between requests).
     var pause: Duration?
@@ -60,6 +63,14 @@ struct ArchiveRoute: Sendable {
     var turns = 1
     /// The route is this person's topic page (see `Article.taggedPerson`).
     var taggedPerson: String?
+    /// Address of the journalist's page, for remembering whether the site has it.
+    var authorSlug: String?
+
+    /// The same route in another plan of the same search.
+    var id: String {
+        guard case .listing(let listing) = kind else { return label }
+        return "\(label) \(listing.endpoints(1).first?.url.absoluteString ?? "")"
+    }
 }
 
 /// Every route of one outlet for one search.
@@ -68,13 +79,22 @@ struct ArchivePlan: Sendable {
     /// The routes are parallel lists (Agerpres sections; Știrile ProTV's topics, sitemaps and
     /// videos): they are read in turns.
     var isInterleaved = false
+    /// See `ArchivePlanner.Lookups.unlistedAuthor`.
+    var unlistedAuthor: String?
 }
 
 /// Where a search stands in an outlet's archive: which page of which route comes next. Handing it
 /// back continues exactly there ("Încarcă articole mai vechi").
 public struct ArchiveCursor: Hashable, Sendable {
     public struct Position: Hashable, Sendable {
+        /// The next page of a listing.
         public var page = 1
+        /// Files of a sitemap route already read, and those that did not answer the first time: they
+        /// get another chance after all the others.
+        public var files: Set<URL> = []
+        public var lateFiles: Set<URL> = []
+        /// None of the files left to read is on this Mac.
+        public var needsDownloads = false
         public var isDone = false
         /// Its address does not exist.
         public var isMissing = false
@@ -84,13 +104,28 @@ public struct ArchiveCursor: Hashable, Sendable {
         public var found = 0
         /// The page where the period starts was already looked up.
         public var isSeeked = false
+        /// Pages met while looking for it whose stories were shown at once.
+        public var glimpsed: Set<Int> = []
         /// Which of the route's alternative addresses answers.
         public var endpoint: Int?
 
         public init() {}
     }
 
+    /// What else knows the outlet's stories, asked once per search while its own lists rest.
+    public enum Substitute: Hashable, Sendable, CaseIterable {
+        /// Everything NewsRo ever saw of the outlet (`ArticleStore`).
+        case index
+        /// Copies of the same lists in the Wayback Machine.
+        case savedLists
+        /// Stories saved by the Wayback Machine, found by the words of their address.
+        case savedStories
+    }
+
     public internal(set) var positions: [Position] = []
+    public internal(set) var substitutes: Set<Substitute> = []
+    /// Which routes `positions` speaks of.
+    private var routes: [String] = []
 
     public init() {}
 
@@ -101,11 +136,25 @@ public struct ArchiveCursor: Hashable, Sendable {
         positions = [first]
     }
 
+    /// Makes `positions` follow the routes of `plan`. A search that began while the site rested has
+    /// more of them once the site's own lists of topics and authors could be read.
+    mutating func follow(_ plan: ArchivePlan) {
+        let ids = plan.routes.map(\.id)
+        guard ids != routes || positions.count != ids.count else { return }
+        if !routes.isEmpty {
+            let known = Dictionary(zip(routes, positions), uniquingKeysWith: { first, _ in first })
+            positions = ids.map { known[$0] ?? Position() }
+        }
+        while positions.count < ids.count { positions.append(Position()) }
+        routes = ids
+    }
+
     /// The route to read next, nil when there is none (at this depth).
-    func next(in plan: ArchivePlan, deep: Bool) -> Int? {
+    /// - Parameter resting: routes the site holds back for now.
+    func next(in plan: ArchivePlan, deep: Bool, except resting: Set<Int> = []) -> Int? {
         let open = plan.routes.indices.filter { index in
-            guard !positions[index].isDone else { return false }
-            if let other = plan.routes[index].standsInFor { return positions[other].isMissing }
+            guard !positions[index].isDone, !resting.contains(index) else { return false }
+            if let other = plan.routes[index].standsInFor { return positions[other].isMissing || resting.contains(other) }
             guard let group = plan.routes[index].group else { return true }
             return !plan.routes.indices.contains { $0 != index && plan.routes[$0].group == group && positions[$0].found > 0 }
         }
@@ -127,6 +176,11 @@ public struct ArchiveStep: Sendable {
     public var note: String?
     /// false when nothing was left to read at this depth.
     public var didRead = true
+    /// The outlet's own lists rest until then: the search goes on without them, and they are read
+    /// from where it stands once they answer again.
+    public var limitedUntil: Date?
+    /// Read on this Mac, without a request: not one of the pages the search was given.
+    public var isFree = false
 }
 
 /// Which routes each outlet offers (addresses checked live and against robots.txt, Dec 2026).
@@ -139,6 +193,13 @@ enum ArchivePlanner {
         var observatorAuthorPages: [URL] = []
         /// Author slugs of the outlet's own list that fit the name.
         var knownSlugs: [String] = []
+        /// The outlet has no page for this name: its possible addresses were all tried before.
+        var hasNoAuthorPage = false
+        /// A name the outlet's own list does not have: what comes of the addresses it could make is
+        /// worth remembering.
+        var unlistedAuthor: String?
+        /// Every list the plan needs could be read.
+        var isWhole = true
         /// Știrile ProTV topics that answer the words; nil when the list could not be read.
         var topics: ProTVArchiveService.Topics?
     }
@@ -150,7 +211,7 @@ enum ArchivePlanner {
         let isAuthor = query.mode == .author
         var plan = ArchivePlan()
 
-        if isAuthor { plan.routes += authorPages(source: source, name: text, period: period, lookups: lookups) }
+        if isAuthor, source != .protv { plan.routes += authorPages(source: source, name: text, period: period, lookups: lookups) }
 
         switch source {
         case .digi24:
@@ -160,90 +221,8 @@ enum ArchivePlanner {
             plan.routes.append(search(source, query: query, pager: nil, fullPage: ArchiveSearchProvider.hotnewsPageSize, isDeep: isAuthor))
         case .protv:
             plan.isInterleaved = true
-            // The words are the name of someone with a page of their own on the site.
-            let isReporter = !isAuthor && !lookups.knownSlugs.isEmpty
-            if isReporter, period.end.map({ $0 > ProTVArchiveService.firstSignedDay.start }) ?? true {
-                plan.routes += authorPages(source: source, name: text, period: period,
-                                           lookups: lookups).prefix(lookups.knownSlugs.count)
-            }
-            for index in plan.routes.indices { plan.routes[index].turns = 3 }
-            let typed = words.joined(separator: "-")
-            // The slug as typed stays when the topic list could not be read.
-            let topics = lookups.topics ?? .init(whole: [typed])
-            func topic(_ slug: String, pagesPerStep: Int = 1) -> ArchiveRoute {
-                ArchiveRoute(label: "subiect", kind: .listing(.init(
-                    endpoints: { page in ProTVArchiveService.topicURL(slug: slug, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                    pager: (.page, slug), fullPage: 40, pagesPerStep: pagesPerStep)))
-            }
-            for (index, slug) in topics.whole.enumerated() {
-                var route = topic(slug)
-                // Every topic with all the words belongs to the quick reading: the first is often
-                // the words as typed, which may hold little or nothing of the years asked for
-                // ("basescu" beside "traian-basescu").
-                route.isDeep = isAuthor
-                route.turns = index == 0 ? 3 : 1
-                // Stories from before the author pages, filed by the site under the reporter's name.
-                if isAuthor { route.taggedPerson = AuthorNormalizer.name(fromAuthorSlug: slug) }
-                plan.routes.append(route)
-            }
-            if !isAuthor {
-                for slug in topics.partial {
-                    var route = topic(slug, pagesPerStep: 2)
-                    route.words = words
-                    route.isDeep = topics.isListed
-                    route.turns = 3
-                    plan.routes.append(route)
-                }
-                // The sitemaps begin in 2017; before that "Ultimele știri" holds every headline, 700
-                // to 1,000 pages a year. A few days of it are read at once, a longer period with
-                // "Cercetare profundă". With no period it is left for words that no topic covers.
-                let beforeSitemaps = ProTVArchiveService.firstSitemapMonth.start
-                if let start = period.start, let end = period.end, start < beforeSitemaps {
-                    var route = everything(words: words)
-                    route.isDeep = end.timeIntervalSince(start) > 4 * 24 * 3600
-                    route.turns = 2
-                    plan.routes.append(route)
-                } else if period == .allTime, !topics.isListed, topics.partial.isEmpty {
-                    var route = everything(words: words)
-                    route.isDeep = true
-                    route.before = beforeSitemaps
-                    plan.routes.append(route)
-                }
-                // The chosen parts of the site have lists of their own, back to their first story.
-                let parts = query.subsites.sorted().compactMap(ProTVEcosystemRegistry.subsite(id:)).compactMap { part($0, words: words) }
-                plan.routes.insert(contentsOf: parts, at: 0)
-            }
-            // A reporter or presenter is often named only inside the story. With a period chosen,
-            // every story of it is listed and its page read for the credit (`SignOff`). A year is
-            // some 35,000 pages, so this is done for a month at most.
-            if isAuthor, period.isAboutAMonth {
-                let volumes = ProTVArchiveService.sitemapVolumes(for: period, now: now)
-                if !volumes.isEmpty { plan.routes.insert(ArchiveRoute(label: "toate știrile", kind: .sitemaps(volumes, perPage: 1)), at: 0) }
-                // Before the sitemaps a month is some 80 pages of the list.
-                if period.start.map({ $0 < ProTVArchiveService.firstSitemapMonth.start }) ?? false { plan.routes.insert(everything(pagesPerStep: 12), at: 0) }
-            }
-            // Headlines never carry the reporter's name, so sitemaps only serve subjects.
-            if !isAuthor {
-                // One small file holds a month of headlines, so a year is read in one step, early.
-                plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(ProTVArchiveService.sitemapVolumes(for: period, now: now), perPage: 12),
-                                                words: words))
-            }
-            // Every clip since 2008, matched by its headline. With no period chosen it is read from
-            // both ends of what the sitemaps cover: today's clips, and those from before 2017.
-            let videos = ArchiveRoute(label: "arhiva video", kind: .listing(.init(
-                endpoints: { page in ProTVArchiveService.videoArchiveURL(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (.page, "arhiva"), fullPage: 20,
-                estimate: { ProTVArchiveService.videoArchivePage(of: $0, now: $1) }, isVideoArchive: true, pagesPerStep: 3)), words: words)
-            // Clips are matched by their headline, which never names its reporter, and there are
-            // hundreds of list pages to a year.
-            if !isReporter, !isAuthor { plan.routes.append(videos) }
-            if period == .allTime, !isReporter, !isAuthor {
-                var older = videos
-                older.label = "arhiva video 2008–2016"
-                older.before = ProTVArchiveService.firstSitemapMonth.start
-                older.isDeep = true
-                plan.routes.append(older)
-            }
+            plan.routes = protvRoutes(query: query, words: words, lookups: lookups, now: now)
+            plan.unlistedAuthor = lookups.unlistedAuthor
         case .observator:
             let slug = ArchiveSearchProvider.topicSlug(text)
             plan.routes.append(ArchiveRoute(label: "subiect", kind: .listing(.init(
@@ -256,8 +235,8 @@ enum ArchivePlanner {
             if !isAuthor {
                 let volumes = kanalDVolumes(for: period, now: now)
                 let current = volumes.filter { $0.closedSince(now: now) == nil }, past = volumes.filter { $0.closedSince(now: now) != nil }
-                if !current.isEmpty { plan.routes.append(ArchiveRoute(label: "anul curent", kind: .sitemaps(current, perPage: 1), words: words)) }
-                plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(past, perPage: 1), words: words, isDeep: true))
+                if !current.isEmpty { plan.routes.append(ArchiveRoute(label: "anul curent", kind: .sitemaps(current, perStep: 1), words: words)) }
+                plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(past, perStep: 1), words: words, isDeep: true))
             }
         case .agerpres:
             // `/search` is closed to programs, so sections are read page by page and filtered.
@@ -273,22 +252,127 @@ enum ArchivePlanner {
         return plan
     }
 
+    // MARK: Știrile ProTV
+
+    /// The site gives only so many pages at a time (`ProTVRequestPacer`), so what a page may hold
+    /// decides its turn: the reporter's or the subject's own pages, 48 stories each; the month files,
+    /// some 3,000 headlines each and nothing at all once on this Mac; then, with "Cercetare profundă",
+    /// the long lists where a page rarely has a match.
+    private static func protvRoutes(query: SearchQuery, words: [String], lookups: Lookups, now: Date) -> [ArchiveRoute] {
+        let period = query.period, isAuthor = query.mode == .author
+        let beforeSitemaps = ProTVArchiveService.firstSitemapMonth.start
+        var routes: [ArchiveRoute] = []
+
+        // Reporters have pages of their own since November 2020. Typed among all fields, the words are
+        // a name only when the site's own list says so.
+        let isReporter = !isAuthor && !lookups.knownSlugs.isEmpty
+        if isAuthor || isReporter, period.end.map({ $0 > ProTVArchiveService.firstSignedDay.start }) ?? true {
+            routes = authorPages(source: .protv, name: query.trimmed, period: period, lookups: lookups)
+            for index in routes.indices { routes[index].turns = 3 }
+        }
+        let hasOwnPage = !routes.isEmpty
+
+        func topic(_ slug: String, pagesPerStep: Int = 1) -> ArchiveRoute {
+            ArchiveRoute(label: "subiect", kind: .listing(.init(
+                endpoints: { page in ProTVArchiveService.topicURL(slug: slug, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+                pager: (.page, slug), fullPage: 40, begins: ProTVTimeline.firstDay, pagesPerStep: pagesPerStep)))
+        }
+        // The slug as typed stays when the topic list could not be read.
+        let topics = lookups.topics ?? .init(whole: [words.joined(separator: "-")])
+        for (index, slug) in topics.whole.enumerated() {
+            var route = topic(slug)
+            route.turns = index == 0 ? 2 : 1
+            // Every topic with all the words belongs to the quick reading: the first is often the words
+            // as typed, which may hold little or nothing of the years asked for ("basescu" beside
+            // "traian-basescu"). A reporter's is about them; it is all there is from before their page.
+            route.isDeep = isAuthor && hasOwnPage
+            // Stories filed by the site under the reporter's name.
+            if isAuthor { route.taggedPerson = AuthorNormalizer.name(fromAuthorSlug: slug) }
+            routes.append(route)
+        }
+
+        let volumes = ProTVArchiveService.sitemapVolumes(for: period, now: now)
+        guard !isAuthor else {
+            // A reporter or presenter is often named only inside the story. With a period chosen, every
+            // story of it is listed and its page read for the credit (`SignOff`). A year is some 35,000
+            // pages, so this is done for a month at most.
+            guard period.isAboutAMonth else { return routes }
+            if !volumes.isEmpty { routes.append(ArchiveRoute(label: "toate știrile", kind: .sitemaps(volumes, perStep: 1), isDeep: true)) }
+            // Before the month files a month is some 80 pages of the list.
+            if period.start.map({ $0 < beforeSitemaps }) ?? false {
+                var route = everything()
+                route.isDeep = true
+                routes.append(route)
+            }
+            return routes
+        }
+
+        // Headlines never carry the reporter's name, so the month files serve subjects only.
+        if !volumes.isEmpty {
+            // For a past period four files name every headline of its last months at once, while a list
+            // has to be looked through for the page where the period begins. Of what is new, the
+            // subject's own list has it first.
+            let place = isReporter ? routes.count : period.isPast(now: now) ? 0 : min(routes.count, 1)
+            routes.insert(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perStep: 4), words: words), at: place)
+        }
+        for slug in topics.partial {
+            var route = topic(slug, pagesPerStep: 2)
+            route.words = words
+            route.isDeep = topics.isListed
+            route.turns = 3
+            routes.append(route)
+        }
+        // The month files begin in 2017; before that "Ultimele știri" holds every headline, 700 to 1,000
+        // pages a year. A few days of it are read at once, a longer period with "Cercetare profundă".
+        // With no period it is left for words that no topic covers.
+        if let start = period.start, let end = period.end, start < beforeSitemaps {
+            var route = everything(words: words)
+            route.isDeep = end.timeIntervalSince(start) > 4 * 24 * 3600
+            route.turns = 2
+            routes.append(route)
+        } else if period == .allTime, !topics.isListed, topics.partial.isEmpty {
+            var route = everything(words: words)
+            route.isDeep = true
+            route.before = beforeSitemaps
+            routes.append(route)
+        }
+        // Every clip since 2008, matched by its headline, which never names its reporter; hundreds of
+        // pages to a year. With no period chosen it is read from both ends of what the month files
+        // cover: today's clips, and those from before 2017.
+        if !isReporter {
+            let videos = ArchiveRoute(label: "arhiva video", kind: .listing(.init(
+                endpoints: { page in ProTVArchiveService.videoArchiveURL(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
+                pager: (.page, "arhiva"), fullPage: 20,
+                estimate: { ProTVArchiveService.videoArchivePage(of: $0, now: $1) }, isVideoArchive: true)), words: words, isDeep: true)
+            routes.append(videos)
+            if period == .allTime {
+                var older = videos
+                older.label = "arhiva video 2008–2016"
+                older.before = beforeSitemaps
+                routes.append(older)
+            }
+        }
+        // The chosen parts of the site have lists of their own, back to their first story.
+        let parts = query.subsites.sorted().compactMap(ProTVEcosystemRegistry.subsite(id:)).compactMap { part($0, words: words) }
+        return parts + routes
+    }
+
     // MARK: Lists of everything
 
     /// "Ultimele știri" of Știrile ProTV, back to July 2008.
-    private static func everything(words: [String] = [], pagesPerStep: Int = 4) -> ArchiveRoute {
+    private static func everything(words: [String] = []) -> ArchiveRoute {
         ArchiveRoute(label: "Ultimele știri", kind: .listing(.init(
             endpoints: { page in ProTVTimeline.url(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
             pager: (.page, ProTVTimeline.path), fullPage: 40,
-            estimate: { ProTVTimeline.estimate(before: $0, now: $1) }, pagesPerStep: pagesPerStep)), words: words)
+            estimate: { ProTVTimeline.estimate(before: $0, now: $1) }, pagesPerStep: 2)), words: words)
     }
 
     /// The list of one part of the Știrile ProTV site, nil when it has none.
-    private static func part(_ part: ProTVSubsite, words: [String], pagesPerStep: Int = 3) -> ArchiveRoute? {
+    private static func part(_ part: ProTVSubsite, words: [String]) -> ArchiveRoute? {
         guard let pattern = part.archivePathPattern, !part.isVideoVertical, let last = pattern.prefix(while: { $0 != "?" }).split(separator: "/").last else { return nil }
         return ArchiveRoute(label: part.displayName, kind: .listing(.init(
             endpoints: { page in part.archiveURL(page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-            pager: (.page, String(last)), fullPage: 40, pagesPerStep: pagesPerStep)), words: words, turns: 3)
+            pager: (.page, String(last)), fullPage: 40, begins: ProTVTimeline.firstDay, pagesPerStep: 2)), words: words, turns: 3)
     }
 
     /// Every story of a period, or of a part of the Știrile ProTV site, when no word was typed
@@ -304,20 +388,25 @@ enum ArchivePlanner {
             plan.routes = parts.compactMap { part($0, words: []) }
             // Some parts lost their lists; their stories are among all the others.
             if period != .allTime, parts.isEmpty || plan.routes.count < parts.count {
-                plan.routes.append(everything(pagesPerStep: 3))
+                plan.routes.append(everything())
             } else if period != .allTime, parts.count == 1 {
                 // The same, should the list not answer.
-                var other = everything(pagesPerStep: 3)
+                var other = everything()
                 other.standsInFor = 0
                 plan.routes.append(other)
             }
+            // While the site holds its lists back the month files name every story, headline and day.
+            let volumes = ProTVArchiveService.sitemapVolumes(for: period, now: now)
+            if !volumes.isEmpty, !plan.routes.isEmpty {
+                plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perStep: 1), standsInFor: 0))
+            }
         case .digi24:
             let volumes = SitemapVolume.months(from: DateArchiveProvider.digi24FirstDay, period: period, now: now) { DateArchiveProvider.digi24SitemapURL(for: $0) }
-            plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perPage: 1)))
+            plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perStep: 1)))
         case .observator:
             plan.routes.append(ArchiveRoute(label: "arhiva", kind: .observatorSitemaps))
         case .kanald:
-            plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(kanalDVolumes(for: period, now: now), perPage: 1)))
+            plan.routes.append(ArchiveRoute(label: "arhiva", kind: .sitemaps(kanalDVolumes(for: period, now: now), perStep: 1)))
         case .agerpres:
             plan.isInterleaved = true
             plan.routes = agerpresSections(words: [])
@@ -350,11 +439,11 @@ enum ArchivePlanner {
     }
 
     private static func authorPages(source: NewsSource, name: String, period: ArchiveDateFilter, lookups: Lookups) -> [ArchiveRoute] {
-        func pages(_ slug: String, parameter: ListingPager.Parameter, fullPage: Int, group: Int?, checksHeading: Bool = false, pause: Duration? = nil,
-                   url: @escaping @Sendable (Int) -> URL?) -> ArchiveRoute {
+        func pages(_ slug: String, parameter: ListingPager.Parameter, fullPage: Int, group: Int?, begins: CalendarDay? = nil, checksHeading: Bool = false,
+                   pause: Duration? = nil, url: @escaping @Sendable (Int) -> URL?) -> ArchiveRoute {
             ArchiveRoute(label: "pagina autorului", kind: .listing(.init(
                 endpoints: { url($0).map { [.init(url: $0, format: .html)] } ?? [] },
-                pager: (parameter, slug), fullPage: fullPage, checksHeading: checksHeading)), author: name, group: group, pause: pause)
+                pager: (parameter, slug), fullPage: fullPage, begins: begins, checksHeading: checksHeading)), author: name, group: group, pause: pause)
         }
         let typed = AuthorQueryResolver.slugs(name)
         switch source {
@@ -363,11 +452,16 @@ enum ArchivePlanner {
                 pages(slug, parameter: .p, fullPage: 8, group: 1) { URL(string: "https://www.digi24.ro/autor/\(slug)" + ($0 > 1 ? "?p=\($0)" : "")) }
             }
         case .protv:
-            let known = lookups.knownSlugs.map { slug in
-                pages(slug, parameter: .page, fullPage: 40, group: typed.contains(slug) ? 1 : nil) { ProTVArchiveService.authorURL(slug: slug, page: $0) }
-            }
-            return known + typed.filter { !lookups.knownSlugs.contains($0) }.map { slug in
-                pages(slug, parameter: .page, fullPage: 40, group: 1) { ProTVArchiveService.authorURL(slug: slug, page: $0) }
+            // The addresses the site itself lists. Only when it lists none are those the name could
+            // make tried, one after the other, and what comes of it is remembered (`author_pages`).
+            let isListed = !lookups.knownSlugs.isEmpty
+            let slugs = isListed ? lookups.knownSlugs : lookups.hasNoAuthorPage ? [] : typed
+            return slugs.map { slug in
+                var route = pages(slug, parameter: .page, fullPage: 40, group: isListed ? nil : 1, begins: ProTVArchiveService.firstSignedDay) {
+                    ProTVArchiveService.authorURL(slug: slug, page: $0)
+                }
+                route.authorSlug = slug
+                return route
             }
         case .kanald:
             return typed.map { slug in

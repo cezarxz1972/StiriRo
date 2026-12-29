@@ -135,6 +135,10 @@ public struct CacheLayer: Sendable {
 /// and stale temporary files. Saved stories, alert rules and settings are never deleted.
 public actor CacheMaintenanceService {
     public static let lastRunKey = "lastCacheCleanupAt"
+    /// What the archives keep in Caches/StiriRO; each folder limits its own size.
+    static let archiveFolders = ["Sitemaps", "Pages"]
+    /// Folders a clean-up leaves where they are.
+    public static let keptFolders = Set(["Images"] + archiveFolders)
 
     private let store: ArticleStore?
     private let images: CacheLayer
@@ -145,7 +149,7 @@ public actor CacheMaintenanceService {
     private var isRunning = false
 
     public init(store: ArticleStore?, images: CacheLayer = .none, http: CacheLayer = .none, web: CacheLayer = .none,
-                cacheRoot: URL? = nil, keepInCacheRoot: Set<String> = ["Images", "Sitemaps"]) {
+                cacheRoot: URL? = nil, keepInCacheRoot: Set<String> = CacheMaintenanceService.keptFolders) {
         self.store = store
         self.images = images
         self.http = http
@@ -191,9 +195,11 @@ public actor CacheMaintenanceService {
             await images.clear()
             await http.clear()
             await web.clear()
-            // Past months of the archives: downloaded again when a search needs them.
-            for file in cacheRoot.flatMap({ try? FileManager.default.contentsOfDirectory(at: $0.appending(path: "Sitemaps"), includingPropertiesForKeys: nil) }) ?? [] {
-                try? FileManager.default.removeItem(at: file)
+            // Past months and lists of the archives: downloaded again when a search needs them.
+            for folder in Self.archiveFolders {
+                for file in cacheRoot.flatMap({ try? FileManager.default.contentsOfDirectory(at: $0.appending(path: folder), includingPropertiesForKeys: nil) }) ?? [] {
+                    try? FileManager.default.removeItem(at: file)
+                }
             }
         } else {
             report.imagesRemoved = await images.trim(budget.imageBytes, now)

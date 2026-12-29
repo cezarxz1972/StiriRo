@@ -7,7 +7,8 @@ import Foundation
 /// what it saves on a day is older. So every address is opened, on stirileprotv.ro first, and kept
 /// only when the page itself is dated in the period asked for. When the site no longer has it (404,
 /// 410, or an answer that is some other page), the saved copy is read the same way and the story is
-/// marked as recovered (`Article.archivedCopyURL`). Nothing is ever dated by its copy.
+/// marked as recovered (`Article.archivedCopyURL`). While the site rests (`SiteGate`) the copy is read
+/// instead, and nothing is said about the story being gone. Nothing is ever dated by its copy.
 ///
 /// The number of pages opened is small and fixed: this completes a day, it does not crawl the site.
 public actor ProTVRecovery {
@@ -42,25 +43,41 @@ public actor ProTVRecovery {
         self.wayback = wayback
     }
 
-    public static let liveWayback: @Sendable (URL) async throws -> Data = {
-        try await HTTPClient(timeout: 25).getData($0, headers: ["User-Agent": WaybackCatalog.userAgent])
+    public static let liveWayback: @Sendable (URL) async throws -> Data = { try await WaybackCatalog.Client().data(from: $0) }
+
+    /// Copies of one page of the site as it was around each of these days, one after another. When the
+    /// archive does not answer it is left alone for a while.
+    func copies(of page: URL, around days: [CalendarDay], now: Date, onCopy: @Sendable (_ html: String) async -> Void) async {
+        for day in days where !Task.isCancelled && now >= pausedUntil {
+            do {
+                let copy = WaybackService.rawSnapshotURL(timestamp: WaybackCatalog.timestamp(DateArchiveProvider.noon(of: day)), original: page)
+                await onCopy(String(decoding: try await wayback(copy), as: UTF8.self))
+            } catch {
+                // The page was never saved.
+                if HTTPClient.isGone(error) { return }
+                if !Task.isCancelled { pausedUntil = now.addingTimeInterval(Self.pause) }
+            }
+        }
     }
 
     /// - Parameters:
+    ///   - words: only addresses with all these words, newest copies first; without them the ones saved first.
     ///   - known: ids that are already on the list, or whose date is known to be another.
     ///   - limit: most pages opened.
-    public func recover(from first: CalendarDay, to last: CalendarDay, known: @Sendable ([String]) async -> Set<String>, limit: Int, now: Date = .now,
+    public func recover(from first: CalendarDay, to last: CalendarDay, words: [String] = [], known: @Sendable ([String]) async -> Set<String>, limit: Int, now: Date = .now,
                         onStory: @escaping @Sendable (Article) async -> Void) async -> Report {
         var report = Report()
         guard limit > 0, now >= pausedUntil,
-              let list = WaybackCatalog.url(domain: "stirileprotv.ro", from: first, days: DateArchiveProvider.daysBetween(first, last) + Self.window) else { return report }
+              let list = WaybackCatalog.url(domain: "stirileprotv.ro", from: first, days: DateArchiveProvider.daysBetween(first, last) + Self.window, words: words)
+        else { return report }
         guard let data = try? await wayback(list), let captures = WaybackCatalog.captures(data, source: .protv)?.captures else {
             if !Task.isCancelled { pausedUntil = now.addingTimeInterval(Self.pause) }
             return report
         }
         report.isAnswered = true
         let skipped = await known(captures.map { URLCanonicalizer.canonical($0.url) })
-        let candidates = captures.filter { !skipped.contains(URLCanonicalizer.canonical($0.url)) }.sorted { $0.timestamp < $1.timestamp }
+        let candidates = captures.filter { !skipped.contains(URLCanonicalizer.canonical($0.url)) }
+            .sorted { words.isEmpty ? $0.timestamp < $1.timestamp : $0.timestamp > $1.timestamp }
         report.candidates = candidates.count
         let pages = pages, wayback = wayback
         await withTaskGroup(of: Article?.self) { group in
@@ -103,6 +120,7 @@ public actor ProTVRecovery {
 
     @concurrent static func look(at capture: WaybackCatalog.Capture, from first: CalendarDay, to last: CalendarDay, pages: any HTTPFetching,
                                  wayback: @Sendable (URL) async throws -> Data) async -> Look {
+        var isResting = false
         do {
             let html = String(decoding: try await pages.data(from: capture.url), as: UTF8.self)
             // The site may file it under another address by now; the lists use that one.
@@ -111,12 +129,16 @@ public actor ProTVRecovery {
             }
         } catch let error where HTTPClient.isGone(error) {
             // Gone from the site.
+        } catch HTTPClient.HTTPError.paused {
+            // Not gone, only out of reach for now: its copy says the same.
+            isResting = true
         } catch {
             return .unanswered
         }
         guard !Task.isCancelled else { return .unanswered }
-        guard let data = try? await wayback(capture.copyURL) else { return Task.isCancelled ? .unanswered : .gone }
-        return article(html: String(decoding: data, as: UTF8.self), url: capture.url, capture: capture, from: first, to: last, isCopy: true).map(Look.story) ?? .gone
+        guard let data = try? await wayback(capture.copyURL) else { return Task.isCancelled || isResting ? .unanswered : .gone }
+        return article(html: String(decoding: data, as: UTF8.self), url: capture.url, capture: capture, from: first, to: last, isCopy: !isResting).map(Look.story)
+            ?? (isResting ? .unanswered : .gone)
     }
 
     /// An address the site's month file names and its list does not: see `ProTVArchive.settle`.

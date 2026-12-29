@@ -178,7 +178,7 @@ public actor ImagePipeline {
     }
 
     private func run(_ url: URL) async {
-        let host = DownloadQueue.host(url)
+        let host = SourceCircuitBreaker.key(url)
         do {
             if await SiteGate.shared.isBlocked(url) { throw HTTPClient.HTTPError.browserCheck }
             if let until = await breaker.blockedUntil(host) { throw CircuitOpenError(retryAt: until) }
@@ -209,7 +209,7 @@ public actor ImagePipeline {
         switch failure {
         case nil: failures.remove(url)
         case .permanent?: failures.insert(url, permanent: true)
-        case .transient?, .browserCheck?: failures.insert(url, permanent: false)
+        case .transient?, .browserCheck?, .paused?: failures.insert(url, permanent: false)
         case .cancelled?, .offline?: break
         }
         answerWaiters(url, with: data)

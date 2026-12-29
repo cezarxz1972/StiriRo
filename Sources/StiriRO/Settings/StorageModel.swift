@@ -73,7 +73,7 @@ final class StorageModel {
                 clear: { await StorageModel.clearWebKitCaches() }
             ),
             cacheRoot: URL.cachesDirectory.appending(path: "StiriRO", directoryHint: .isDirectory),
-            keepInCacheRoot: ["Images", "Sitemaps"]
+            keepInCacheRoot: CacheMaintenanceService.keptFolders
         )
     }
 

@@ -59,7 +59,8 @@ public actor ProTVTimeline {
     public init(client: any HTTPFetching) { self.client = client }
 
     public static func url(page: Int) -> URL? {
-        URL(string: "\(ProTVArchiveService.base)/\(path)/" + (page > 1 ? "?page=\(page)" : ""))
+        // The first one too says its number: the address without one belongs to the news (`ProTVEndpointClass`).
+        URL(string: "\(ProTVArchiveService.base)/\(path)/?page=\(max(1, page))")
     }
 
     // MARK: Where a day is

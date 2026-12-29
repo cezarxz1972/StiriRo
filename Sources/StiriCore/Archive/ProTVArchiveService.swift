@@ -81,6 +81,9 @@ public enum ProTVArchiveService {
     /// no byline to look for on its page.
     static let firstSignedDay = CalendarDay.literal(2020, 11, 1)
 
+    /// A period of which no story carries a reporter's name.
+    public static func isUnsigned(_ period: ArchiveDateFilter) -> Bool { period.end.map { $0 <= firstSignedDay.start } ?? false }
+
     static func isUnsigned(_ article: Article) -> Bool {
         article.source == .protv && article.hasVerifiedDate && article.publishedAt < firstSignedDay.start
     }
@@ -152,6 +155,8 @@ public enum ProTVArchiveService {
     struct Topics: Sendable, Equatable {
         /// Topics that carry every word, whatever the order ("basescu" → `traian-basescu`).
         var whole: [String] = []
+        /// How many of them, the first ones, are named after a year searched.
+        var ofTheYears = 0
         /// false when the site lists no topic with every word, and `whole` is only a guess.
         var isListed = true
         /// Topics made only of some of the words ("accident brasov" → `accident`, `brasov`): their
@@ -159,20 +164,29 @@ public enum ProTVArchiveService {
         var partial: [String] = []
     }
 
-    static func topics(in known: [String], words: [String]) -> Topics {
+    /// - Parameter years: those searched, when a period is chosen: a topic named after one of them
+    ///   comes first ("alegeri-2014"), one named after another year not at all.
+    static func topics(in known: [String], words: [String], years: ClosedRange<Int>? = nil) -> Topics {
         guard !words.isEmpty else { return Topics() }
         let wanted = Set(words)
-        var whole: [String] = [], partial: [(slug: String, parts: Int)] = []
+        var whole: [String] = [], ofTheYears: [String] = [], partial: [(slug: String, parts: Int)] = []
         for slug in known {
             let parts = slug.split(separator: "-").map(String.init)
             if words.allSatisfy({ word in parts.contains { $0 == word || (word.count >= 5 && $0.hasPrefix(word)) } }) {
-                whole.append(slug)
+                let named = parts.filter { $0.count == 4 && !wanted.contains($0) }.compactMap { Int($0) }.filter { (1990...2099).contains($0) }
+                if let years, !named.isEmpty {
+                    if named.contains(where: years.contains) { ofTheYears.append(slug) }
+                } else {
+                    whole.append(slug)
+                }
             } else if parts.allSatisfy({ $0.count >= 3 && wanted.contains($0) }) {
                 partial.append((slug, parts.count))
             }
         }
+        ofTheYears = Array(ofTheYears.prefix(2))
+        whole = ofTheYears + whole
         partial.sort { (-$0.parts, $0.slug) < (-$1.parts, $1.slug) }
-        return Topics(whole: Array(whole.prefix(3)), isListed: !whole.isEmpty, partial: partial.prefix(2).map(\.slug))
+        return Topics(whole: Array(whole.prefix(3)), ofTheYears: ofTheYears.count, isListed: !whole.isEmpty, partial: partial.prefix(2).map(\.slug))
     }
 
     /// Slugs of `/stiri-despre/<slug>/` addresses in the topic list.

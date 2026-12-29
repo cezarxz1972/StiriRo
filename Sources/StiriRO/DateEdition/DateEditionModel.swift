@@ -138,7 +138,7 @@ final class DateEditionModel {
             mustRetryFailed = true
             return
         }
-        for (source, status) in statuses where status.isFailure && !stopped.contains(source) { retry(source) }
+        for (source, status) in statuses where status.isFailure && !stopped.contains(source) { retry(source, isAsked: false) }
     }
 
     // MARK: Choosing a day
@@ -298,13 +298,16 @@ final class DateEditionModel {
     }
 
     /// "Reîncearcă" for one outlet.
-    func retry(_ source: NewsSource) {
+    /// - Parameter isAsked: the person pressed it; false when the connection came back.
+    func retry(_ source: NewsSource, isAsked: Bool = true) {
         guard let day else { return }
         let generation = generation
         statuses[source] = .loading
         stopped.remove(source)
         retryTasks[source]?.cancel()
         retryTasks[source] = Task { [weak self, archive, store] in
+            // The person asks now: a pause of the site is no reason to wait.
+            if isAsked, source == .protv { await SiteGate.shared.resetArchiveCooldowns() }
             let result = await archive.articles(on: day, sources: [source], isFresh: true) { [weak self] update in
                 // What a stopped outlet still says ("nu a răspuns") is not news.
                 guard !Task.isCancelled else { return }

@@ -30,6 +30,10 @@ public struct SourceHarvestStatus: Sendable, Equatable {
     public var cursor = ArchiveCursor()
     /// What is being read now ("pagina 4", "arhiva mar – iun 2022").
     public var note: String?
+    /// The outlet's own lists rest until then (`ArchiveStep.limitedUntil`): what was found came from
+    /// elsewhere, and the rest can be read afterwards. A fixed moment, which nothing asked for
+    /// meanwhile moves.
+    public var limitedUntil: Date?
 
     public init() {}
 
@@ -87,19 +91,20 @@ public struct ArchiveHarvestLedger: Sendable {
         let page = statuses[source]?.nextPage ?? 1
         statuses[source, default: SourceHarvestStatus()].cursor = step.cursor
         statuses[source]?.note = step.note
+        statuses[source]?.limitedUntil = step.limitedUntil
         guard let articles = step.articles, step.didRead else {
             statuses[source]?.state = step.state
             return []
         }
-        return add(articles, from: source, state: step.state, nextPage: page + 1)
+        return add(articles, from: source, state: step.state, nextPage: step.isFree ? page : page + 1, isPage: !step.isFree)
     }
 
-    private mutating func add(_ articles: [Article], from source: NewsSource, state: SourceHarvestState, nextPage: Int) -> [Article] {
+    private mutating func add(_ articles: [Article], from source: NewsSource, state: SourceHarvestState, nextPage: Int, isPage: Bool = true) -> [Article] {
         var status = statuses[source] ?? SourceHarvestStatus()
         var known = seen[source] ?? []
         let fresh = articles.filter { known.insert($0.id).inserted }
         seen[source] = known
-        status.pagesFetched += 1
+        if isPage { status.pagesFetched += 1 }
         status.resultCount += fresh.count
         status.nextPage = nextPage
         status.state = state
@@ -114,14 +119,6 @@ public struct ArchiveHarvestLedger: Sendable {
 extension ArchiveSearchService {
     /// Shown next to an outlet that did not answer in time or asked us to slow down.
     static let noAnswer = "Sursa nu a răspuns (timp depășit sau limită de cereri)"
-    /// Steps of a deep reading that may use a site's whole allowance.
-    static let firstSteps = 3
-    /// Pages that must be free before looking for where a period begins.
-    static let seekRoom = ArchivePageSeeker.maxProbes
-    /// Set for a search: a site's pages are read only while they are free. It never sits counting
-    /// down to the next one, whatever was typed; what needs no page is still read.
-    @TaskLocal static var neverWaits = false
-
     /// Reads every outlet's archive concurrently (pages in order within an outlet), reporting each
     /// page through `onUpdate` as it lands. An outlet stops early once it runs out; cancelling the
     /// calling task stops everything in flight. Returns the final ledger.
@@ -145,38 +142,29 @@ extension ArchiveSearchService {
         let finished = await withTaskGroup(of: (NewsSource, ArchiveHarvestLedger).self) { group in
             for source in targets {
                 group.addTask {
-                    var local = start
-                    for count in 1...maxPages {
-                        if Task.isCancelled { break }
-                        let current = local
-                        // The first pages of a deep reading are what was asked for; the long rest
-                        // leaves room for the next search.
-                        let leftFree = deep && count > Self.firstSteps ? PacedFetcher.keptForSearches : 0
-                        var step = await PacedFetcher.$leftFree.withValue(leftFree) {
-                            await PacedFetcher.$onWait.withValue({ _, until in
-                                var status = current.status(source)
-                                status.state = .loading
-                                // What was being read stays said, so a long reading is seen to move on.
-                                status.note = [ArchiveProgress.waiting(until: until), current.status(source).note.map { "până acum \($0)" }]
-                                    .compactMap { $0 }.joined(separator: " · ")
-                                await onUpdate(ArchiveHarvestUpdate(source: source, articles: [], status: status))
-                            }) {
-                                await Self.$neverWaits.withValue(true) {
-                                    await self.step(source: source, query: query, cursor: current.status(source).cursor, deep: deep, hints: hints)
-                                }
+                    var local = start, pages = 0
+                    while pages < maxPages, !Task.isCancelled {
+                        // A search with nothing to show yet is what the person waits for. Whatever makes
+                        // it more complete leaves pages of stirileprotv.ro for the next search.
+                        let urgency: ProTVRequestPacer.Urgency = pages == 0 ? .first : local.status(source).resultCount == 0 ? .search : .further
+                        @Sendable func read(from cursor: ArchiveCursor) async -> ArchiveStep {
+                            await ProTVRequestPacer.$urgency.withValue(urgency) {
+                                await self.step(source: source, query: query, cursor: cursor, deep: deep, hints: hints)
                             }
                         }
-                        // One slow answer does not end a long reading.
-                        if step.state == .failed(Self.noAnswer), count > 1, !Task.isCancelled {
+                        var step = await read(from: local.status(source).cursor)
+                        // One slow answer does not end a long reading. Where an outlet has several ways
+                        // in, the second try takes the next one.
+                        if step.state == .failed(Self.noAnswer), pages > 0 || source == .protv, !Task.isCancelled {
                             try? await Task.sleep(for: .seconds(2))
-                            step = await Self.$neverWaits.withValue(true) { [local] in
-                                await self.step(source: source, query: query, cursor: local.status(source).cursor, deep: deep, hints: hints)
-                            }
+                            step = await read(from: step.cursor)
                         }
                         if Task.isCancelled { break }
+                        // What was on this Mac already is no page.
+                        if !step.isFree { pages += 1 }
                         let fresh = local.record(source, step: step)
                         var status = local.status(source)
-                        let more = status.state == .hasMore && step.didRead && count < maxPages
+                        let more = status.state == .hasMore && step.didRead && pages < maxPages
                         if more { status.state = .loading }
                         await onUpdate(ArchiveHarvestUpdate(source: source, articles: fresh, status: status))
                         guard more else { break }

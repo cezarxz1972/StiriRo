@@ -105,13 +105,20 @@ public enum ArchiveProgress {
         return parts.joined(separator: " · ")
     }
 
-    /// "restul arhivei după 05:53, cu „Încarcă articole mai vechi”"
-    static func paused(until date: Date) -> String { "\(pausedText)\(time(date)), cu „Încarcă articole mai vechi”" }
-    public static let pausedText = "restul arhivei după "
+    /// "~45s", rounded up to five seconds; "~3 min" for a longer pause the site itself asked for.
+    static func soon(_ date: Date, now: Date = .now) -> String {
+        let left = max(1, date.timeIntervalSince(now))
+        return left > 120 ? "~\(Int((left / 60).rounded(.up))) min" : "~\(Int((left / 5).rounded(.up)) * 5)s"
+    }
 
-    /// "limită de pagini, ca site-ul să nu blocheze aplicația: continuă la 05:53"
-    static func waiting(until date: Date) -> String { waitingText + time(date) }
-    static let waitingText = "limită de pagini, ca site-ul să nu blocheze aplicația: continuă la "
+    /// Why a list of stirileprotv.ro is not read right now: "pauză scurtă cerută de site, revine în ~45s".
+    static func pausedPages(until date: Date, now: Date = .now) -> String { "pauză scurtă cerută de site, revine în \(soon(date, now: now))" }
+
+    /// Above the results while the live lists of Știrile ProTV rest: what is shown comes from
+    /// elsewhere, and the rest is on its way.
+    public static func withoutLivePages(until date: Date, now: Date = .now) -> String {
+        "Rezultate din arhiva locală & sitemap-uri Pro TV · " + (date > now ? "paginarea live revine în \(soon(date, now: now))" : "paginarea live poate continua")
+    }
 
     /// The first full minute after a moment: "05:53".
     static func time(_ date: Date) -> String {

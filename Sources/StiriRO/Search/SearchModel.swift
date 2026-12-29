@@ -64,11 +64,18 @@ final class SearchModel {
     /// Local index page size (LIMIT/OFFSET in SQLite; never the whole index in memory).
     private static let localPageSize = 200
     /// Rows hydrated as soon as results land; the rest follow as they scroll into view.
-    private static let hydrationDepth = 50
+    private static let hydrationDepth = 10
+    /// Pages read together, at most.
+    private static let hydrationBatch = 10
     /// Pages read per search only to find out whether a hidden story belongs in it, and how many
     /// more each "Încarcă articole mai vechi" allows.
     private static let undecidedBudget = 120
     private static let undecidedStep = 60
+    /// The same where pages are rationed (stirileprotv.ro): the rest wait for "Încarcă articole mai vechi".
+    private static let rationedBudget = 16
+    private static let rationedStep = 8
+    /// How often in one search the lists of Știrile ProTV are gone on with by themselves after a pause.
+    private static let maxContinuations = 3
     /// A name searched in one month: every story of it is read (about 2 s each, so hours).
     private static let creditBudget = 6000
     private var readsCredits: Bool { query.mode == .author && !query.isBrowsing && query.period.isAboutAMonth }
@@ -102,6 +109,10 @@ final class SearchModel {
     @ObservationIgnored private var readIDs: Set<String> = []
     @ObservationIgnored private var appeared: [Article] = []
     @ObservationIgnored private var undecidedLeft = SearchModel.undecidedBudget
+    @ObservationIgnored private var rationedLeft = SearchModel.rationedBudget
+    /// Goes on with the lists of Știrile ProTV once their pause is over.
+    @ObservationIgnored private var continuation: Task<Void, Never>?
+    @ObservationIgnored private var continuations = 0
     /// Hits whose page proved they do not mention the query, and those it confirmed.
     @ObservationIgnored private var evictedIDs: Set<String> = []
     @ObservationIgnored private var confirmedIDs: Set<String> = []
@@ -154,17 +165,30 @@ final class SearchModel {
     var totalAcrossSources: Int { outcome.totalAcrossSources }
     var countsBySource: [NewsSource: Int] { outcome.counts }
     /// Hidden stories whose own page is still being read ("se verifică").
-    var undecidedCount: Int { undecidedLeft > 0 || !hydratingIDs.isEmpty ? outcome.undecided.count { !readIDs.contains($0.id) } : 0 }
+    var undecidedCount: Int {
+        guard undecidedLeft > 0 || !hydratingIDs.isEmpty else { return 0 }
+        return outcome.undecided.count { !readIDs.contains($0.id) && (rationedLeft > 0 || hydratingIDs.contains($0.id) || !PacedFetcher.isSlow($0.url)) }
+    }
 
     /// "Cercetare profundă": what the user chose, else on for journalists and past periods, at the
     /// outlets where it costs only time.
     var isResearchOn: Bool { targets.contains(where: researches) }
 
-    /// Whether this outlet is read in depth. Știrile ProTV gives only a few dozen pages in a few
-    /// minutes, and one deep reading takes them all, so there it is read in depth only on request.
+    /// Whether this outlet is read in depth. The pages of Știrile ProTV are asked for one every few
+    /// seconds, so there it is read in depth only on request.
     private func researches(_ source: NewsSource) -> Bool {
         researchChoice ?? ((query.mode == .author || query.period.isPast()) && !PacedFetcher.isSlow(source.homepageURL))
     }
+
+    /// Until when stirileprotv.ro holds its lists back: what is shown of it comes from this Mac, the
+    /// month files and saved copies. nil when its lists are read as usual.
+    var livePagesPausedUntil: Date? {
+        guard dateQuery == nil, targets.contains(.protv), let status = sourceProgress[.protv], status.state != .loading else { return nil }
+        return status.limitedUntil
+    }
+
+    /// A reporter's stories were looked for in years from which Știrile ProTV signed none.
+    var isBeforeBylines: Bool { query.mode == .author && query.activeSources.contains(.protv) && ProTVArchiveService.isUnsigned(query.period) }
 
     /// "Cercetare profundă Știrile ProTV · pagina 4 · 64 știri (28 video)"
     var progressLine: String {
@@ -333,10 +357,14 @@ final class SearchModel {
         hydrationTask?.cancel()
         hydrationTask = nil
         postponed.clear()
+        continuation?.cancel()
+        continuation = nil
+        continuations = 0
         queuedIDs = []
         readIDs = []
         appeared = []
         undecidedLeft = readsCredits ? Self.creditBudget : Self.undecidedBudget
+        rationedLeft = readsCredits ? Self.creditBudget : Self.rationedBudget
         evictedIDs = []
         confirmedIDs = []
         pool = [:]
@@ -452,6 +480,10 @@ final class SearchModel {
             return
         }
         if purpose == .research { researched.formUnion(sources) }
+        if sources.contains(.protv) {
+            continuation?.cancel()
+            continuation = nil
+        }
         // A whole month takes one step per section before the other routes get theirs.
         let pages = readsCredits ? max(pages, 12) : pages
         for source in sources {
@@ -514,8 +546,37 @@ final class SearchModel {
             return
         }
         continueResearch()
+        continueAfterPause()
         recompute()
         updateActivity()
+    }
+
+    /// The site's lists rest for a moment: they are gone on with once, when that is over. A single
+    /// task that sleeps until then, and none while no window can be seen.
+    private func continueAfterPause() {
+        guard continuation == nil, continuations < Self.maxContinuations, !isHidden, !isSuspended,
+              !runs.values.contains(where: { $0.sources.contains(.protv) }), let until = livePagesPausedUntil else { return }
+        let generation = generation
+        continuation = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(1, until.timeIntervalSinceNow + 1)), tolerance: .seconds(2))
+            guard !Task.isCancelled, let self, generation == self.generation else { return }
+            self.continuation = nil
+            self.continuations += 1
+            self.readAgain(.protv)
+        }
+    }
+
+    /// "Reîncearcă live": the person asks for the site's lists now, whatever pause they are in.
+    func retryLive() {
+        continuation?.cancel()
+        continuation = nil
+        continuations = 0
+        let generation = generation
+        Task { [weak self] in
+            await SiteGate.shared.resetArchiveCooldowns()
+            guard let self, generation == self.generation else { return }
+            self.readAgain(.protv)
+        }
     }
 
     /// Reads in depth every wanted outlet that was not yet.
@@ -559,6 +620,9 @@ final class SearchModel {
         if isResearchOn { researchChoice = false }
         for task in dayRetries.values { task.cancel() }
         dayRetries = [:]
+        continuation?.cancel()
+        continuation = nil
+        continuations = Self.maxContinuations
         mustRetryFailed = false
         for source in NewsSource.allCases where sourceStatuses[source] == .loading {
             stoppedDays.insert(source)
@@ -572,11 +636,18 @@ final class SearchModel {
     /// "Reîncearcă" on one outlet: the page that failed, then onwards.
     func retry(_ source: NewsSource) {
         if dateQuery != nil {
-            retryDay(source)
+            retryDay(source, isAsked: true)
+        } else if source == .protv {
+            retryLive()
         } else {
-            let isDeep = researches(source)
-            run([source], pages: isDeep ? Self.deepPages : Self.quickPages, isDeep: isDeep, purpose: isDeep ? .research : .search)
+            readAgain(source)
         }
+    }
+
+    /// One outlet from where it stopped, at the depth of this search.
+    private func readAgain(_ source: NewsSource) {
+        let isDeep = researches(source)
+        run([source], pages: isDeep ? Self.deepPages : Self.quickPages, isDeep: isDeep, purpose: isDeep ? .research : .search)
     }
 
     /// "Încarcă articole mai vechi": the next local matches plus the next pages of every wanted
@@ -589,6 +660,7 @@ final class SearchModel {
             return
         }
         undecidedLeft += readsCredits ? Self.creditBudget : Self.undecidedStep
+        rationedLeft += readsCredits ? Self.creditBudget : Self.rationedStep
         if localHasMore, let store {
             localHasMore = false
             let query = everyOutlet, generation = generation, offset = localOffset
@@ -674,7 +746,8 @@ final class SearchModel {
         recompute()
     }
 
-    private func retryDay(_ source: NewsSource) {
+    /// - Parameter isAsked: the person pressed "Reîncearcă", so a pause of the site is no reason to wait.
+    private func retryDay(_ source: NewsSource, isAsked: Bool = false) {
         guard let date = dateQuery else { return }
         let generation = generation
         sourceStatuses[source] = .loading
@@ -682,6 +755,7 @@ final class SearchModel {
         dayRetries[source]?.cancel()
         dayRetries[source] = Task { [weak self, store, dateService, hydrator] in
             await hydrator.reset()
+            if isAsked, source == .protv { await SiteGate.shared.resetArchiveCooldowns() }
             let result = await dateService.articles(on: date.day, sources: [source], isFresh: true) { [weak self] update in
                 // What a stopped outlet still says ("nu a răspuns") is not news.
                 guard !Task.isCancelled else { return }
@@ -703,6 +777,8 @@ final class SearchModel {
     /// search, so it goes on).
     func windowsHidden() {
         isHidden = true
+        continuation?.cancel()
+        continuation = nil
         guard !readsCredits else { return }
         stopHydration()
     }
@@ -710,6 +786,7 @@ final class SearchModel {
     func windowsShown() {
         guard isHidden else { return }
         isHidden = false
+        continueAfterPause()
         hydrate()
     }
 
@@ -735,6 +812,8 @@ final class SearchModel {
         isStarting = false
         for task in dayRetries.values { task.cancel() }
         dayRetries = [:]
+        continuation?.cancel()
+        continuation = nil
         pausedRuns += runs.values.map { Run(sources: $0.sources, pages: $0.pages, isDeep: $0.isDeep, purpose: $0.purpose) }
         stopRuns()
         stopHydration()
@@ -753,6 +832,7 @@ final class SearchModel {
         } else {
             for run in paused { self.run(run.sources, pages: run.pages, isDeep: run.isDeep, purpose: run.purpose) }
         }
+        continueAfterPause()
         updateActivity()
         hydrate()
     }
@@ -766,7 +846,7 @@ final class SearchModel {
     func connectionReturned() {
         guard !isSuspended, !query.isEmpty else { return }
         guard dateQuery != nil else {
-            for source in targets where ledger.status(source).state.isFailed { retry(source) }
+            for source in targets where ledger.status(source).state.isFailed { readAgain(source) }
             return
         }
         guard task == nil else {
@@ -801,15 +881,20 @@ final class SearchModel {
 
     /// Rows just scrolled to, then the first rows, then hidden stories only their page can place.
     private func nextHydrationBatch() -> [Article] {
-        let shown = results.prefix(Self.hydrationDepth).filter(needsPage)
         var batch: [Article] = [], ids = Set<String>()
-        for article in appeared + shown where needsPage(article) && ids.insert(article.id).inserted { batch.append(article) }
-        appeared = []
-        batch = Array(batch.prefix(Self.hydrationDepth))
-        for article in outcome.undecided where batch.count < 24 && undecidedLeft > 0 {
-            guard !queuedIDs.contains(article.id), ids.insert(article.id).inserted else { continue }
+        for article in appeared + results.prefix(Self.hydrationDepth) where batch.count < Self.hydrationBatch {
+            if needsPage(article), ids.insert(article.id).inserted { batch.append(article) }
+        }
+        // The rest of them come next.
+        appeared.removeAll { ids.contains($0.id) || !needsPage($0) }
+        for article in outcome.undecided where batch.count < Self.hydrationBatch && undecidedLeft > 0 {
+            guard !queuedIDs.contains(article.id), !ids.contains(article.id) else { continue }
+            let isRationed = PacedFetcher.isSlow(article.url)
+            if isRationed, rationedLeft <= 0 { continue }
+            ids.insert(article.id)
             batch.append(article)
             undecidedLeft -= 1
+            if isRationed { rationedLeft -= 1 }
         }
         queuedIDs.formUnion(ids)
         return batch
@@ -848,7 +933,8 @@ final class SearchModel {
                 self.postponed.add(batch.filter { unread.postponed.contains($0.id) && !hidden.contains($0.id) })
                 self.recompute()
                 // Nothing loads any more (offline, or the site wants a pause): no point in going on.
-                if unread.all.count == batch.count || !hidden.isEmpty { self.undecidedLeft = 0 }
+                if unread.all.count == batch.count { self.undecidedLeft = 0 }
+                if !hidden.isEmpty { self.rationedLeft = 0 }
             }
         }
     }

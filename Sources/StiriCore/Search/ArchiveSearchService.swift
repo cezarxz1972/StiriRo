@@ -17,14 +17,21 @@ public struct ArchiveHints: Sendable {
 public actor ArchiveSearchService {
     let client: any HTTPFetching
     let sitemaps: SitemapDiskCache
+    /// Everything NewsRo has seen, and the journalists' pages it knows; nil in most tests.
+    let store: ArticleStore?
+    /// The Wayback Machine, for when the site itself is resting.
+    let recovery: ProTVRecovery?
     let perSourceTimeout: Duration
     let health: SourceHealthTracker
-    /// Plans of the searches in progress (looking up an author costs a request or two).
-    var plans: [(key: PlanKey, plan: ArchivePlan)] = []
+    /// Plans of the searches in progress (looking up an author costs a request or two), and until
+    /// when they hold.
+    var plans: [(key: PlanKey, plan: ArchivePlan, until: Date)] = []
     /// Pages read while looking for where a period starts, so they are not requested twice.
     var recentPages: [(url: URL, page: LoadedPage)] = []
     /// Observator's numbered sitemaps as volumes, newest first.
     var observatorVolumes: [SitemapVolume]?
+    /// When ProTV's list of journalists was last kept in the index.
+    var authorListKeptAt: Date?
 
     struct PlanKey: Hashable {
         var source: NewsSource
@@ -36,9 +43,14 @@ public actor ArchiveSearchService {
     }
 
     /// 10 s per request; a page may try a secondary route, so it gets a little more in all.
-    public init(client: any HTTPFetching = HTTPClient(timeout: 10), sitemaps: SitemapDiskCache? = nil,
-                perSourceTimeout: Duration = .seconds(14), health: SourceHealthTracker = .shared) {
+    /// - Parameters:
+    ///   - store: answers for Știrile ProTV while its site rests, and remembers its journalists.
+    ///   - recovery: the saved copies of the same site; nil leaves them out.
+    public init(client: any HTTPFetching = HTTPClient(timeout: 10), sitemaps: SitemapDiskCache? = nil, store: ArticleStore? = nil,
+                recovery: ProTVRecovery? = nil, perSourceTimeout: Duration = .seconds(14), health: SourceHealthTracker = .shared) {
         self.client = client
+        self.store = store
+        self.recovery = recovery
         self.sitemaps = sitemaps ?? SitemapDiskCache(directory: nil, client: client)
         self.health = health
         self.perSourceTimeout = perSourceTimeout

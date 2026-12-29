@@ -124,9 +124,7 @@ public actor DateArchiveService {
                         return (source, known, status, [])
                     }
                     let box = PartialArticles(day: day, source: source, onUpdate: onUpdate)
-                    let note = await PacedFetcher.$onWait.withValue({ _, until in await box.add([], note: ArchiveProgress.waiting(until: until)) }) {
-                        await withTimeout(self.timeout(for: source)) { await self.fetch(source, day: day, now: now, into: box) }
-                    }
+                    let note = await withTimeout(self.timeout(for: source)) { await self.fetch(source, day: day, now: now, into: box) }
                     let articles = await box.articles, dropped = await box.dropped
                     var status: SourceArchiveStatus
                     switch note {
@@ -136,7 +134,7 @@ public actor DateArchiveService {
                     case .some(.some(let explained)):
                         status = articles.isEmpty ? explained : (explained == .failed ? .partial(articles.count) : .found(articles.count))
                     }
-                    if status.isFailure, let reason = await self.client.refusal(for: source.homepageURL) { status = .refused(reason, found: articles.count) }
+                    if status.isFailure, let reason = await self.client.refusal(for: Self.archivePage(of: source)) { status = .refused(reason, found: articles.count) }
                     await onUpdate?(DateArchiveUpdate(source: source, articles: articles, status: status, dropped: dropped))
                     if let store, !articles.isEmpty {
                         await store.storeDayArchive(articles)
@@ -168,6 +166,12 @@ public actor DateArchiveService {
         case .agerpres, .observator, .kanald: perSourceTimeout * 6
         default: perSourceTimeout
         }
+    }
+
+    /// A page of the kind a day is read from: the news of stirileprotv.ro stay open while its
+    /// archive rests.
+    private static func archivePage(of source: NewsSource) -> URL {
+        source == .protv ? ProTVTimeline.url(page: 2) ?? source.homepageURL : source.homepageURL
     }
 
     /// nil = finished normally; a status explains an empty (or failed) answer.

@@ -2,11 +2,22 @@ import Foundation
 
 /// The Wayback Machine's list of the addresses it saved from a site (its CDX server): finds stories
 /// that the outlet's own lists no longer show.
-enum WaybackCatalog {
+public enum WaybackCatalog {
     /// The archive asks automated clients to say who they are.
     static let userAgent = "NewsRo/1.0 (macOS; personal news archive)"
     /// Addresses per request.
     static let pageSize = 5000
+
+    /// Asks web.archive.org, which takes its time, under NewsRo's own name.
+    public struct Client: HTTPFetching {
+        private let client = HTTPClient(timeout: 25)
+
+        public init() {}
+
+        public func get(_ url: URL, validators: HTTPValidators?, policy: HTTPClient.FetchPolicy) async throws -> HTTPClient.Response {
+            .data(try await client.getData(url, headers: ["User-Agent": WaybackCatalog.userAgent]), HTTPValidators())
+        }
+    }
 
     struct Page: Sendable, Equatable {
         var stories: [TitleArchive.Story]
@@ -36,10 +47,12 @@ enum WaybackCatalog {
 
     /// Stories saved from a day on, for `days` days, on any host of the site. Few of them are from
     /// that day: only the page itself says when it was published.
-    static func url(domain: String, from day: CalendarDay, days: Int, limit: Int = 3000) -> URL? {
+    /// - Parameter words: folded words the address must have (it is the headline without diacritics).
+    static func url(domain: String, from day: CalendarDay, days: Int, words: [String] = [], limit: Int = 3000) -> URL? {
         func stamp(_ day: CalendarDay) -> String { String(format: "%04d%02d%02d", day.year, day.month, day.day) }
+        let filters = words.prefix(3).map { "&filter=original:.*\(WaybackService.percentEncoded($0)).*" }.joined()
         return URL(string: "https://web.archive.org/cdx/search/cdx?url=\(domain)&matchType=domain&from=\(stamp(day))&to=\(stamp(day.adding(days: max(0, days - 1))))"
-            + "&fl=original,timestamp&collapse=urlkey&filter=statuscode:200&filter=mimetype:text/html&filter=original:.*%5C.html.*&limit=\(limit)")
+            + "&fl=original,timestamp&collapse=urlkey&filter=statuscode:200&filter=mimetype:text/html&filter=original:.*%5C.html.*\(filters)&limit=\(limit)")
     }
 
     /// Pages the archive first saved in one year.

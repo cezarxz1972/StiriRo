@@ -99,7 +99,15 @@ struct SearchResultsView: View {
     /// The most useful next step: widen the search, go a day back, or start over.
     @ViewBuilder
     private func emptyState(_ search: SearchModel) -> some View {
-        if let failed = search.query.sources.first(where: { search.sourceProgress[$0]?.state.isFailed == true }) {
+        if search.livePagesPausedUntil != nil {
+            EmptyState(title: "Listele live Știrile ProTV sunt în pauză", symbol: "clock.arrow.circlepath",
+                       message: "Site-ul a cerut o pauză scurtă. Pe acest Mac, în sitemap-uri și în copiile salvate nu am găsit încă nimic; căutarea continuă singură." + unanswered(search),
+                       actionTitle: "Reîncearcă live", action: search.retryLive)
+        } else if search.isBeforeBylines, search.query.sources == [.protv] {
+            EmptyState(title: "Știrile nu erau semnate", symbol: "person.crop.circle.badge.questionmark",
+                       message: "Știrile ProTV publică numele reporterilor din noiembrie 2020. Pentru anii dinainte, numele se caută în titluri, subiecte și texte.",
+                       actionTitle: "Caută peste tot") { search.setMode(.all) }
+        } else if let failed = search.query.sources.first(where: { search.sourceProgress[$0]?.state.isFailed == true }) {
             EmptyState(title: "\(failed.displayName) nu a răspuns", symbol: "exclamationmark.triangle", message: "Arhiva acestei surse nu a putut fi citită acum.",
                        actionTitle: "Reîncearcă") { search.retry(failed) }
         } else if let parts = ProTVEcosystemRegistry.title(of: search.query.subsites) {
@@ -320,19 +328,7 @@ struct SearchResultsView: View {
         }
     }
 
-    @ViewBuilder
     private func footer(_ search: SearchModel) -> some View {
-        // An outlet that stopped at its page limit says so, instead of counting down.
-        if search.dateQuery == nil {
-            ForEach(search.query.activeSources, id: \.self) { source in
-                if let note = search.sourceProgress[source]?.note, note.hasPrefix(ArchiveProgress.pausedText) {
-                    Label("\(source.displayName): \(note)", systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-        }
         HStack {
             Spacer()
             if search.isLoadingMore {

@@ -104,7 +104,7 @@ struct AuthorPipelineTests {
             let index = Int(url.split(separator: "-")[1]) ?? 0
             return (200, Self.page(author: "Reporter Număr\(String(repeating: "a", count: index % 3 + 1)) Ionescu"))
         }
-        let service = AuthorEnrichmentService(client: stub, store: store, maxConcurrent: 4, batchSize: 8, flushInterval: .milliseconds(50))
+        let service = AuthorEnrichmentService(client: stub, store: store, maxConcurrent: 4, batchSize: 8, flushInterval: .milliseconds(50), gate: .roomy())
         #expect(await service.enqueue(articles, priority: .background) == 43)
         let pending = await service.pendingIDs
         #expect(!pending.contains(articles[0].id) && !pending.contains(articles[1].id))
@@ -125,7 +125,7 @@ struct AuthorPipelineTests {
         // Same session and after a relaunch: nothing is fetched again.
         #expect(await service.enqueue(articles, priority: .visible) == 0)
         let reopened = try ArticleStore(fileURL: url)
-        let relaunched = AuthorEnrichmentService(client: stub, store: reopened)
+        let relaunched = AuthorEnrichmentService(client: stub, store: reopened, gate: .roomy())
         #expect(await relaunched.enqueue(articles, priority: .background) == 0)
         #expect(stub.requestCount == 43)
     }
@@ -134,7 +134,7 @@ struct AuthorPipelineTests {
     func visiblePriority() async throws {
         let (store, _) = try Self.makeStore()
         let articles = (0..<12).map { Self.proTV($0) }
-        let service = AuthorEnrichmentService(client: RouteStub { _ in nil }, store: store)
+        let service = AuthorEnrichmentService(client: RouteStub { _ in nil }, store: store, gate: .roomy())
         await service.enqueue(articles, priority: .background)
         await service.enqueue([articles[11], articles[9]], priority: .visible)
         #expect(Array(await service.pendingIDs.prefix(2)) == [articles[11].id, articles[9].id])
@@ -149,7 +149,7 @@ struct AuthorPipelineTests {
     func failuresRetryLater() async throws {
         let (store, _) = try Self.makeStore()
         let article = Self.proTV(5)
-        let service = AuthorEnrichmentService(client: RouteStub { _ in nil }, store: store)
+        let service = AuthorEnrichmentService(client: RouteStub { _ in nil }, store: store, gate: .roomy())
         await service.enqueue([article], priority: .visible)
         await service.drain { _ in }
         #expect(await store.authorCheckedAt(id: article.id) == nil)

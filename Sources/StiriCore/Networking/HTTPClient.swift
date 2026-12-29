@@ -15,6 +15,9 @@ public struct HTTPClient: Sendable {
         case notHTTP
         /// The site wants a person to pass a check in a browser first (see `SiteGate`).
         case browserCheck
+        /// stirileprotv.ro holds back this kind of page for a moment, whether it was just refused or
+        /// not asked for at all: a pause with an end, not a failure of the outlet.
+        case paused(until: Date)
 
         /// Short reason shown next to the outlet.
         public static let browserCheckReason = "site-ul cere o verificare în browser"
@@ -24,6 +27,7 @@ public struct HTTPClient: Sendable {
             case .status(let code): "Serverul a răspuns cu codul \(code)."
             case .notHTTP: "Răspuns invalid de la server."
             case .browserCheck: "Site-ul cere o verificare în browser."
+            case .paused(let until): "Site-ul a cerut o pauză scurtă: \(ArchiveProgress.pausedPages(until: until))."
             }
         }
     }
@@ -41,11 +45,18 @@ public struct HTTPClient: Sendable {
 
     private let gate: SiteGate
     private let isHurried: Bool
+    /// Answers requests instead of the network (tests).
+    private let transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))?
 
     /// - Parameter isHurried: for what the person has just opened: it does not queue behind pages read ahead.
     public init(timeout: TimeInterval = 15, gate: SiteGate = .shared, isHurried: Bool = false) {
+        self.init(timeout: timeout, gate: gate, isHurried: isHurried, transport: nil)
+    }
+
+    init(timeout: TimeInterval = 15, gate: SiteGate, isHurried: Bool = false, transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))?) {
         self.gate = gate
         self.isHurried = isHurried
+        self.transport = transport
         session = SessionPool.shared.session(timeout: timeout)
     }
 
@@ -146,15 +157,20 @@ public struct HTTPClient: Sendable {
         return request
     }
 
-    /// Every page request goes through the site's gate: none while the site asks for a browser check.
+    /// Every page request goes through the site's gate: none while the site asks for a browser check
+    /// or wants a pause.
     private func send(_ request: URLRequest, to url: URL, forced: Bool = false) async throws -> (Data, HTTPURLResponse) {
-        try await waitForTurn(url, forced: forced)
-        let (data, response) = try await session.data(for: request)
-        return (data, try await checked(response, from: url))
+        let sentAt = try await waitForTurn(url, forced: forced)
+        let (data, response) = if let transport { try await transport(request) } else { try await session.data(for: request) }
+        return (data, try await checked(response, from: url, sentAt: sentAt))
     }
 
-    private func waitForTurn(_ url: URL, forced: Bool = false) async throws {
-        guard await gate.admits(url, forced: forced) else { throw HTTPError.browserCheck }
+    /// Returns when the request leaves.
+    private func waitForTurn(_ url: URL, forced: Bool = false) async throws -> Date {
+        guard await gate.admits(url, forced: forced, isHurried: isHurried) else {
+            // Held back between two pauses too, while a first page finds out whether the site answers again.
+            throw SiteGate.site(of: url) == SiteGate.protvSite ? HTTPError.paused(until: await gate.pausedUntil(url) ?? .now.addingTimeInterval(5)) : HTTPError.browserCheck
+        }
         try Task.checkCancellation()
         let pause = await gate.reserveSlot(url, isHurried: isHurried)
         if pause > 0 {
@@ -165,17 +181,34 @@ public struct HTTPClient: Sendable {
                 throw error
             }
         }
-        await gate.recordRequest(url)
+        if ProTVRequestPacer.held != url, ProTVEndpointClass.isCounted(url) { await gate.protv.pay() }
+        return .now
     }
 
-    private func checked(_ response: URLResponse, from url: URL) async throws -> HTTPURLResponse {
+    private func checked(_ response: URLResponse, from url: URL, sentAt: Date) async throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else { throw HTTPError.notHTTP }
-        if SiteGate.isBrowserCheck(http) {
+        let isCheck = SiteGate.isBrowserCheck(http), isProTV = SiteGate.site(of: url) == SiteGate.protvSite
+        if isProTV, isCheck || http.statusCode == 429 || http.statusCode == 503 {
+            throw HTTPError.paused(until: await gate.recordRefusal(url, retryAfter: Self.retryAfter(http), sentAt: sentAt))
+        }
+        if isCheck {
             await gate.recordBrowserCheck(url, isRateLimit: http.statusCode == 429)
             throw HTTPError.browserCheck
         }
-        if http.statusCode < 400 { await gate.recordAnswer(url) }
+        // A page that is not there is an answer as well.
+        if http.statusCode < 400 || (isProTV && [404, 410].contains(http.statusCode)) { await gate.recordAnswer(url, sentAt: sentAt) }
         return http
+    }
+
+    /// `Retry-After`, in seconds from now: the header holds seconds or a date.
+    static func retryAfter(_ response: HTTPURLResponse, now: Date = .now) -> TimeInterval? {
+        guard let value = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        if let seconds = TimeInterval(value) { return seconds >= 0 ? seconds : nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter.date(from: value).map { max(0, $0.timeIntervalSince(now)) }
     }
 
     public func refusal(for url: URL) async -> String? { await gate.refusal(for: url) }
@@ -216,22 +249,23 @@ public struct HTTPClient: Sendable {
         var request = Self.request(for: url)
         request.setValue("bytes=0-\(max(0, maxBytes - 1))", forHTTPHeaderField: "Range")
         #if canImport(Darwin)
-        try await waitForTurn(url)
-        let (bytes, response) = try await session.bytes(for: request)
-        let http = try await checked(response, from: url)
-        guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
-        var data = Data()
-        data.reserveCapacity(maxBytes)
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count >= maxBytes { break }
+        if transport == nil {
+            let sentAt = try await waitForTurn(url)
+            let (bytes, response) = try await session.bytes(for: request)
+            let http = try await checked(response, from: url, sentAt: sentAt)
+            guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
+            var data = Data()
+            data.reserveCapacity(maxBytes)
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= maxBytes { break }
+            }
+            bytes.task.cancel()
+            return data
         }
-        bytes.task.cancel()
-        return data
-        #else
+        #endif
         let (data, http) = try await send(request, to: url)
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         return data.prefix(maxBytes)
-        #endif
     }
 }
