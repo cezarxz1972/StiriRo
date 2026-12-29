@@ -233,10 +233,17 @@ if launch; then
     shot 17-online
     ui press "Caută în toți anii, din 2008"; sleep 12
     shot 18-toti-anii
+    # Six questions to Google News and one to GDELT with its second try, with their pauses.
     sleep 60
     shot 19-toti-anii-gata
     ui dump > "$REPORT/ui-online.txt" 2>&1
-    check "căutarea în toți anii găsește știri" grep -q "Google News: " "$REPORT/ui-online.txt"
+    check "căutarea în toți anii găsește știri" grep -qE "Google News [1-6]/6" "$REPORT/ui-online.txt"
+    check "căutarea online nu rămâne agățată" sh -c '! grep -q "Căutare online ·" "$1"' _ "$REPORT/ui-online.txt"
+    if grep -q "Încarcă mai vechi" "$REPORT/ui-online.txt"; then
+      ui press "Încarcă mai vechi"; sleep 20
+      shot 20-intervale-mai-vechi
+    fi
+    say "- GDELT prin https: $(curl -sS -m 40 -o /dev/null -w '%{http_code} după %{time_total} s (TLS %{time_appconnect} s)' 'https://api.gdeltproject.org/api/v2/doc/doc?query=guvern%20sourcecountry:romania&mode=artlist&format=json&maxrecords=5&timespan=1week' 2>&1)"
   fi
   # Minimised: the reading stops and the app rests.
   search "guvern buget"; sleep 5

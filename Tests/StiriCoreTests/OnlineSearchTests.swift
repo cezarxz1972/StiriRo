@@ -33,7 +33,7 @@ struct OnlineSearchTests {
         let body: @Sendable (URL) async throws -> Data
         init(_ body: @escaping @Sendable (URL) async throws -> Data = { _ in OnlineSearchTests.sample }) { self.body = body }
         var service: NewsSearchService {
-            NewsSearchService { url in
+            NewsSearchService(pacer: GoogleNewsPacer(scale: 0), retryPause: 0...0) { url in
                 self.requests.withLock { $0.append(url) }
                 return try await self.body(url)
             }
@@ -114,7 +114,7 @@ struct OnlineSearchTests {
         #expect(site.count == 3)
     }
 
-    @Test("A refusal is remembered while typing, and only an explicit retry asks again")
+    @Test("A second refusal is remembered while typing, and only an explicit retry asks again")
     func refusal() async throws {
         let isOpen = Mutex(false)
         let site = Site { _ in
@@ -124,7 +124,7 @@ struct OnlineSearchTests {
         let service = site.service, start = Date.now
         await #expect(throws: NewsSearchFailure.blocked) { try await service.search("a b", sourceDomain: nil, now: start) }
         await #expect(throws: NewsSearchFailure.blocked) { try await service.search("a b c", sourceDomain: nil, now: start + 5) }
-        #expect(site.count == 1)
+        #expect(site.count == 2, "the first search and its second try")
         isOpen.withLock { $0 = true }
         let results = try await service.search("a b", sourceDomain: nil, isExplicit: true, now: start + 6)
         #expect(results.count == 2)

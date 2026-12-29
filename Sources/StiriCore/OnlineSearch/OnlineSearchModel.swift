@@ -46,21 +46,29 @@ public final class OnlineSearchModel {
     @ObservationIgnored private var pending: Request?
     @ObservationIgnored private var isFetching = false
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var allYearsTask: Task<Void, Never>?
+    /// What `online` and `local` already list.
+    @ObservationIgnored private var known = KnownStories()
+
+    // "Caută în toți anii". Each run has a number, so one that was stopped can change nothing any more.
+    @ObservationIgnored private var plan: NewsSearchWindow.Plan?
+    @ObservationIgnored private var readingTask: Task<Void, Never>?
+    @ObservationIgnored private var readingRun = 0
     @ObservationIgnored private var textsTask: Task<Void, Never>?
+    @ObservationIgnored private var textsRun = 0
+    /// Pages GDELT has answered, and where the next one ends.
+    @ObservationIgnored private var textsPages = 0
+    @ObservationIgnored private var textsEnd: String?
 
     private let service: NewsSearchService
     private let gdelt: GdeltSearchService
-    private let yearPause: Duration
     private let debounce: Duration
     private let searchLocal: @Sendable (SearchQuery) async -> [Article]
 
     public init(service: NewsSearchService = NewsSearchService(), gdelt: GdeltSearchService = GdeltSearchService(),
-                debounce: Duration = .milliseconds(400), yearPause: Duration = .seconds(1),
+                debounce: Duration = .milliseconds(400),
                 searchLocal: @escaping @Sendable (SearchQuery) async -> [Article]) {
         self.service = service
         self.gdelt = gdelt
-        self.yearPause = yearPause
         self.debounce = debounce
         self.searchLocal = searchLocal
     }
@@ -113,6 +121,18 @@ public final class OnlineSearchModel {
 
     public func retry() { start(typed, isExplicit: true) }
 
+    /// "Oprește", or the page was left: nothing goes on, and what was found stays.
+    public func stop() {
+        stopAllYears()
+        guard isWorking else { return }
+        // Local results of this search may be listed already, without the online ones.
+        let waiting = shown == nil && isFetching ? pending : nil
+        cancel()
+        guard let waiting, waiting == typed else { return }
+        shown = waiting
+        failure = .stopped
+    }
+
     public func showMoreLocal() { localShown += Self.pageSize }
     public func showMoreOnline() { onlineShown += Self.pageSize }
 
@@ -123,69 +143,132 @@ public final class OnlineSearchModel {
 
     // MARK: All years
 
-    /// Google News gives at most 100 stories per question, so the same search is asked year by year,
-    /// and a year that fills the list month by month. GDELT, which also reads the text of the stories,
-    /// is asked beside it. Only the person's click starts this.
+    /// Google News gives at most 100 stories per question, so the same search is asked for a few
+    /// stretches of time that cover every year since 2008 (`NewsSearchWindow.Plan`); shorter ones only
+    /// when the person asks for more. GDELT, which also reads the text of the stories, is asked beside
+    /// it and neither waits for the other. Only the person's click starts this.
     public func searchAllYears(now: Date = .now) {
-        guard let request = shown, allYears?.isRunning != true else { return }
-        let generation = generation
-        var plan = NewsSearchWindow.Plan(now: now)
-        allYears = AllYearsProgress(total: plan.total)
-        onlineShown = max(onlineShown, Self.pageSize)
-        textsTask = Task { [weak self, gdelt] in
-            let answer: Result<[NewsSearchResult], NewsSearchFailure>
-            do {
-                answer = .success(try await gdelt.search(request.query, sourceDomain: request.sourceDomain, now: now))
-            } catch is CancellationError {
-                return
-            } catch {
-                answer = .failure(error as? NewsSearchFailure ?? .server)
-            }
-            guard let self, self.generation == generation, !Task.isCancelled else { return }
-            switch answer {
-            case .success(let results):
-                self.merge(results)
-                self.allYears?.texts = .found(results.count)
-            case .failure: self.allYears?.texts = .unavailable
-            }
-        }
-        allYearsTask = Task { [weak self, service, yearPause, textsTask] in
-            while let window = plan.next() {
+        guard shown != nil, allYears == nil else { return }
+        plan = NewsSearchWindow.Plan(now: now)
+        textsPages = 0
+        textsEnd = nil
+        allYears = AllYearsProgress()
+        readPlan()
+        readTexts(now: now)
+    }
+
+    /// Reads the stretches a stop or a refusal left out, or else the next, shorter ones.
+    public func continueAllYears() {
+        guard allYears?.isReading == false, plan != nil else { return }
+        plan?.startNextPass()
+        readPlan()
+    }
+
+    /// Asks GDELT again, from where it stopped.
+    public func retryTexts() {
+        guard allYears?.texts.canRetry == true else { return }
+        readTexts()
+    }
+
+    /// What was found so far stays, and so does the place where it stopped.
+    public func stopAllYears() {
+        readingRun += 1
+        readingTask?.cancel()
+        readingTask = nil
+        if allYears?.isReading == true { allYears?.isReading = false }
+        textsRun += 1
+        textsTask?.cancel()
+        textsTask = nil
+        if case .searching(let found) = allYears?.texts { allYears?.texts = .stopped(found: found) }
+    }
+
+    private func readPlan() {
+        guard let request = shown, let first = plan?.next else { return }
+        readingRun += 1
+        let run = readingRun
+        allYears?.isReading = true
+        allYears?.failure = nil
+        notePlan()
+        readingTask = Task { [weak self, service] in
+            defer { self?.endReading(run) }
+            var window = first
+            while true {
                 do {
                     let answer = try await service.search(request.query, sourceDomain: request.sourceDomain, window: window)
-                    if answer.isFull { plan.split(window) }
-                    guard let self, self.generation == generation, !Task.isCancelled else { return }
+                    guard let self, self.readingRun == run, !Task.isCancelled else { return }
                     self.merge(answer.results)
-                    self.allYears?.done += 1
-                    self.allYears?.total = plan.total
-                    try await Task.sleep(for: yearPause)
+                    self.plan?.complete(window, isFull: answer.isFull)
+                    self.notePlan()
+                    guard let next = self.plan?.next else { return }
+                    window = next
                 } catch is CancellationError {
                     return
                 } catch {
-                    guard let self, self.generation == generation, !Task.isCancelled else { return }
+                    guard let self, self.readingRun == run else { return }
                     self.allYears?.failure = error as? NewsSearchFailure ?? .server
-                    break
+                    return
                 }
             }
-            await textsTask?.value
-            guard let self, self.generation == generation, !Task.isCancelled else { return }
-            self.allYears?.isRunning = false
         }
     }
 
-    /// What was found so far stays.
-    public func stopAllYears() {
-        allYearsTask?.cancel()
-        textsTask?.cancel()
-        allYearsTask = nil
-        textsTask = nil
-        allYears?.isRunning = false
+    private func notePlan() {
+        guard let plan else { return }
+        allYears?.done = plan.done
+        allYears?.total = plan.total
+        allYears?.older = plan.older.count
+    }
+
+    private func endReading(_ run: Int) {
+        guard readingRun == run else { return }
+        readingTask = nil
+        allYears?.isReading = false
+    }
+
+    private func readTexts(now: Date = .now) {
+        guard let request = shown, let progress = allYears else { return }
+        let before = switch progress.texts {
+        case .searching(let found), .found(let found), .unavailable(let found), .stopped(let found): found
+        case .unsuitable: 0
+        }
+        textsRun += 1
+        let run = textsRun
+        allYears?.texts = .searching(found: before)
+        textsTask = Task { [weak self, gdelt] in
+            var found = before, end = self?.textsEnd
+            while true {
+                let outcome: AllYearsProgress.Texts
+                do {
+                    let page = try await gdelt.page(request.query, sourceDomain: request.sourceDomain, before: end, now: now)
+                    guard let self, self.textsRun == run, !Task.isCancelled else { return }
+                    self.merge(page.results)
+                    found += page.results.count
+                    end = page.next
+                    self.textsPages += 1
+                    self.textsEnd = end
+                    outcome = end == nil || self.textsPages >= GdeltSearchService.maxPages ? .found(found) : .searching(found: found)
+                } catch is CancellationError {
+                    return // Whoever cancelled has set the state.
+                } catch is GdeltSearchService.UnsuitableQuery {
+                    outcome = .unsuitable
+                } catch {
+                    outcome = .unavailable(found: found)
+                }
+                guard let self, self.textsRun == run else { return }
+                self.allYears?.texts = outcome
+                guard case .searching = outcome else {
+                    self.textsTask = nil
+                    return
+                }
+            }
+        }
     }
 
     /// Adds what is new, newest first.
     private func merge(_ results: [NewsSearchResult]) {
-        let new = NewsSearchParser.excluding(local, from: results)
-        online = NewsSearchParser.deduplicated(online + new).sorted { ($0.published?.date ?? .distantPast) > ($1.published?.date ?? .distantPast) }
+        let new = known.new(in: results)
+        guard !new.isEmpty else { return }
+        online = (online + new).sorted { ($0.published?.date ?? .distantPast) > ($1.published?.date ?? .distantPast) }
     }
 
     // MARK: Searching
@@ -195,7 +278,12 @@ public final class OnlineSearchModel {
         local = []
         online = []
         failure = nil
+        forgetAllYears()
+    }
+
+    private func forgetAllYears() {
         allYears = nil
+        plan = nil
     }
 
     private func cancel() {
@@ -225,15 +313,16 @@ public final class OnlineSearchModel {
             self.shown = nil
             self.local = found
             self.online = []
+            self.known = KnownStories(local: found)
             self.failure = nil
-            self.allYears = nil
+            self.forgetAllYears()
             self.localShown = Self.localPreview
             self.onlineShown = Self.pageSize
 
             let result = await answer
             guard generation == self.generation else { return }
             switch result {
-            case .success(let results): self.online = NewsSearchParser.excluding(found, from: results)
+            case .success(let results): self.online = self.known.new(in: results)
             case .failure(let failure): self.failure = failure
             }
             self.shown = request
