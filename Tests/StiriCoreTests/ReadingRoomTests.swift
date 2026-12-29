@@ -19,56 +19,69 @@ struct ReadingRoomTests {
 
     // MARK: Bylines
 
-    @Test("Bylines of ProTV stories never use up its allowance; the rest waits, other sites go on")
+    @Test("Bylines of ProTV stories leave most of its pages to a search; the rest waits, other sites go on")
     func bylines() async throws {
-        let gate = SiteGate()
-        let site = RouteStub { address in
-            if let url = URL(string: address) { await gate.recordRequest(url) }
-            return (200, AuthorPipelineTests.page(author: "Reporter Ionescu"))
-        }
+        let gate = await ArchivePaceTests.gate(), site = Self.signed()
         let service = AuthorEnrichmentService(client: site, store: nil, maxConcurrent: 1, gate: gate)
         let protv = (0..<60).map { AuthorPipelineTests.proTV($0) }
         let digi = (0..<5).map { Self.article("https://www.digi24.ro/stiri/actualitate/o-stire-destul-de-lunga-\($0)-2633\($0)", source: .digi24) }
         await service.enqueue(protv + digi, priority: .background)
         await service.drain { _ in }
-        // Twenty of the 32 pages are left for searching, and what is on screen may use a few of those.
-        #expect(site.requests(containing: "stirileprotv.ro").count == 12)
+        // Seven of the ten pages are left for a search, and what is on screen may use two of those.
+        #expect(site.requests(containing: "stirileprotv.ro").count == 3)
         #expect(site.requests(containing: "digi24.ro").count == 5)
-        #expect(await service.pendingIDs == protv.dropFirst(12).map(\.id))
-        #expect(await gate.pause(for: protv[0].url) == 0)
-        // It says when to go on instead of asking again and again.
+        #expect(await service.pendingIDs == protv.dropFirst(3).map(\.id))
+        #expect(await gate.protv.wait(as: .search) == 0)
+        // It says when to go on instead of asking again and again: once the purse is full.
         let next = try #require(await service.nextStart())
-        #expect((200...301).contains(next.timeIntervalSinceNow))
+        #expect((15...25).contains(next.timeIntervalSinceNow))
         await service.drain { _ in }
-        #expect(site.requestCount == 17)
+        #expect(site.requestCount == 8)
 
         await service.enqueue(Array(protv.suffix(12)), priority: .visible)
         await service.drain { _ in }
-        #expect(site.requests(containing: "stirileprotv.ro").suffix(4) == protv.suffix(12).prefix(4).map(\.url.absoluteString)[...])
-        #expect(site.requestCount == 21)
+        #expect(site.requests(containing: "stirileprotv.ro").suffix(2) == protv.suffix(12).prefix(2).map(\.url.absoluteString)[...])
+        #expect(site.requestCount == 10)
     }
 
-    @Test("A site that asks for its browser check is left alone, and its stories stay queued")
-    func blocked() async {
-        let gate = SiteGate(), site = Self.signed()
+    @Test("Stories of a site that rests stay queued, and nothing is asked for until the pause ends")
+    func blocked() async throws {
+        let gate = await ArchivePaceTests.gate(), site = Self.signed()
         let service = AuthorEnrichmentService(client: site, store: nil, gate: gate)
         let stories = (0..<3).map { AuthorPipelineTests.proTV($0) }
-        await gate.recordBrowserCheck(stories[0].url)
+        await gate.recordRefusal(stories[0].url)
         await service.enqueue(stories, priority: .visible)
         await service.drain { _ in }
         #expect(site.requestCount == 0)
-        #expect(await service.nextStart() == nil)
-        await gate.recordAnswer(stories[0].url)
+        let next = try #require(await service.nextStart())
+        #expect((5...60).contains(next.timeIntervalSinceNow))
+        await gate.networkChanged()
         await service.drain { _ in }
         #expect(site.requestCount == 3)
         #expect(await !service.hasPendingWork)
+    }
+
+    @Test("A site that asks for its browser check is left alone")
+    func checked() async {
+        let gate = SiteGate(), site = Self.signed()
+        let service = AuthorEnrichmentService(client: site, store: nil, gate: gate)
+        let story = Self.article("https://www.digi24.ro/stiri/actualitate/o-stire-destul-de-lunga-26331", source: .digi24)
+        await gate.recordBrowserCheck(story.url)
+        await service.enqueue([story], priority: .visible)
+        await service.drain { _ in }
+        #expect(site.requestCount == 0)
+        #expect(await service.nextStart() == nil)
+        await gate.recordAnswer(story.url)
+        await service.drain { _ in }
+        #expect(site.requestCount == 1)
     }
 
     // MARK: Rows and pictures
 
     @Test("Rows a site has no room for are postponed, not given up")
     func postponed() async {
-        let gate = await ArchivePaceTests.gate(30, ago: 10), site = Self.signed()
+        let gate = await ArchivePaceTests.gate(), site = Self.signed()
+        for _ in 0..<8 { await gate.protv.pay() }
         let hydrator = ArticleHydrator(client: site, pacer: PacedFetcher(client: site, gate: gate))
         let protv = Self.article("https://stirileprotv.ro/stiri/actualitate/o-stire-destul-de-lunga-pentru-test.html")
         let digi = Self.article("https://www.digi24.ro/stiri/actualitate/o-stire-destul-de-lunga-26334", source: .digi24)
@@ -77,9 +90,7 @@ struct ReadingRoomTests {
         #expect(site.requestCount == 1)
         // Asked again later, it is read (a page that failed is not).
         await gate.networkChanged()
-        let roomy = ArticleHydrator(client: site, pacer: PacedFetcher(client: site, gate: SiteGate()))
-        #expect(await roomy.hydrate([protv], relevance: nil) { _ in }.all.isEmpty)
-        #expect(await hydrator.hydrate([protv], relevance: nil) { _ in }.postponed == [protv.id])
+        #expect(await hydrator.hydrate([protv], relevance: nil) { _ in }.all.isEmpty)
     }
 
     @MainActor @Test("Postponed rows are read one by one, in order, and a pause keeps the one being read")
@@ -111,7 +122,8 @@ struct ReadingRoomTests {
     func pictures() async {
         let site = RouteStub { _ in (200, Data(#"<html><head><meta property="og:image" content="https://img.stirileprotv.ro/foto.jpg"></head></html>"#.utf8)) }
         let page = AuthorPipelineTests.proTV(1).url
-        let gate = await ArchivePaceTests.gate(35, ago: 10)
+        let gate = await ArchivePaceTests.gate()
+        for _ in 0..<8 { await gate.protv.pay() }
         let full = ArticleImageResolver(client: site, gate: gate)
         #expect(await full.imageURL(forArticle: page) == nil)
         #expect(site.requestCount == 0)

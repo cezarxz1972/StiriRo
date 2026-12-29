@@ -247,13 +247,13 @@ struct ProTVArchiveAndVideoTests {
         #expect(found.first?.videoDuration == 165)
     }
 
-    @Test("Pages of one site are spaced out after the first ones, ProTV's further apart; other sites do not wait")
+    @Test("Pages of one site are spaced out after the first ones; other sites do not wait")
     func pace() async {
         let paced = PacedFetcher(client: PagedStub(), burst: 3, interval: 1)
-        let page = URL(string: "https://stirileprotv.ro/autor/sabrina-saghin/")!, now = Self.now
+        let page = URL(string: "https://observatornews.ro/arhiva?page=2")!, now = Self.now
         var waits: [TimeInterval] = []
         for _ in 0..<5 { waits.append(await paced.reserve(page, now: now)) }
-        #expect(waits == [0, 0, 0, 5, 10])
+        #expect(waits == [0, 0, 0, 1, 2])
         let other = URL(string: "https://www.digi24.ro/cautare?q=x")!
         waits = []
         for _ in 0..<5 { waits.append(await paced.reserve(other, now: now)) }

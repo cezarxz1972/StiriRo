@@ -195,7 +195,7 @@ struct PublicationTimeTests {
         }
         let stub = PageStub([url: page(published.addingTimeInterval(1800))])
         let store = try temporaryStore()
-        let service = AuthorEnrichmentService(client: stub, store: store)
+        let service = AuthorEnrichmentService(client: stub, store: store, gate: .roomy())
         let story = article(url, at: published)
         let found = Box<[String: Date]>([:])
         #expect(await service.enqueueEditCheck([story]) == 1)

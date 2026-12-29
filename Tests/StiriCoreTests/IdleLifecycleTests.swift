@@ -26,7 +26,7 @@ struct EnrichmentIdleTests {
             return (200, AuthorPipelineTests.page(author: "Reporter Ionescu\(String(repeating: "a", count: index % 3 + 1))"))
         }
         let service = AuthorEnrichmentService(client: stub, store: store, maxConcurrent: 4, perArticleTimeout: .seconds(60),
-                                              batchSize: 8, flushInterval: .milliseconds(20))
+                                              batchSize: 8, flushInterval: .milliseconds(20), gate: .roomy())
         return (service, stub, store)
     }
 

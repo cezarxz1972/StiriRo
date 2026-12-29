@@ -331,21 +331,25 @@ final class AppModel {
         enrichment = AuthorEnrichmentService(store: store)
         // Long readings of an archive keep a modest pace, whatever they read.
         let paced = PacedFetcher()
+        // Lists read once are kept for a while: going back to another year asks the site for nothing.
+        let pages = PageCache(client: paced, directory: PageCache.defaultDirectory())
+        let wayback = PageCache(client: WaybackCatalog.Client(), directory: PageCache.defaultDirectory())
+        let recovery = ProTVRecovery(pages: paced) { try await wayback.data(from: $0) }
         // One archive reader for both pages, and one cache of past months for the search too, so
         // they share the sitemaps already downloaded.
-        let sitemaps = SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory())
-        let protvArchive = ProTVArchive(client: paced, store: store, sitemaps: sitemaps, recovery: ProTVRecovery(pages: paced))
+        let sitemaps = SitemapDiskCache(directory: SitemapDiskCache.defaultDirectory(), client: PacedFetcher(client: HTTPClient(timeout: 20), interval: 0))
+        let protvArchive = ProTVArchive(client: pages, store: store, sitemaps: sitemaps, recovery: recovery)
         let archive = DateArchiveService(sitemaps: sitemaps, store: store, protv: protvArchive)
         self.protvArchive = protvArchive
         dateEdition = DateEditionModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
         briefing = BriefingModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
         let namesFile = ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "names.sqlite")
-        nameIndex = try? NameIndex(fileURL: namesFile, client: PacedFetcher(burst: 4, spare: PacedFetcher.courtesy))
+        nameIndex = try? NameIndex(fileURL: namesFile, client: PacedFetcher(burst: 4, urgency: .background))
         // Its own pace, without a quick start: it steps aside while the person searches.
         let titles = try? TitleArchive(fileURL: ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "titles.sqlite"),
-                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1, spare: PacedFetcher.courtesy))
+                                       client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1, urgency: .background))
         titleArchive = titles
-        search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: paced, sitemaps: sitemaps, perSourceTimeout: .seconds(20)),
+        search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: pages, sitemaps: sitemaps, store: store, recovery: recovery, perSourceTimeout: .seconds(20)),
                              dateService: archive, hydrator: ArticleHydrator(client: HTTPClient(timeout: 10), maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true))
         onlineSearch = OnlineSearchModel { query in
             let saved = await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []

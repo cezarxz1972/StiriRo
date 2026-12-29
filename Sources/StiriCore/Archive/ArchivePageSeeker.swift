@@ -4,7 +4,8 @@ import Foundation
 ///
 /// Pages 1, 2, 3… of "klaus iohannis" on Digi24 are all from this year; 2019 is on page 900. The
 /// seeker reads a few pages' dates and closes in on it with guesses drawn from the dates already
-/// seen (about 6 requests for 350 pages, 8 for 5,000).
+/// seen (about 6 requests for 350 pages, 8 for 5,000; fewer when it is known how far back the
+/// listing goes).
 /// Every probe is one page request, at most `maxProbes`, and cancelling the task stops it.
 public enum ArchivePageSeeker {
     public static let maxProbes = 10
@@ -28,6 +29,10 @@ public enum ArchivePageSeeker {
         /// Past the last page (404, or no dated story at all).
         case beyondEnd
         case failed
+        /// The site holds its pages back for now.
+        case paused(until: Date)
+        /// This page has something to show already: the search for the first one goes on later.
+        case enough
     }
 
     public struct Result: Sendable, Equatable {
@@ -39,6 +44,10 @@ public enum ArchivePageSeeker {
         public var reachesPeriod: Bool
         /// false when not even the first page is there.
         public var exists = true
+        /// The search stopped half way: the site holds its pages back until then.
+        public var pausedUntil: Date?
+        /// The search stopped at a page that already has stories of the period.
+        public var isUnfinished = false
     }
 
     /// - Parameters:
@@ -46,7 +55,8 @@ public enum ArchivePageSeeker {
     ///     story older than this.
     ///   - lastPage: total pages, when known.
     ///   - estimate: a first guess of the page, when the outlet's pace is known.
-    public static func seek(before end: Date, lastPage: Int? = nil, estimate: Int? = nil, maxProbes: Int = maxProbes,
+    ///   - begins: the listing holds nothing older than this: a first guess for one that says how long it is.
+    public static func seek(before end: Date, lastPage: Int? = nil, estimate: Int? = nil, begins: Date? = nil, maxProbes: Int = maxProbes,
                             probe: @Sendable (Int) async -> Probe) async -> Result {
         var low = 1                         // every page below is known to be too new
         var high = lastPage                 // the wanted page is not above this
@@ -54,12 +64,14 @@ public enum ArchivePageSeeker {
         var isHighSeen = false              // `high` was read and reaches the period
         var newer: (page: Int, date: Date)? // closest page known to be too new
         var older: (page: Int, date: Date)? // closest page known to reach the period
-        // A side that keeps its place twice in a row counts half as much the next time, so the
+        // A side that keeps its place twice in a row counts a quarter as much the next time, so the
         // guesses close in from both sides however unevenly the outlet published.
         var weights = (newer: 1.0, older: 1.0)
         var wasOlder: Bool?
         var probes = 0
         var next = 1
+        var start: (page: Int, date: Date)? // the first page read
+        var strides = 0.0                   // guesses past the closest page that were still too new
 
         while probes < maxProbes, !Task.isCancelled {
             probes += 1
@@ -67,6 +79,10 @@ public enum ArchivePageSeeker {
             switch await probe(next) {
             case .failed:
                 return Result(page: low, probes: probes, reachesPeriod: true)
+            case .enough:
+                return Result(page: low, probes: probes, reachesPeriod: true, isUnfinished: true)
+            case .paused(let until):
+                return Result(page: low, probes: probes, reachesPeriod: true, pausedUntil: until)
             case .beyondEnd:
                 guard next > 1 else { return Result(page: 1, probes: probes, reachesPeriod: false, exists: false) }
                 high = next - 1
@@ -86,8 +102,9 @@ public enum ArchivePageSeeker {
                     if !isHighSeen, let last = span.lastPage { high = max(high ?? 0, last) }
                 }
             }
+            if start == nil { start = newer }
             if isOlder == wasOlder {
-                if isOlder { weights.newer /= 2 } else { weights.older /= 2 }
+                if isOlder { weights.newer /= 4 } else { weights.older /= 4 }
             } else {
                 weights = (1, 1)
             }
@@ -100,12 +117,23 @@ public enum ArchivePageSeeker {
             }
             if probes == 1, let estimate {
                 next = min(max(estimate, low), high ?? .max)
+            } else if probes == 1, let begins, begins < end, let newer, let high, high > low {
+                // As if its pages were spread evenly over the time since then.
+                let share = newer.date.timeIntervalSince(end) / newer.date.timeIntervalSince(begins)
+                next = min(max(low, newer.page + Int(Double(high - newer.page) * share)), high)
             } else if let newer, let older, let high {
                 let above = newer.date.timeIntervalSince(end) * weights.newer, below = end.timeIntervalSince(older.date) * weights.older
                 let fraction = above + below > 0 ? above / (above + below) : 0.5
                 let guess = newer.page + Int((Double(older.page - newer.page) * fraction).rounded())
                 let margin = high - low > 6 ? max(1, (high - low) / 20) : 0
                 next = max(low + margin, min(guess, high - margin))
+            } else if let high, let newer, let start, newer.page > start.page, start.date > newer.date, strides < 3 {
+                // Too new still, but two pages apart: the listing goes on at the pace it had between
+                // them, or a little slower the further back it is.
+                strides += 1
+                let pace = Double(newer.page - start.page) / start.date.timeIntervalSince(newer.date)
+                let guess = Double(newer.page) + newer.date.timeIntervalSince(end) * pace * (1 + 0.5 * (strides - 1))
+                next = min(max(low, Int(min(guess, 1e6).rounded(.up))), high)
             } else if let high {
                 // Only too-new pages so far: the last page shows the archive's pace at once.
                 next = isHighGuessed ? (low + high) / 2 : high

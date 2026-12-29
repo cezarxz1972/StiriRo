@@ -25,8 +25,7 @@ struct SearchFilterBar<Trailing: View>: View {
                     TogglePill(title: "Cercetare profundă", symbol: "square.stack.3d.down.right", isOn: search.isResearchOn) {
                         search.setResearch(!search.isResearchOn)
                     }
-                    .help("Citește mai adânc în arhive. La Știrile ProTV pornește doar de aici și durează: site-ul dă doar câteva zeci de pagini la 5 minute.")
-                    .help("Citește mai adânc arhivele surselor: mai multe pagini și anii trecuți. Pornește singură pentru autori și pentru perioade trecute.")
+                    .help("Citește mai adânc arhivele surselor: mai multe pagini și anii trecuți. Pornește singură pentru autori și pentru perioade trecute; la Știrile ProTV pornește doar de aici, iar paginile vin pe rând, la câteva secunde.")
                 }
                 Spacer(minLength: 0)
                 sortMenu
@@ -269,6 +268,7 @@ struct SearchProgressBanner: View {
                 .padding(.vertical, 8)
                 .cardSurface(radius: Theme.innerRadius)
             }
+            LivePagesNotice(search: search)
             HStack(spacing: 10) {
                 Text(search.outcome.summary)
                     .font(.callout.weight(.semibold))
@@ -299,6 +299,39 @@ struct SearchProgressBanner: View {
     }
 }
 
+/// "Rezultate din arhiva locală & sitemap-uri Pro TV · paginarea live revine în ~45s", with
+/// "Reîncearcă live". The rest of the list comes by itself when the site's pause is over. The line is
+/// written again only at the few moments its words change; nothing counts down.
+struct LivePagesNotice: View {
+    let search: SearchModel
+
+    var body: some View {
+        if let until = search.livePagesPausedUntil {
+            HStack(spacing: 8) {
+                TimelineView(.explicit(Self.moments(until: until))) { _ in
+                    Label(ArchiveProgress.withoutLivePages(until: until), systemImage: "clock.arrow.circlepath")
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Button("Reîncearcă live", action: search.retryLive)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Întreabă acum site-ul, fără să mai aștepte")
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// Every fifteen seconds until the end, and the end itself.
+    private static func moments(until end: Date) -> [Date] {
+        let left = end.timeIntervalSinceNow
+        guard left > 0, left < 120 else { return [.now, end] }
+        return [.now] + stride(from: (left / 15).rounded(.down) * 15, through: 0, by: -15).map { end.addingTimeInterval(-$0) }
+    }
+}
+
 /// Every outlet: how much it gave, how far it was read, and "Reîncearcă" where it did not answer.
 private struct OutletBreakdown: View {
     let search: SearchModel
@@ -320,8 +353,8 @@ private struct OutletBreakdown: View {
                         .foregroundStyle(status.state.isFailed ? AnyShapeStyle(Color.orange) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    if status.state.isFailed {
-                        Button("Reîncearcă") { search.retry(source) }.controlSize(.small)
+                    if status.state.isFailed || (status.limitedUntil != nil && status.state != .loading) {
+                        Button("Reîncearcă acum") { search.retry(source) }.controlSize(.small)
                     }
                 }
                 .monospacedDigit()
@@ -332,7 +365,8 @@ private struct OutletBreakdown: View {
     }
 
     private func detail(_ status: SourceHarvestStatus) -> String {
-        switch status.state {
+        if status.limitedUntil != nil, status.state != .loading { return "listele live sunt în pauză; arhiva locală și sitemap-urile, citite" }
+        return switch status.state {
         case .idle: "încă necitită"
         case .loading: ["se citește", status.note].compactMap { $0 }.joined(separator: ": ")
         case .hasMore: [status.note, "mai are arhivă"].compactMap { $0 }.joined(separator: ", ")

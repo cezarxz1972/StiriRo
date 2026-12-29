@@ -3,102 +3,124 @@ import Synchronization
 import Testing
 @testable import StiriCore
 
+extension SiteGate {
+    /// One without a pace, for tests about something else.
+    static func roomy() -> SiteGate { SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 10_000, concurrent: 100, breath: 0...0))) }
+}
+
 /// How fast an archive is read: what a site allows, waits that are said out loud, and "busy, later".
 @Suite("The pace of an archive")
 struct ArchivePaceTests {
     static let page = URL(string: "https://stirileprotv.ro/ultimele-stiri/?page=10118")!
 
-    /// A gate that has just seen `count` pages of stirileprotv.ro, `ago` seconds ago.
-    static func gate(_ count: Int, ago: TimeInterval) async -> SiteGate {
-        let gate = SiteGate()
-        for _ in 0..<count { await gate.recordRequest(page, now: .now.addingTimeInterval(-ago)) }
+    /// A gate without the breath between two pages; the lists of stirileprotv.ro rest when asked for.
+    static func gate(resting: Bool = false, burst: Double = 10, refill: TimeInterval = 8) async -> SiteGate {
+        let gate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: burst, refill: refill, breath: 0...0)))
+        if resting { await gate.recordRefusal(page, retryAfter: 600) }
         return gate
     }
 
-    @Test("So many pages in five minutes, some of them kept for what the person waits for")
-    func allowance() async {
-        let gate = SiteGate(), start = Date(timeIntervalSince1970: 1_000_000)
-        for second in 0..<32 { await gate.recordRequest(Self.page, now: start.addingTimeInterval(Double(second))) }
-        let now = start.addingTimeInterval(60)
-        // The first page leaves the window after five minutes.
-        #expect(await gate.pause(for: Self.page, now: now) == 240)
-        #expect(await gate.pause(for: Self.page, spare: PacedFetcher.courtesy, now: now) == 260)
-        #expect(await gate.pause(for: Self.page, now: start.addingTimeInterval(300)) == 0)
-        #expect(await gate.pause(for: Self.page, spare: PacedFetcher.courtesy, now: start.addingTimeInterval(300)) > 0)
-        // Subdomains share it, other sites have none.
-        #expect(await gate.pause(for: URL(string: "https://vremea.stirileprotv.ro/")!, now: now) == 240)
-        #expect(await gate.pause(for: URL(string: "https://www.digi24.ro/a")!, now: now) == 0)
+    @Test("Ten pages at once, then one every eight seconds: asking and waiting never make the wait longer")
+    func purse() async {
+        let purse = ProTVRequestPacer(), start = Date(timeIntervalSince1970: 1_000_000)
+        #expect(await purse.wait(as: .search, now: start) == 0)
+        for _ in 0..<10 { await purse.pay(now: start) }
+        #expect(await purse.wait(as: .search, now: start) == 8)
+        // However often it is asked, the page comes back at the same moment.
+        for second in 1...7 { #expect(await purse.wait(as: .search, now: start.addingTimeInterval(Double(second))) == Double(8 - second)) }
+        #expect(await purse.wait(as: .search, now: start.addingTimeInterval(8)) == 0)
+        // A search begins at once and the feed never waits; what is read ahead leaves room for them.
+        #expect(await purse.wait(as: .first, now: start) == 0)
+        #expect(await purse.wait(as: .now, now: start) == 0)
+        #expect(await purse.wait(as: .further, now: start) == 40)
+        #expect(await purse.wait(as: .background, now: start) == 64)
+        // Even a purse in debt is full again within two minutes, never in five.
+        for _ in 0..<30 { await purse.pay(now: start) }
+        #expect(await purse.balance(now: start) == -4)
+        #expect(await purse.balance(now: start.addingTimeInterval(112)) == 10)
     }
 
-    @Test("\"Busy, later\" is asked once more; anything else is taken as it is", arguments: [(429, 2), (503, 2), (404, 1), (403, 1)])
+    @Test("\"Busy, later\" is asked once more where that helps; anything else is taken as it is", arguments: [(429, 2), (503, 2), (404, 1), (403, 1)])
     func retry(_ status: Int, _ asked: Int) async throws {
         let count = Mutex(0)
         let site = RouteStub { _ in count.withLock { $0 += 1; return $0 } == 1 ? (status, Data()) : (200, Data("ok".utf8)) }
         let paced = PacedFetcher(client: site, gate: SiteGate(), retryAfter: 0.01)
-        let answer = try? await paced.data(from: Self.page)
+        let answer = try? await paced.data(from: #require(URL(string: "https://www.digi24.ro/arhiva?p=2")))
         #expect(site.requestCount == asked)
         #expect((answer != nil) == (asked == 2))
     }
 
-    @Test("Waiting for its turn does not use up a page's own time")
-    func waitIsNotSlowness() async throws {
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data("ok".utf8)) }, gate: await Self.gate(32, ago: 299.3))
-        #expect(try await paced.data(from: Self.page, within: .milliseconds(300)) == Data("ok".utf8))
-        // A slow site still does.
-        let slow = PacedFetcher(client: RouteStub { _ in try? await Task.sleep(for: .seconds(20)); return (200, Data()) }, gate: SiteGate())
-        await #expect(throws: URLError.self) { try await slow.data(from: Self.page, within: .milliseconds(50)) }
+    @Test("stirileprotv.ro is never asked again right after a refusal", arguments: [429, 503])
+    func noRetry(_ status: Int) async {
+        let site = RouteStub { _ in (status, Data()) }
+        let paced = PacedFetcher(client: site, gate: await Self.gate(), retryAfter: 0.01)
+        for _ in 0..<5 {
+            await #expect { try await paced.data(from: Self.page) } throws: { error in
+                guard case HTTPClient.HTTPError.paused(let until) = error else { return false }
+                return (10...15.1).contains(until.timeIntervalSinceNow)
+            }
+        }
+        #expect(site.requestCount == 1)
     }
 
-    @Test("A long wait is announced, with the time it ends")
-    func announced() async {
-        let end = Date.now.addingTimeInterval(200)
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(32, ago: 100))
-        let (waits, continuation) = AsyncStream.makeStream(of: Date.self)
-        let reading = Task {
-            await PacedFetcher.$onWait.withValue({ _, until in continuation.yield(until) }) { _ = try? await paced.data(from: Self.page) }
-        }
-        var iterator = waits.makeAsyncIterator()
-        let until = await iterator.next()
-        #expect(until.map { abs($0.timeIntervalSince(end)) < 5 } == true)
-        reading.cancel()
-        await reading.value
+    @Test("Waiting for its turn does not use up a page's own time")
+    func waitIsNotSlowness() async throws {
+        let gate = await Self.gate(burst: 1, refill: 0.6)
+        await gate.protv.pay()
+        let paced = PacedFetcher(client: RouteStub { _ in (200, Data("ok".utf8)) }, gate: gate, urgency: .search)
+        #expect(try await paced.data(from: Self.page, within: .milliseconds(300)) == Data("ok".utf8))
+        // A slow site still does.
+        let slow = PacedFetcher(client: RouteStub { _ in try? await Task.sleep(for: .seconds(20)); return (200, Data()) }, gate: await Self.gate())
+        await #expect(throws: URLError.self) { try await slow.data(from: Self.page, within: .milliseconds(50)) }
     }
 
     @Test("Readings that only complete a page do not wait at all")
     func impatience() async {
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(20, ago: 10))
-        await #expect(throws: PacedFetcher.Impatient.self) { try await paced.waitForTurn(Self.page, spare: PacedFetcher.courtesy, patience: 2) }
+        let gate = await Self.gate()
+        for _ in 0..<7 { await gate.protv.pay() }
+        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: gate)
+        await #expect(throws: ProTVRequestPacer.Impatient.self) { try await paced.inTurn(Self.page, as: .visible, patience: 2) {} }
         #expect(await paced.expectedWait(for: Self.page) == 0)
+        // A new search still starts at once, and so does a long one's next page only when room is left.
+        #expect(await gate.protv.wait(as: .search) == 0)
+        #expect(await gate.protv.wait(as: .further) > 0)
     }
 
-    @Test("A site that asked for its browser check: search and day say so, and until when")
+    @Test("At most two pages under way, the more pressing reader first, and whoever gives up leaves no gap")
+    func turns() async throws {
+        let site = RouteStub { _ in try? await Task.sleep(for: .milliseconds(30)); return (200, Data()) }
+        let paced = PacedFetcher(client: site, gate: await Self.gate(burst: 40))
+        await withTaskGroup(of: Void.self) { group in
+            for number in 1...12 {
+                group.addTask { _ = try? await paced.data(from: Self.page.appending(queryItems: [URLQueryItem(name: "n", value: "\(number)")])) }
+            }
+            let givingUp = Task { try await paced.data(from: Self.page) }
+            givingUp.cancel()
+            await #expect(throws: (any Error).self) { try await givingUp.value }
+        }
+        #expect(site.requestCount == 12)
+        #expect(site.peak <= 2)
+    }
+
+    @Test("A site whose lists rest: search and day say so, and until when")
     func refused() async {
-        let gate = SiteGate()
-        await gate.recordBrowserCheck(Self.page)
+        let gate = await Self.gate(resting: true)
         let said = await gate.refusal(for: Self.page)
-        #expect(said?.hasPrefix("site-ul cere o verificare în browser; NewsRo revine după ") == true)
+        #expect(said == "pauză scurtă cerută de site, revine în ~10 min")
         #expect(await gate.refusal(for: URL(string: "https://www.digi24.ro/a")!) == nil)
-        let paced = PacedFetcher(client: HTTPClient(gate: gate), gate: gate)
-        // The month files are refused like the pages: the reason is the site's, not a "timeout".
+        let site = RouteStub { _ in (429, Data()) }
+        let paced = PacedFetcher(client: site, gate: gate)
+        // Everything the site has is refused, and nothing else knows the period: no list is asked for.
         let service = ArchiveSearchService(client: paced, sitemaps: SitemapDiskCache(directory: nil, client: paced), health: SourceHealthTracker())
         let query = SearchQuery(text: "klaus iohannis", sources: [.protv], period: .year(2022))
         let ledger = await service.harvest(query, sources: [.protv], maxPages: 3, deep: true) { _ in }
-        #expect(ledger.status(.protv).state == .failed(said ?? ""))
+        #expect(ledger.status(.protv).limitedUntil != nil)
+        #expect(site.requests(containing: "stiri-despre").isEmpty && site.requests(containing: "ultimele-stiri").isEmpty)
         let day = await DateArchiveService(client: paced).articles(on: CalendarDay.literal(2012, 5, 14), sources: [.protv])
-        #expect(day.statuses[.protv] == .refused(said ?? "", found: 0))
-        #expect(day.statuses[.protv]?.isFailure == true)
+        guard case .refused(let reason, _) = day.statuses[.protv] else { Issue.record("\(String(describing: day.statuses[.protv]))"); return }
+        #expect(reason.contains("pauză scurtă cerută de site"))
         await gate.recordAnswer(Self.page)
         #expect(await gate.refusal(for: Self.page) == nil)
-    }
-
-    @Test("A long reading leaves pages of the site for the next search")
-    func longReadingLeavesRoom() async throws {
-        let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: await Self.gate(20, ago: 10))
-        await PacedFetcher.$leftFree.withValue(PacedFetcher.keptForSearches) {
-            await #expect(throws: PacedFetcher.Impatient.self) { try await paced.waitForTurn(Self.page, patience: 2) }
-        }
-        // A new search still starts at once.
-        try await paced.waitForTurn(Self.page, patience: 2)
     }
 
     @Test("A surname finds the site's most used topic first, and all of them are read quickly")
@@ -111,6 +133,18 @@ struct ArchivePaceTests {
                                        lookups: .init(topics: topics))
         let quick = plan.routes.filter { !$0.isDeep && $0.label == "subiect" }
         #expect(quick.count == 3)
+    }
+
+    @Test("A topic named after the year searched comes first, one named after another year not at all")
+    func topicOfTheYear() {
+        let listed = ["alegeri-anticipate", "alegeri", "alegeri-2024", "alegeri-prezidentiale", "alegeri-2014"], now = CalendarDay.literal(2026, 12, 29).start
+        func whole(_ period: ArchiveDateFilter) -> [String] {
+            ProTVArchiveService.topics(in: listed, words: ["alegeri"], years: ArchiveSearchService.years(of: period, now: now)).whole
+        }
+        #expect(ArchiveSearchService.years(of: .year(2014), now: now) == 2014...2014)
+        #expect(whole(.year(2014)) == ["alegeri-2014", "alegeri-anticipate", "alegeri"])
+        #expect(whole(.year(2018)) == ["alegeri-anticipate", "alegeri", "alegeri-prezidentiale"])
+        #expect(whole(.allTime) == ["alegeri-anticipate", "alegeri", "alegeri-2024"])
     }
 
     @Test("A list of Știrile ProTV is not read page by page for bylines alone")
@@ -128,22 +162,22 @@ struct ArchivePaceTests {
         #expect(ArticleHydrator.listNeedsPage(story(.digi24, other)))
     }
 
-    @Test("At the page limit a search gives what needs no page and ends, instead of counting down",
+    @Test("While the lists rest a search gives what the month files hold, says until when, and ends",
           arguments: [("klaus iohannis", false), ("klaus iohannis", true), ("buget", true)])
     func search(_ words: String, _ deep: Bool) async throws {
         let map = Data(ArchiveFixtures.urlset([("https://stirileprotv.ro/stiri/politic/klaus-iohannis-despre-buget.html", "2022-05-14T10:00:00+03:00")]).utf8)
         let site = RouteStub { $0.contains("/sitemap/2022.") ? (200, map) : nil }
-        let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(32, ago: 20)), sitemaps: SitemapDiskCache(directory: nil, client: site),
+        let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(resting: true)), sitemaps: SitemapDiskCache(directory: nil, client: site),
                                            perSourceTimeout: .milliseconds(200), health: SourceHealthTracker())
         let query = SearchQuery(text: words, sources: [.protv], period: .year(2022))
         let found = Mutex(Set<String>())
-        // Returns at all: the site's next free page is minutes away.
         let ledger = await service.harvest(query, sources: [.protv], maxPages: 6, deep: deep) { update in
             found.withLock { $0.formUnion(update.articles.map(\.url.lastPathComponent)) }
         }
         #expect(found.withLock { $0 } == ["klaus-iohannis-despre-buget.html"])
         #expect(ledger.status(.protv).state == .hasMore)
-        #expect(ledger.status(.protv).note?.hasPrefix(ArchiveProgress.pausedText) == true)
+        #expect(ledger.status(.protv).limitedUntil.map { (500...600).contains($0.timeIntervalSinceNow) } == true)
+        #expect(site.requests(containing: "stiri-despre").isEmpty && site.requests(containing: "ultimele-stiri").isEmpty)
     }
 }
 
@@ -155,17 +189,6 @@ extension ArchivePaceTests {
         #expect(plan.routes.first?.label == "pagina autorului")
         #expect(plan.routes.first?.isDeep == false)
         #expect(!plan.routes.contains { $0.label.hasPrefix("arhiva video") })
-    }
-
-    @Test("A past year is not looked for while only a few pages are free: no countdown half way")
-    func noCountdownWhileSeeking() async {
-        let site = RouteStub { _ in (200, Data()) }
-        let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(28, ago: 20)),
-                                           sitemaps: SitemapDiskCache(directory: nil, client: site), health: SourceHealthTracker())
-        let query = SearchQuery(text: "cutremur", sources: [.protv], period: .year(2013))
-        let ledger = await service.harvest(query, sources: [.protv], maxPages: 6, deep: true) { _ in }
-        #expect(ledger.status(.protv).note?.hasPrefix(ArchiveProgress.pausedText) == true)
-        #expect(site.requests(containing: "stiri-despre").isEmpty)
     }
 
     @Test("A reporter whose page address ends in numbers is still recognised", arguments: ["adriana stere", "stere adriana"])

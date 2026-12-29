@@ -8,7 +8,8 @@ public actor ArticleImageResolver {
     public static let shared = ArticleImageResolver()
 
     private let client: any HTTPFetching
-    private let gate: SiteGate
+    /// For stirileprotv.ro, which rations its pages.
+    private let paced: PacedFetcher
     private var resolved: [URL: URL] = [:]
     private var misses = NegativeCache<URL>()
     private var inFlight: [URL: Task<Result, Never>] = [:]
@@ -29,7 +30,7 @@ public actor ArticleImageResolver {
 
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), gate: SiteGate = .shared) {
         self.client = client
-        self.gate = gate
+        paced = PacedFetcher(client: client, gate: gate, urgency: .visible)
     }
 
     /// - Parameter failed: a thumbnail that did not load; the page's image is returned only when
@@ -41,16 +42,21 @@ public actor ArticleImageResolver {
         if let running = inFlight[articleURL] {
             task = running
         } else {
-            let client = client, gate = gate, breaker = breaker, host = DownloadQueue.host(articleURL)
+            let client = client, paced = paced, breaker = breaker, host = SourceCircuitBreaker.key(articleURL)
             task = Task<Result, Never> {
                 guard await breaker.blockedUntil(host) == nil else { return .failed(permanent: false) }
-                // A picture never takes the last pages a site allows from the archive being read.
-                guard await gate.pause(for: articleURL, spare: PacedFetcher.visibleCourtesy) == 0 else { return .cancelled }
                 do {
-                    let data = try await client.data(from: articleURL)
+                    // On stirileprotv.ro a picture never takes the last pages from the archive being read,
+                    // and does not wait for its turn: the card asks again next time.
+                    let data = PacedFetcher.isSlow(articleURL) ? try await paced.inTurn(articleURL, patience: 0) { try await client.data(from: articleURL) }
+                        : try await client.data(from: articleURL)
                     await breaker.recordSuccess(host)
                     let html = String(decoding: data.prefix(300_000), as: UTF8.self)
                     return ThumbnailExtractor.pageImage(html: html, baseURL: articleURL).map(Result.found) ?? .none
+                } catch is ProTVRequestPacer.Impatient {
+                    return .cancelled
+                } catch HTTPClient.HTTPError.paused {
+                    return .cancelled
                 } catch {
                     if HTTPClient.isRefusal(error) {
                         await breaker.recordFailure(host)

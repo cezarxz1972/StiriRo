@@ -16,6 +16,7 @@ public struct CircuitOpenError: Error, LocalizedError, Sendable {
 /// dropped connections) an outlet is left alone for a cooldown that doubles with every further
 /// failure, then one attempt is let through (half-open). Any answer closes the circuit. Holds a few
 /// bytes per host and uses no timer: the cooldown is only compared with the clock on a request.
+/// On stirileprotv.ro each kind of page has a circuit of its own, open for 90 seconds at most.
 public actor SourceCircuitBreaker {
     public static let shared = SourceCircuitBreaker()
 
@@ -35,6 +36,11 @@ public actor SourceCircuitBreaker {
         self.maxCooldown = maxCooldown
     }
 
+    /// What an address is counted under.
+    static func key(_ url: URL) -> String {
+        SiteGate.site(of: url) == SiteGate.protvSite ? SiteGate.lane(of: url) : url.host()?.lowercased() ?? ""
+    }
+
     /// When requests to `host` may start again; nil when they may start now.
     public func blockedUntil(_ host: String, now: Date = .now) -> Date? {
         guard let until = entries[host]?.openUntil, until > now else { return nil }
@@ -48,7 +54,8 @@ public actor SourceCircuitBreaker {
         entry.failures += 1
         if entry.failures >= threshold {
             let doublings = min(entry.failures - threshold, 10)
-            entry.openUntil = now.addingTimeInterval(min(maxCooldown, baseCooldown * pow(2, Double(doublings))))
+            let longest = host.hasPrefix(SiteGate.protvSite + "/") ? min(maxCooldown, SiteGate.shortPauses.last ?? maxCooldown) : maxCooldown
+            entry.openUntil = now.addingTimeInterval(min(longest, baseCooldown * pow(2, Double(doublings))))
         }
         entries[host] = entry
     }
@@ -64,6 +71,9 @@ public enum FetchFailureKind: Sendable, Equatable {
     case transient
     /// The site asks for a check in a browser: not retried here, tried again after `SiteGate`'s pause.
     case browserCheck
+    /// stirileprotv.ro holds this kind of page back for a moment (`SiteGate`): neither retried here
+    /// nor counted against the outlet.
+    case paused
     /// A definite answer (403, 404, bad TLS…).
     case permanent
 
@@ -74,6 +84,10 @@ public enum FetchFailureKind: Sendable, Equatable {
         }
         if case HTTPClient.HTTPError.browserCheck = error {
             self = .browserCheck
+            return
+        }
+        if case HTTPClient.HTTPError.paused = error {
+            self = .paused
             return
         }
         if case HTTPClient.HTTPError.status(let code) = error {
@@ -121,7 +135,7 @@ public struct ResilientFetcher: HTTPFetching {
     }
 
     public func get(_ url: URL, validators: HTTPValidators?, policy: HTTPClient.FetchPolicy) async throws -> HTTPClient.Response {
-        let host = url.host()?.lowercased() ?? ""
+        let host = SourceCircuitBreaker.key(url)
         if policy != .forceRefresh, let until = await breaker.blockedUntil(host) { throw CircuitOpenError(retryAt: until) }
         do {
             return try await attempt(url, host: host, validators: validators, policy: policy)

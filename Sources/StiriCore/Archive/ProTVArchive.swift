@@ -15,7 +15,8 @@ import Foundation
 ///    the site first (`ProTVRecovery`). For years up to 2019, and wherever the lists gave little.
 ///
 /// Reading is slow on purpose (`PacedFetcher`), stops with the calling task, and never leaves
-/// stirileprotv.ro except for the Wayback Machine.
+/// stirileprotv.ro except for the Wayback Machine. While the site holds its list back, the other
+/// ways still give what they have.
 public actor ProTVArchive {
     public enum Tier: Int, Sendable, CaseIterable, Comparable {
         case local = 1, sitemap, list, copies
@@ -62,11 +63,13 @@ public actor ProTVArchive {
     /// Fewer stories than this in a day: the lists may have missed some.
     static let sparseDay = 12
     /// Saved addresses opened for a day the lists cover, and for one they do not.
-    static let completeLimit = 8, sparseLimit = 24
+    static let completeLimit = 8, sparseLimit = 12
     /// Stories only the month's file names that are opened in one search.
-    static let settledLimit = 12
+    static let settledLimit = 6
     /// Saved addresses opened in one search, however long its period.
-    static let recoveryBudget = 48
+    static let recoveryBudget = 16
+    /// Most pages of a journalist's topic read for one period.
+    static let topicPages = 12
     /// Up to this year stories were dropped from the site now and then.
     static let lastRecoveredYear = 2019
 
@@ -87,11 +90,6 @@ public actor ProTVArchive {
         self.sitemaps = sitemaps ?? SitemapDiskCache(directory: nil, client: client)
         self.recovery = recovery
         timeline = ProTVTimeline(client: client)
-    }
-
-    private func refusal() async -> String? {
-        guard let url = ProTVTimeline.url(page: 1) else { return nil }
-        return await client.refusal(for: url)
     }
 
     /// Every story of the period that fits, newest first.
@@ -130,8 +128,8 @@ public actor ProTVArchive {
             }
             result.pages = report.pages
             result.isComplete = report.isComplete
-        } catch HTTPClient.HTTPError.browserCheck {
-            result.failure = await refusal() ?? HTTPClient.HTTPError.browserCheckReason
+        } catch HTTPClient.HTTPError.paused(let until) {
+            result.failure = ArchiveProgress.pausedPages(until: until)
         } catch {
             if !Task.isCancelled { result.failure = ArchiveSearchService.noAnswer }
         }
@@ -252,21 +250,23 @@ public actor ProTVArchive {
             let html = String(decoding: try await client.data(from: url), as: UTF8.self)
             return (ProTVCards.articles(html: html), ListingPager(html: html, parameter: .page, path: slug).last ?? page)
         }
-        let start = await ArchivePageSeeker.seek(before: last.nextStart) { page in
+        let start = await ArchivePageSeeker.seek(before: last.nextStart, begins: ProTVTimeline.firstDay.start) { page in
             do {
                 let (stories, last) = try await load(page)
                 guard let newest = stories.first?.publishedAt, let oldest = stories.last?.publishedAt else { return .beyondEnd }
                 return .span(.init(newest: newest, oldest: oldest, lastPage: last))
             } catch HTTPClient.HTTPError.status {
                 return .beyondEnd
+            } catch HTTPClient.HTTPError.paused(let until) {
+                return .paused(until: until)
             } catch {
                 return .failed
             }
         }
-        guard start.reachesPeriod else { return }
+        guard start.reachesPeriod, start.pausedUntil == nil else { return }
         let person = AuthorNormalizer.name(fromAuthorSlug: slug)
         var page = start.page
-        while !Task.isCancelled, page < start.page + 40, let (stories, lastPage) = try? await load(page) {
+        while !Task.isCancelled, page < start.page + Self.topicPages, let (stories, lastPage) = try? await load(page) {
             await collector.add(stories.map { story in
                 var story = story
                 story.taggedPerson = person

@@ -174,7 +174,12 @@ final class BriefingModel {
     /// „Reîncearcă": asks again every selected outlet that failed.
     func retryFailed() {
         stopped = []
-        connectionReturned()
+        guard failedSources.contains(.protv) else { return connectionReturned() }
+        Task { [weak self] in
+            // The person asks now: a pause of the site is no reason to wait.
+            await SiteGate.shared.resetArchiveCooldowns()
+            self?.connectionReturned()
+        }
     }
 
     /// Online again: the outlets that did not answer for the day on the page are asked once more.
