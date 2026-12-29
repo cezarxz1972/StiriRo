@@ -68,6 +68,9 @@ jobs:
         env:
           ONLINE: ${{ github.event_name == 'workflow_dispatch' }}
         run: scripts/mac-check/run.sh "$RUNNER_TEMP/report"
+      - name: Sidebar in Dark and Light Mode
+        if: ${{ !cancelled() && !inputs.background_only }}
+        run: scripts/mac-check/sidebar.sh *.app "$RUNNER_TEMP/report"
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
