@@ -96,7 +96,7 @@ public actor TitleArchive {
         let rows = try? database.query("SELECT source, published, precise, address, title FROM stories WHERE \(condition) ORDER BY published DESC LIMIT \(limit)", values) { row -> Article? in
             guard let source = Self.sources[safe: Int(row.double(0))], let address = row.text(3),
                   let url = URL(string: address.hasPrefix("/") ? Self.base(source) + address : address), !DateArchiveProvider.isDigi24Show(url) else { return nil }
-            let title = row.text(4).flatMap { $0.isEmpty ? nil : $0 } ?? SitemapParser.title(fromSlug: url)
+            let title = row.text(4).flatMap { $0.isEmpty ? nil : $0 }
             return ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
                                                 published: Date(timeIntervalSince1970: row.double(1)), author: nil, source: source,
                                                 precision: [.unknown, .day, .minute][safe: Int(row.double(2))] ?? .unknown)

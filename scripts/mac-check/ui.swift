@@ -9,6 +9,8 @@
 //   ui <pid> write <text>                type where the cursor is
 //   ui <pid> key <code> [cmd]            press a virtual key
 //   ui <pid> scroll <lines>              scroll in the middle of the main window
+//   ui <pid> place <x> <y> <w> <h>       move and resize the main window
+//   ui <pid> scroll-at <x%> <lines>      scroll at that share of the main window's width
 //   ui <pid> glide <points/s> <seconds>  scroll like two fingers on a trackpad, 60 steps a second
 //   ui <pid> click <x%> <y%>             click at a position inside the main window
 import AppKit
@@ -157,10 +159,22 @@ case "key":
         event?.post(tap: .cghidEventTap)
         usleep(60_000)
     }
-case "scroll":
+case "place":
+    let numbers = arguments.dropFirst(3).compactMap(Double.init)
+    let windows: [AXUIElement] = value(app, kAXWindowsAttribute) ?? []
+    guard numbers.count == 4, let window = windows.first else { fail("bad place") }
+    var origin = CGPoint(x: numbers[0], y: numbers[1]), size = CGSize(width: numbers[2], height: numbers[3])
+    // Twice: a window wider than the screen may refuse the new position until it is smaller.
+    for _ in 0..<2 {
+        AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &origin)!)
+        AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+    }
+case "scroll", "scroll-at":
     let window = mainWindowFrame()
-    let lines = Int32(arguments[3]) ?? 0
-    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: window.midX + 100, y: window.midY), mouseButton: .left)?.post(tap: .cghidEventTap)
+    let atShare = arguments[2] == "scroll-at"
+    let lines = Int32(arguments[atShare ? 4 : 3]) ?? 0
+    let x = atShare ? window.minX + window.width * (Double(arguments[3]) ?? 50) / 100 : window.midX + 100
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: window.midY), mouseButton: .left)?.post(tap: .cghidEventTap)
     for _ in 0..<20 {
         CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -lines / 20, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
         usleep(100_000)

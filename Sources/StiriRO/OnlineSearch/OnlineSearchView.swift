@@ -41,6 +41,8 @@ struct OnlineSearchView: View {
         .softTopEdge()
         .background(Theme.canvas)
         .onAppear { search.keepSource(in: model.allSources) }
+        // Another page of the sidebar: nothing is asked for a page nobody looks at.
+        .onDisappear { search.stop() }
     }
 
     // MARK: Sections
@@ -59,31 +61,42 @@ struct OnlineSearchView: View {
         }
     }
 
-    /// "Caută în toți anii": the button, then how far the search got.
+    /// "Caută în toți anii": the button, then how far the search got, with what can be done about it.
     @ViewBuilder
     private func allYearsRow(_ search: OnlineSearchModel) -> some View {
         if let progress = search.allYears {
             HStack(spacing: 8) {
                 if progress.isRunning { Spinner(.small) }
-                Text(allYearsText(progress)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                Text(progress.isRunning ? "Căutare online · \(progress.summary)" : progress.summary)
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if progress.texts.canRetry {
+                    Button("Reîncearcă GDELT", action: search.retryTexts)
+                        .help("Întreabă din nou GDELT, care caută nume și în textul știrilor din ultimele trei luni")
+                }
                 Spacer(minLength: 8)
-                if progress.isRunning { Button("Oprește", action: search.stopAllYears).buttonStyle(.bordered) }
+                continueButton(search)
+                if progress.isRunning { Button("Oprește", action: search.stop) }
             }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
         } else if search.shown != nil, search.failure == nil {
             Button("Caută în toți anii, din 2008", systemImage: "clock.arrow.circlepath") { search.searchAllYears() }
                 .buttonStyle(.bordered)
-                .help("Întreabă Google News an cu an și GDELT, care caută și în textul știrilor din 2017 încoace")
+                .help("Întreabă Google News pe perioade și GDELT, care caută nume și în textul știrilor din ultimele trei luni")
         }
     }
 
-    private func allYearsText(_ progress: AllYearsProgress) -> String {
-        let texts = switch progress.texts {
-        case .searching: progress.isRunning ? "se caută și în textul știrilor" : "căutarea în text a fost oprită"
-        case .found(let count): "\(count) găsite în textul știrilor"
-        case .unavailable: "căutarea în text (GDELT) nu răspunde acum"
+    /// Reads only the stretches of time not read yet.
+    @ViewBuilder
+    private func continueButton(_ search: OnlineSearchModel) -> some View {
+        if let title = search.allYears?.continueTitle {
+            Button(title, systemImage: "clock.arrow.circlepath", action: search.continueAllYears)
+                .help("Întreabă Google News doar pentru perioadele care lipsesc")
         }
-        let years = "Google News: \(progress.done) din \(progress.total) intervale" + (progress.failure == nil ? "" : ", apoi nu a mai răspuns")
-        return years + " · " + texts
     }
 
     @ViewBuilder
@@ -98,7 +111,11 @@ struct OnlineSearchView: View {
         } else if search.shown == nil {
             HStack(spacing: 8) {
                 Spinner(.small)
-                Text("Se caută online…").foregroundStyle(.secondary)
+                Text("Căutare online · Google News…").foregroundStyle(.secondary)
+                Button("Oprește", action: search.stop)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
             }
             .frame(maxWidth: .infinity, minHeight: 80)
             .transition(.opacity)
@@ -109,7 +126,14 @@ struct OnlineSearchView: View {
             }
         } else {
             ForEach(search.online.prefix(search.onlineShown)) { OnlineResultRow(result: $0) }
-            if search.online.count > search.onlineShown { moreButton(action: search.showMoreOnline) }
+            if search.online.count > search.onlineShown {
+                moreButton(action: search.showMoreOnline)
+            } else {
+                continueButton(search)
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
         }
     }
 

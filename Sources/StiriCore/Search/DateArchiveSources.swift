@@ -109,7 +109,7 @@ extension DateArchiveProvider {
             // Dated before the day: it had appeared by then.
             guard let id = articleID(entry.url), band.contains(id), entry.date.map({ $0 >= day.nextStart }) ?? true,
                   isArticle(entry.url, source: source), seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { continue }
-            result.doubtful.append(ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+            result.doubtful.append(ArticleListingParser.article(url: entry.url, title: entry.title,
                                                                 summary: "", imageURL: entry.imageURL, published: interpolate(id: id, anchors: own, day: day),
                                                                 author: nil, source: source, precision: .day))
         }
@@ -196,7 +196,7 @@ extension DateArchiveProvider {
                 published = noon(of: day)
                 precision = .day
             }
-            return ArticleListingParser.article(url: entry.url, title: entry.title ?? SitemapParser.title(fromSlug: entry.url),
+            return ArticleListingParser.article(url: entry.url, title: entry.title,
                                                 summary: "", imageURL: entry.imageURL, published: published, author: nil, source: source,
                                                 precision: precision)
         }
@@ -236,7 +236,7 @@ extension DateArchiveProvider {
                   url.path().hasPrefix("/\(section)/"), let day = urlDay(url),
                   seen.insert(URLCanonicalizer.canonical(url)).inserted else { continue }
             let anchor = HTMLText.plainText(String(match.output.2))
-            let title = anchor.count >= 15 && !RomanianText.normalize(anchor).hasPrefix("citeste") ? anchor : SitemapParser.title(fromSlug: url)
+            let title = anchor.count >= 15 && !RomanianText.normalize(anchor).hasPrefix("citeste") ? anchor : nil
             items.append((day, ArticleListingParser.article(url: url, title: title, summary: "", imageURL: nil,
                                                             published: noon(of: day), author: nil, source: .agerpres, precision: .day)))
         }

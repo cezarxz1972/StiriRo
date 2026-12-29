@@ -82,9 +82,9 @@ public actor AuthorEnrichmentService {
         return AuthorNormalizer.isDesk(author) || AuthorNormalizer.isInitials(author)
     }
 
-    /// A byline or a real publication date is still missing.
+    /// A byline, a real publication date or the headline itself is still missing.
     public static func needsEnrichment(_ article: Article) -> Bool {
-        needsAuthor(article) || !article.hasVerifiedDate
+        needsAuthor(article) || !article.hasVerifiedDate || article.isPlaceholderTitle
     }
 
     /// Queues articles that still need a byline (or date) and were never inspected. `.visible` puts them
@@ -99,8 +99,8 @@ public actor AuthorEnrichmentService {
         guard !candidates.isEmpty else { return 0 }
         let checked = await store?.checkedAuthorIDs(among: candidates.map(\.id)) ?? []
         // State may have moved on during the lookup. A page already read for its byline is read
-        // again only when the date is still unknown.
-        candidates.removeAll { (checked.contains($0.id) && $0.hasVerifiedDate) || attempted.contains($0.id) }
+        // again only when the date is still unknown, or the headline is still the one of its address.
+        candidates.removeAll { (checked.contains($0.id) && $0.hasVerifiedDate && !$0.isPlaceholderTitle) || attempted.contains($0.id) }
         switch priority {
         case .visible:
             let ids = Set(candidates.map(\.id))
@@ -189,7 +189,7 @@ public actor AuthorEnrichmentService {
         queued.remove(article.id)
         attempted.insert(article.id)
         lastRead[article.id] = .now
-        if ProTVEndpointClass.isCounted(article.url), await !gate.protv.claim(as: urgency(article)) {
+        if ProTVEndpointClass.isCounted(article.url), await !gate.pacer(for: article.url, as: urgency(article)).claim(as: urgency(article)) {
             // Someone else took that page meanwhile.
             requeue(article)
             return nil
@@ -222,14 +222,15 @@ public actor AuthorEnrichmentService {
     public func drain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                       onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void = { _ in },
                       onEdits: @escaping @Sendable ([String: Date]) async -> Void = { _ in },
-                      onImages: @escaping @Sendable ([String: URL]) async -> Void = { _ in }) async {
+                      onImages: @escaping @Sendable ([String: URL]) async -> Void = { _ in },
+                      onHeadlines: @escaping @Sendable ([Article]) async -> Void = { _ in }) async {
         if let running = activeDrain {
             await running.value
             return
         }
         guard !isPausedFlag, !Task.isCancelled, !queue.isEmpty else { return }
         isDraining = true
-        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages) }
+        let work = Task { await self.runDrain(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages, onHeadlines: onHeadlines) }
         activeDrain = work
         await withTaskCancellationHandler {
             await work.value
@@ -241,7 +242,8 @@ public actor AuthorEnrichmentService {
     private func runDrain(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                           onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
                           onEdits: @escaping @Sendable ([String: Date]) async -> Void,
-                          onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
+                          onImages: @escaping @Sendable ([String: URL]) async -> Void,
+                          onHeadlines: @escaping @Sendable ([Article]) async -> Void) async {
         defer {
             // Cleared on the actor before the work task completes, so a waiting caller always
             // sees the drain finished.
@@ -249,7 +251,7 @@ public actor AuthorEnrichmentService {
             activeDrain = nil
         }
         repeat {
-            await drainOnce(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
+            await drainOnce(onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages, onHeadlines: onHeadlines)
             // Items queued while the last batch was being written are picked up here.
             guard !Task.isCancelled, !isPausedFlag, let next = await nextStart(), next <= .now else { return }
         } while true
@@ -258,7 +260,8 @@ public actor AuthorEnrichmentService {
     private func drainOnce(onBatch: @escaping @Sendable ([String: String]) async -> Void,
                            onDates: @escaping @Sendable ([String: VerifiedDate?]) async -> Void,
                           onEdits: @escaping @Sendable ([String: Date]) async -> Void,
-                          onImages: @escaping @Sendable ([String: URL]) async -> Void) async {
+                          onImages: @escaping @Sendable ([String: URL]) async -> Void,
+                          onHeadlines: @escaping @Sendable ([Article]) async -> Void) async {
         let client = client, paced = paced, timeout = perArticleTimeout
         var pending: [PageFacts] = []
         var lastFlush = ContinuousClock.now
@@ -286,7 +289,8 @@ public actor AuthorEnrichmentService {
                                                dateChanged: applied.publishedAt != article.publishedAt
                                                    || applied.effectiveDatePrecision != article.effectiveDatePrecision,
                                                foundEdit: applied.outletUpdatedAt != article.outletUpdatedAt ? applied.outletUpdatedAt : nil,
-                                               foundImage: article.imageURL == nil ? applied.imageURL : nil), isPaused: false)
+                                               foundImage: article.imageURL == nil ? applied.imageURL : nil,
+                                               foundHeadline: article.isPlaceholderTitle && !applied.isPlaceholderTitle), isPaused: false)
                 }
             }
             while !Task.isCancelled && !isPausedFlag {
@@ -306,7 +310,7 @@ public actor AuthorEnrichmentService {
                 }
                 let due = lastFlush.duration(to: .now) >= flushInterval
                 if pending.count >= batchSize || (running == 0 && queue.isEmpty) || (due && !pending.isEmpty) {
-                    await flush(&pending, onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
+                    await flush(&pending, onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages, onHeadlines: onHeadlines)
                     lastFlush = .now
                 }
             }
@@ -315,7 +319,7 @@ public actor AuthorEnrichmentService {
                 if let result { pending.append(result) } else { requeue(article) }
             }
         }
-        await flush(&pending, onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages)
+        await flush(&pending, onBatch: onBatch, onDates: onDates, onEdits: onEdits, onImages: onImages, onHeadlines: onHeadlines)
     }
 
     /// A read interrupted by a pause goes back to the front of the queue (never lost).
@@ -336,6 +340,8 @@ public actor AuthorEnrichmentService {
         var foundEdit: Date?
         /// The page's image, for a row that had none.
         var foundImage: URL?
+        /// The page's headline took the place of the one made from the address.
+        var foundHeadline = false
     }
 
     /// Persists a batch atomically (bylines, verified dates, search index, feed cache), then
@@ -343,7 +349,8 @@ public actor AuthorEnrichmentService {
     private func flush(_ pending: inout [PageFacts], onBatch: @Sendable ([String: String]) async -> Void,
                        onDates: @Sendable ([String: VerifiedDate?]) async -> Void,
                        onEdits: @Sendable ([String: Date]) async -> Void,
-                       onImages: @Sendable ([String: URL]) async -> Void) async {
+                       onImages: @Sendable ([String: URL]) async -> Void,
+                       onHeadlines: @Sendable ([Article]) async -> Void) async {
         guard !pending.isEmpty else { return }
         let batch = pending
         pending = []
@@ -366,6 +373,8 @@ public actor AuthorEnrichmentService {
         if !edits.isEmpty { await onEdits(edits) }
         let images = Dictionary(batch.compactMap { facts in facts.foundImage.map { (facts.article.id, $0) } }, uniquingKeysWith: { a, _ in a })
         if !images.isEmpty { await onImages(images) }
+        let headlines = batch.filter(\.foundHeadline).map(\.article)
+        if !headlines.isEmpty { await onHeadlines(headlines) }
     }
 
     /// Reader / extraction write-back: the page was read, so the URL never needs a fetch again.

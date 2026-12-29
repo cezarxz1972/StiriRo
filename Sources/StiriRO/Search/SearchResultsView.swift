@@ -56,13 +56,14 @@ struct SearchResultsView: View {
                             let verified = model.publishedDate(for: article)
                             let exact = RomanianDate.exact(verified)
                             let verifying = exact == nil && (search.hydratingIDs.contains(article.id) || model.isVerifyingDate(article))
-                            ArticleRow(article: article, showsDate: exact != nil || verifying) {
+                            ArticleRow(article: article, showsDate: exact != nil || verifying, showsSummary: true, reading: search.cardState(article)) {
                                 Text(exact ?? RomanianDate.verifying)
                                     .monospacedDigit()
                                     .opacity(exact == nil ? 0.7 : 1)
                                     .help(RomanianDate.full(verified) ?? "Data publicării se verifică pe pagina articolului")
                             }
                             .onAppear { search.rowAppeared(article) }
+                            .onDisappear { search.rowDisappeared(article) }
                             if let snippet = search.snippets[article.id] {
                                 BodySnippetLine(snippet: snippet)
                             }
@@ -85,6 +86,8 @@ struct SearchResultsView: View {
         .onChange(of: layoutState.wrappedValue) { _, layout in
             if layout == .timeline { model.articleSelection.end() }
         }
+        .onAppear { search.pageShown(true) }
+        .onDisappear { search.pageShown(false) }
         .onExitCommand {
             if model.articleSelection.isActive { model.articleSelection.end() } else { model.searchText = "" }
         }

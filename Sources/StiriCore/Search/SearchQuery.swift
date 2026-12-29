@@ -118,19 +118,21 @@ public enum SearchMatcher {
         return score
     }
 
-    public static func sorted(_ articles: [Article], query: SearchQuery) -> [Article] {
+    /// - Parameter date: what a story is placed by; its publication time unless said otherwise.
+    public static func sorted(_ articles: [Article], query: SearchQuery, by date: (Article) -> Date = \.publishedAt) -> [Article] {
+        let dated = articles.map { (article: $0, date: date($0)) }
         switch query.sort {
         case .newest:
-            articles.sorted { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
+            return dated.sorted { ($0.date, $0.article.id) > ($1.date, $1.article.id) }.map(\.article)
         case .oldest:
-            articles.sorted { ($0.publishedAt, $0.id) < ($1.publishedAt, $1.id) }
+            return dated.sorted { ($0.date, $0.article.id) < ($1.date, $1.article.id) }.map(\.article)
         case .relevance:
-            articles.map { ($0, score($0, query: query)) }
+            return dated.map { ($0, score($0.article, query: query)) }
                 .sorted { a, b in
                     if a.1 != b.1 { return a.1 > b.1 }
-                    return a.0.publishedAt > b.0.publishedAt
+                    return a.0.date > b.0.date
                 }
-                .map(\.0)
+                .map(\.0.article)
         }
     }
 

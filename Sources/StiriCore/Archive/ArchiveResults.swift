@@ -22,7 +22,9 @@ public struct ArchiveResults: Sendable {
     /// - Parameters:
     ///   - local: ids of matches from the local index (their words, also in the body, are known to match).
     ///   - checksWords: `found` is everything of a day, whatever the words: they are checked here.
-    public static func build(_ found: [Article], local: Set<String>, query: SearchQuery, checksWords: Bool = false) -> ArchiveResults {
+    ///   - places: the date a story was listed by before its page gave the exact time. It keeps its place
+    ///     in the list while it stays on the same day, so completing a card never moves it.
+    public static func build(_ found: [Article], local: Set<String>, query: SearchQuery, checksWords: Bool = false, places: [String: Date] = [:]) -> ArchiveResults {
         var results = ArchiveResults()
         let words = query.wordsOnly
         var everyOutlet = query
@@ -57,7 +59,10 @@ public struct ArchiveResults: Sendable {
             shown.append(article)
             if article.showsVideo { results.videoCount += 1 }
         }
-        results.articles = SearchMatcher.sorted(shown, query: query)
+        results.articles = SearchMatcher.sorted(shown, query: query) { article in
+            guard let place = places[article.id], CalendarDay(containing: place) == CalendarDay(containing: article.publishedAt) else { return article.publishedAt }
+            return place
+        }
         results.undecided.sort { ($0.publishedAt, $0.id) > ($1.publishedAt, $1.id) }
         let dates = shown.lazy.filter(\.hasVerifiedDate).map(\.publishedAt)
         results.firstDay = dates.min().map(CalendarDay.init(containing:))
@@ -66,8 +71,8 @@ public struct ArchiveResults: Sendable {
     }
 
     /// The same, off the calling actor.
-    @concurrent public static func built(_ found: [Article], local: Set<String>, query: SearchQuery, checksWords: Bool) async -> ArchiveResults {
-        build(found, local: local, query: query, checksWords: checksWords)
+    @concurrent public static func built(_ found: [Article], local: Set<String>, query: SearchQuery, checksWords: Bool, places: [String: Date] = [:]) async -> ArchiveResults {
+        build(found, local: local, query: query, checksWords: checksWords, places: places)
     }
 
     /// "Apr 2020 – Dec 2026", "Dec 2026"; nil when no date is known.

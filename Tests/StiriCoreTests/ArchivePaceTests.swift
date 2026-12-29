@@ -5,7 +5,9 @@ import Testing
 
 extension SiteGate {
     /// One without a pace, for tests about something else.
-    static func roomy() -> SiteGate { SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 10_000, concurrent: 100, breath: 0...0))) }
+    static func roomy() -> SiteGate {
+        SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 10_000, concurrent: 100, breath: 0...0)), stories: ProTVRequestPacer(pace: .init(burst: 10_000, concurrent: 100, breath: 0...0)))
+    }
 }
 
 /// How fast an archive is read: what a site allows, waits that are said out loud, and "busy, later".
@@ -15,7 +17,8 @@ struct ArchivePaceTests {
 
     /// A gate without the breath between two pages; the lists of stirileprotv.ro rest when asked for.
     static func gate(resting: Bool = false, burst: Double = 10, refill: TimeInterval = 8) async -> SiteGate {
-        let gate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: burst, refill: refill, breath: 0...0)))
+        let gate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: burst, refill: refill, breath: 0...0)),
+                            stories: ProTVRequestPacer(pace: .init(burst: burst, refill: refill, breath: 0...0)))
         if resting { await gate.recordRefusal(page, retryAfter: 600) }
         return gate
     }

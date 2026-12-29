@@ -265,8 +265,7 @@ public enum SitemapMatcher {
                   seen.insert(URLCanonicalizer.canonical(entry.url)).inserted else { return nil }
             let day = entry.date.map(CalendarDay.init(containing:))
             let isKnown = day.map { $0 >= volume.first && $0 <= volume.last } ?? false
-            let title = entry.title ?? SitemapParser.title(fromSlug: entry.url)
-            return ArticleListingParser.article(url: entry.url, title: title, summary: "", imageURL: entry.imageURL,
+            return ArticleListingParser.article(url: entry.url, title: entry.title, summary: "", imageURL: entry.imageURL,
                                                 published: isKnown ? entry.date ?? volume.last.start : volume.last.start, author: nil,
                                                 source: source, precision: isKnown ? .day : .unknown)
         }

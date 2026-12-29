@@ -83,20 +83,20 @@ public actor PacedFetcher: HTTPFetching {
                 return try await request()
             }
         }
+        let urgency = max(urgency ?? self.urgency, ProTVRequestPacer.urgency), pacer = gate.pacer(for: url, as: urgency)
         if !isForced, let until = await gate.pausedUntil(url) {
-            if isPaid { await gate.protv.refund() }
+            if isPaid { await pacer.refund() }
             throw HTTPClient.HTTPError.paused(until: until)
         }
-        guard ProTVEndpointClass.isCounted(url) else { return try await ask(url, isForced: isForced, request) }
-        let urgency = max(urgency ?? self.urgency, ProTVRequestPacer.urgency)
-        return try await gate.protv.run(url, as: urgency, patience: patience, isPaid: isPaid) { try await ask(url, isForced: isForced, request) }
+        guard ProTVEndpointClass.isCounted(url) else { return try await ask(url, isForced: isForced, paidTo: nil, request) }
+        return try await pacer.run(url, as: urgency, patience: patience, isPaid: isPaid) { try await ask(url, isForced: isForced, paidTo: pacer, request) }
     }
 
     /// One request to stirileprotv.ro, never repeated: a refusal starts the pause of its kind of page.
-    private nonisolated func ask<T: Sendable>(_ url: URL, isForced: Bool, _ request: @Sendable () async throws -> T) async throws -> T {
+    private nonisolated func ask<T: Sendable>(_ url: URL, isForced: Bool, paidTo pacer: ProTVRequestPacer?, _ request: @Sendable () async throws -> T) async throws -> T {
         // The pause may have begun while the page waited for its turn.
         guard await gate.admits(url, forced: isForced) else {
-            if ProTVEndpointClass.isCounted(url) { await gate.protv.refund() }
+            await pacer?.refund()
             throw HTTPClient.HTTPError.paused(until: await gate.pausedUntil(url) ?? .now.addingTimeInterval(5))
         }
         let sentAt = Date.now
@@ -132,7 +132,8 @@ public actor PacedFetcher: HTTPFetching {
     public func expectedWait(for url: URL) async -> TimeInterval {
         guard Self.isSlow(url) else { return 0 }
         if let until = await gate.pausedUntil(url) { return max(0.1, until.timeIntervalSinceNow) }
-        return ProTVEndpointClass.isCounted(url) ? await gate.protv.wait(as: max(urgency, ProTVRequestPacer.urgency)) : 0
+        let urgency = max(urgency, ProTVRequestPacer.urgency)
+        return ProTVEndpointClass.isCounted(url) ? await gate.pacer(for: url, as: urgency).wait(as: urgency) : 0
     }
 
     public func refusal(for url: URL) async -> String? { await gate.refusal(for: url) }

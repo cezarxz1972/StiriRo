@@ -121,6 +121,8 @@ final class AppModel {
     private let dateOverrides = KeyedFacts<VerifiedDate>()
     /// Pages read that print no publication date at all (the placeholder then gives way).
     private let undatedIDs = KeyedFacts<Bool>()
+    /// Stories known by their address alone whose page was read since (`current(_:)`).
+    private let headlines = KeyedFacts<Article>()
     @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
     @ObservationIgnored private var enrichmentGeneration = 0
     @ObservationIgnored private var visibleAuthorBuffer: [Article] = []
@@ -350,7 +352,8 @@ final class AppModel {
                                        client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1, urgency: .background))
         titleArchive = titles
         search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: pages, sitemaps: sitemaps, store: store, recovery: recovery, perSourceTimeout: .seconds(20)),
-                             dateService: archive, hydrator: ArticleHydrator(client: HTTPClient(timeout: 10), maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true))
+                             dateService: archive, hydrator: ArticleHydrator(client: HTTPClient(timeout: 10), maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true,
+                                                                              savedCopy: { try await wayback.data(from: $0) }))
         onlineSearch = OnlineSearchModel { query in
             let saved = await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
             let known = Set(saved.map(\.id))
@@ -961,12 +964,19 @@ final class AppModel {
     private func needsAuthor(_ article: Article) -> Bool {
         AuthorEnrichmentService.needsAuthor(article.withAuthor(authorOverrides.peek(article.id)))
             || (!article.hasVerifiedDate && dateOverrides.peek(article.id) == nil && undatedIDs.peek(article.id) == nil)
+            || (article.isPlaceholderTitle && headlines.peek(article.id) == nil)
+    }
+
+    /// The article with the headline its page gave since, for a row still holding the copy made from
+    /// its address (smart folders, online search, Latest).
+    func current(_ article: Article) -> Article {
+        article.isPlaceholderTitle ? headlines[article.id] ?? article : article
     }
 
     /// Priority 1: a card without a journalist's name came on screen (any page). Coalesced for a
     /// moment, then pushed to the front of the queue so its byline pops in within about a second.
     func cardAppeared(_ article: Article) {
-        guard needsAuthor(article), !dateEdition.isHydrating(article.id), !search.hydratingIDs.contains(article.id) else { return }
+        guard needsAuthor(article), !dateEdition.isHydrating(article.id), !search.completes(article) else { return }
         // Facts already known here travel with it, so the page is read only for what is missing.
         let known = dateOverrides.peek(article.id).map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
         visibleAuthorBuffer.append(known.withAuthor(authorOverrides.peek(article.id)))
@@ -1029,7 +1039,11 @@ final class AppModel {
                                            await ScrollActivity.shared.rest()
                                            await self?.applyEdits(found)
                                        },
-                                       onImages: { [weak self] found in await self?.applyImages(found) })
+                                       onImages: { [weak self] found in await self?.applyImages(found) },
+                                       onHeadlines: { [weak self] found in
+                                           await ScrollActivity.shared.rest()
+                                           await self?.applyHeadlines(found)
+                                       })
                 // Items queued just as the drain finished: drain again, otherwise stop. A paused
                 // or empty service returns at once, so this never spins.
                 guard !Task.isCancelled, !(await enrichment.isPaused), let next = await enrichment.nextStart() else { break }
@@ -1136,6 +1150,11 @@ final class AppModel {
         Task { [pages] in
             for (page, image) in pages { await ArticleImageResolver.shared.record(image, forArticle: page) }
         }
+    }
+
+    /// Headlines read from the pages of stories known by their address alone (already persisted).
+    private func applyHeadlines(_ found: [Article]) {
+        headlines.merge(Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
     }
 
     /// The reader extracted the page's own publication date (already persisted by

@@ -78,6 +78,11 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// The outlet no longer has the page: this is the copy the Wayback Machine kept, with the
     /// page's own date and text. Optional so older caches decode.
     public var archivedCopyURL: URL?
+    /// The headline was made from the address (a month file or a saved address gives nothing else):
+    /// true until the story's page, a feed or a list gives the real one, false once its page confirmed
+    /// that the headline reads just like its address. nil says nothing: most headlines come from the
+    /// outlet, and rows cached before this flag are told apart by their look (`isPlaceholderTitle`).
+    public var isSlugStub: Bool?
 
     public init(
         id: String,
@@ -100,7 +105,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         hasVideo: Bool? = nil,
         videoDuration: TimeInterval? = nil,
         videoURL: URL? = nil,
-        archivedCopyURL: URL? = nil
+        archivedCopyURL: URL? = nil,
+        isSlugStub: Bool? = nil
     ) {
         self.id = id
         self.source = source
@@ -123,6 +129,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         self.videoDuration = videoDuration
         self.videoURL = videoURL
         self.archivedCopyURL = archivedCopyURL
+        self.isSlugStub = isSlugStub
     }
 
     /// The article is known, or announces itself, to carry a video. What its page said wins over
@@ -201,7 +208,38 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
 
     /// The headline was derived from the URL slug (sitemap without titles) and still needs the
     /// real one from the page ("hydration").
-    public var isPlaceholderTitle: Bool { title == SitemapParser.title(fromSlug: url) }
+    public var isPlaceholderTitle: Bool { isSlugStub ?? looksLikeSlugStub }
+
+    /// For rows cached without the flag: the headline is exactly what the address gives, or nothing
+    /// is known besides the same words without a single diacritic, capital or punctuation mark.
+    var looksLikeSlugStub: Bool {
+        if title == SitemapParser.title(fromSlug: url) { return true }
+        guard summary.isEmpty, imageURL == nil, author == nil else { return false }
+        let letters = title.dropFirst().unicodeScalars
+        guard letters.allSatisfy({ $0 == " " || ("a"..."z").contains($0) || ("0"..."9").contains($0) }) else { return false }
+        let words = RomanianText.normalize(title)
+        // An id left at the end of the address counts as well.
+        return words == RomanianText.normalize(SitemapParser.title(fromSlug: url)) || words == ArticleStore.urlSlug(url)
+    }
+
+    /// The headline to show when the story's page could not be read: the words of the address, with
+    /// the hyphens an address loses ("intr un" → "într-un").
+    public var readableTitle: String { isPlaceholderTitle ? SlugHeadline.readable(title) : title }
+
+    /// Copy with a headline and summary the outlet itself printed. What it had made from its address
+    /// goes; category and "noise" follow the real words.
+    func headlined(_ title: String, summary: String, isSlugStub: Bool?) -> Article {
+        guard title != self.title || summary != self.summary || isSlugStub != self.isSlugStub else { return self }
+        var result = Article(
+            id: id, source: source, title: title, summary: summary, url: url, imageURL: imageURL, publishedAt: publishedAt,
+            category: title == self.title ? category : CategoryClassifier.classify(source: source, rawCategory: rawCategory, url: url, title: title, summary: summary),
+            rawCategory: rawCategory, isNoise: title == self.title ? isNoise : NoiseFilter.isNoise(title: title, rawCategory: rawCategory, url: url),
+            author: author, previousTitle: previousTitle, previousSummary: previousSummary, contentUpdatedAt: contentUpdatedAt,
+            datePrecision: datePrecision, bodyUpdatedAt: bodyUpdatedAt, outletUpdatedAt: outletUpdatedAt, hasVideo: hasVideo,
+            videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL, isSlugStub: isSlugStub)
+        result.taggedPerson = taggedPerson
+        return result
+    }
 
     /// Combines two copies of the same URL: a real headline (and its exact time) beats a slug
     /// one, a journalist beats a desk, and missing summary / image / author are filled in.
@@ -216,7 +254,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             author: primary.author, previousTitle: primary.previousTitle, previousSummary: primary.previousSummary,
             contentUpdatedAt: primary.contentUpdatedAt, datePrecision: primary.datePrecision,
             bodyUpdatedAt: primary.bodyUpdatedAt,
-            outletUpdatedAt: [primary.outletUpdatedAt, secondary.outletUpdatedAt].compactMap { $0 }.max())
+            outletUpdatedAt: [primary.outletUpdatedAt, secondary.outletUpdatedAt].compactMap { $0 }.max(),
+            isSlugStub: primary.isSlugStub ?? (primary.title == secondary.title ? secondary.isSlugStub : nil))
         // The copy that knows about the video wins; "has one" beats "none seen".
         let withVideo = [primary, secondary].first { $0.hasVideo == true } ?? [primary, secondary].first { $0.hasVideo != nil }
         result.hasVideo = withVideo?.hasVideo
@@ -226,7 +265,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         // Found on the outlet's own lists: the page is there after all.
         result.archivedCopyURL = primary.archivedCopyURL == nil || secondary.archivedCopyURL == nil ? nil : primary.archivedCopyURL
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
-        if !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
+        // What a month file says (its last edit) never moves a story whose page was read.
+        let isFromAddress = secondary.isPlaceholderTitle && !primary.isPlaceholderTitle && primary.effectiveDatePrecision > .day
+        if !isFromAddress, !result.hasVerifiedDate || secondary.effectiveDatePrecision > result.effectiveDatePrecision {
             if secondary.hasVerifiedDate {
                 result.publishedAt = secondary.publishedAt
                 result.datePrecision = secondary.datePrecision
@@ -240,13 +281,15 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// This copy with what it lacks taken from one read earlier. What it says itself stays.
     func completed(from known: Article) -> Article {
         var result = self
-        if (isPlaceholderTitle && !known.isPlaceholderTitle) || (summary.isEmpty && !known.summary.isEmpty) {
-            let title = isPlaceholderTitle ? known.title : title
-            result = Article(id: id, source: source, title: title, summary: summary.isEmpty ? known.summary : summary, url: url, imageURL: imageURL,
-                             publishedAt: publishedAt, category: title == self.title ? category : known.category, rawCategory: rawCategory ?? known.rawCategory,
-                             isNoise: title == self.title ? isNoise : known.isNoise, author: author, previousTitle: previousTitle, previousSummary: previousSummary,
+        let takesTitle = isPlaceholderTitle && !known.isPlaceholderTitle
+        if takesTitle || (summary.isEmpty && !known.summary.isEmpty) {
+            // Read before: category and "noise" were settled by the real headline.
+            result = Article(id: id, source: source, title: takesTitle ? known.title : title, summary: summary.isEmpty ? known.summary : summary, url: url, imageURL: imageURL,
+                             publishedAt: publishedAt, category: takesTitle ? known.category : category, rawCategory: rawCategory ?? known.rawCategory,
+                             isNoise: takesTitle ? known.isNoise : isNoise, author: author, previousTitle: previousTitle, previousSummary: previousSummary,
                              contentUpdatedAt: contentUpdatedAt, datePrecision: datePrecision, bodyUpdatedAt: bodyUpdatedAt, outletUpdatedAt: outletUpdatedAt,
-                             hasVideo: hasVideo, videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL)
+                             hasVideo: hasVideo, videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL,
+                             isSlugStub: takesTitle ? known.isSlugStub : isSlugStub)
             result.taggedPerson = taggedPerson
         }
         if imageURL == nil, let picture = known.imageURL, !PromoImageFilter.isPromo(picture) { result.imageURL = picture }
