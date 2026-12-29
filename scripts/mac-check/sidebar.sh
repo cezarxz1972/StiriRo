@@ -13,10 +13,15 @@ swiftc -O "${0:A:h}/ui.swift" -o "$UI" || exit 1
 ui() { "$UI" "$PID" "$@" }
 shot() { sleep 1.5; screencapture -x -R0,30,420,670 "$REPORT/$LABEL-$mode-$1.png" }
 
+# As System Settings does it; writing the preference alone is not picked up.
+appearance() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $([[ $1 == dark ]] && echo true || echo false)" }
+is_mode() { [[ "$(defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light)" == ${(C)mode} ]] }
+
 FAILED=0
 for mode in dark light; do
   pkill -9 -x "$PROCESS"; sleep 1
-  if [[ $mode == dark ]]; then defaults write -g AppleInterfaceStyle Dark; else defaults delete -g AppleInterfaceStyle 2>/dev/null; fi
+  appearance $mode; sleep 1
+  is_mode || { echo "❌ the Mac did not switch to $mode"; FAILED=1 }
   "$APP/Contents/MacOS/$PROCESS" >/dev/null 2>&1 &
   PID=$!
   sleep 15
@@ -30,5 +35,5 @@ for mode in dark light; do
   kill -0 "$PID" || { echo "❌ $PROCESS was gone in $mode"; FAILED=1 }
   kill -9 "$PID"
 done
-defaults delete -g AppleInterfaceStyle 2>/dev/null
+appearance light
 exit $FAILED

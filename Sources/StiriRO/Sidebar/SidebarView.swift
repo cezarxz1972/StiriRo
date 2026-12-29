@@ -110,14 +110,19 @@ struct SidebarView: View {
 /// a `Label` in a sidebar hands its symbol to AppKit, which draws it in the row's tint, and that
 /// tint is not guaranteed to stand out from the sidebar or from the selection.
 struct SidebarRowLayout<Icon: View, Title: View>: View {
-    @ViewBuilder let icon: Icon
+    let item: SidebarItem
+    @ViewBuilder let icon: (_ isSelected: Bool) -> Icon
     @ViewBuilder let title: Title
 
+    @Environment(AppModel.self) private var model
+
     var body: some View {
+        let isSelected = model.selection == item
         HStack(spacing: 8) {
             // Outlet marks are 20 points wide, so symbols are centred in the same column.
-            icon.frame(width: 20, alignment: .center)
-            title.lineLimit(1)
+            icon(isSelected).frame(width: 20, alignment: .center)
+            // The list sets only a `Label` in bold when it is selected.
+            title.lineLimit(1).fontWeight(isSelected ? .bold : nil)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -152,11 +157,9 @@ struct SidebarRow: View {
     let item: SidebarItem
     var count: Int = 0
 
-    @Environment(AppModel.self) private var model
-
     var body: some View {
-        SidebarRowLayout {
-            SidebarSymbol(name: symbol, isSelected: model.selection == item)
+        SidebarRowLayout(item: item) { isSelected in
+            SidebarSymbol(name: symbol, isSelected: isSelected)
         } title: {
             Text(title)
         }
@@ -170,7 +173,7 @@ struct SourceSidebarRow: View {
     let status: SourceStatus
 
     var body: some View {
-        SidebarRowLayout {
+        SidebarRowLayout(item: .source(source)) { _ in
             SourceMark(source: source, size: 20)
         } title: {
             Text(source.displayName)
