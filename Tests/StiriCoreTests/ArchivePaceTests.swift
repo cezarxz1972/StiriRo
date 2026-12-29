@@ -22,7 +22,7 @@ struct ArchivePaceTests {
 
     @Test("Ten pages at once, then one every eight seconds: asking and waiting never make the wait longer")
     func purse() async {
-        let purse = ProTVRequestPacer(), start = Date(timeIntervalSince1970: 1_000_000)
+        let purse = ProTVRequestPacer(pace: .init(burst: 10)), start = Date(timeIntervalSince1970: 1_000_000)
         #expect(await purse.wait(as: .search, now: start) == 0)
         for _ in 0..<10 { await purse.pay(now: start) }
         #expect(await purse.wait(as: .search, now: start) == 8)

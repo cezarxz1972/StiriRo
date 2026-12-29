@@ -75,7 +75,7 @@ extension ArchiveSearchService {
             }
         }
         guard let until = resting.values.max(), !Task.isCancelled else {
-            return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: nil, didRead: tries > 0)
+            return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: nil, didRead: tries > 0, limitedUntil: plan.incompleteUntil)
         }
         if let found = await substitute(for: plan, cursor: &cursor, query: query, now: now) {
             return ArchiveStep(articles: found.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: found.note, limitedUntil: until, isFree: found.isFree)
@@ -83,9 +83,10 @@ extension ArchiveSearchService {
         return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: nil, didRead: false, limitedUntil: until)
     }
 
-    /// Something is left to read, at whatever depth.
+    /// Something is left to read, at whatever depth. A reporter whose page could not be looked up is
+    /// not one without stories.
     private func state(of cursor: ArchiveCursor, plan: ArchivePlan) -> SourceHarvestState {
-        cursor.next(in: plan, deep: true) == nil ? .complete : .hasMore
+        cursor.next(in: plan, deep: true, isWhole: true) == nil && plan.incompleteUntil == nil ? .complete : .hasMore
     }
 
     /// Page `page` of the outlet's first route (tests, diagnostics). nil = failed.
@@ -149,7 +150,8 @@ extension ArchiveSearchService {
                                 return .enough
                             }
                         }
-                        return .span(.init(newest: newest, oldest: oldest, lastPage: loaded.lastPage))
+                        // A list without links to other pages has only this one.
+                        return .span(.init(newest: newest, oldest: oldest, lastPage: loaded.lastPage ?? (source == .protv && !loaded.hasMore ? page : nil)))
                     }
                 }
                 guard !Task.isCancelled else { return .failure(FetchOutcome.cancelledReason) }

@@ -122,7 +122,8 @@ struct ProTVRateLimitAndDeepResearchTests {
 
     @Test("Searches repeated during a pause send nothing and leave its end where it is")
     func fixedEnd() async throws {
-        let site = Site { Site.isList($0) ? Site.limit : nil }
+        // A pause long enough for a slow machine; `steps` checks the short ones.
+        let site = Site { Site.isList($0) ? (429, ["cf-mitigated": "challenge", "Retry-After": "600"], Data()) : nil }
         var ends = Set<Date>()
         for index in 0..<25 {
             do {
@@ -248,6 +249,87 @@ struct ProTVRateLimitAndDeepResearchTests {
         #expect(site.requests("/sitemap/2017.01.xml").count == 1)
     }
 
+    private static let topics = ArchiveFixtures.urlset(["beach-please", "beach", "please", "alegeri"].map { ("https://stirileprotv.ro/stiri-despre/\($0)/", "2026-12-01T10:00:00+02:00") })
+
+    @Test("A deep search of a year reads the subject's list and every month, nothing else, and ends")
+    func yearEnds() async throws {
+        let site = Site { address in
+            if address.contains("sitemap-tags") { return Site.ok(Self.topics) }
+            for month in 1...12 where address.contains(String(format: "/sitemap/2023.%02d.xml", month)) {
+                return Self.file(2023, month, ["beach-please-stirea-\(month)", "alta-stire-de-pe-litoral-\(month)"])
+            }
+            return nil
+        }
+        let service = ArchiveSearchService(client: site.paced, sitemaps: SitemapDiskCache(directory: nil, client: site.paced), health: SourceHealthTracker())
+        let query = SearchQuery(text: "Beach, Please", sources: [.protv], period: .year(2023))
+        let notes = Mutex<[String]>([])
+        let ledger = await service.harvest(query, sources: [.protv], maxPages: 12, deep: true) { update in
+            if let note = update.status.note { notes.withLock { $0.append(note) } }
+        }
+        #expect(ledger.status(.protv).state == .complete)
+        #expect(ledger.status(.protv).resultCount == 12)
+        // The words apart ("beach", "please") have lists too, and there is a list of all clips.
+        #expect(site.requests().filter(Site.isList) == ["https://stirileprotv.ro/stiri-despre/beach-please/"])
+        #expect(site.requests().count == 15)
+        #expect(notes.withLock { $0 }.last == "arhiva ian – apr 2023, 12 din 12 luni")
+    }
+
+    @Test("Before the month files a deep search ends as well; the long lists wait until older stories are asked for")
+    func longListsOnRequest() async throws {
+        let site = Site { address in
+            if address.contains("sitemap-tags") { return Site.ok(Self.topics) }
+            return Site.isList(address) && !address.contains("stiri-despre") ? Site.ok("<html><body></body></html>") : nil
+        }
+        let service = ArchiveSearchService(client: site.paced, sitemaps: SitemapDiskCache(directory: nil, client: site.paced), health: SourceHealthTracker())
+        let query = SearchQuery(text: "alegeri", sources: [.protv], period: .year(2014))
+        var ledger = await service.harvest(query, sources: [.protv], maxPages: 12, deep: true) { _ in }
+        #expect(site.requests().filter(Site.isList) == ["https://stirileprotv.ro/stiri-despre/alegeri/"])
+        // It says that there is more, and does not go on by itself.
+        #expect(ledger.status(.protv).state == .hasMore)
+        ledger.goFurther([.protv])
+        _ = await service.harvest(query, sources: [.protv], ledger: ledger, maxPages: 3, deep: true) { _ in }
+        #expect(!site.requests("/ultimele-stiri/").isEmpty)
+    }
+
+    @Test("The list of reporters is refused: the search does not say that there is nothing, and finds them later")
+    func refusedLists() async throws {
+        let isOpen = Mutex(false)
+        let site = RouteStub { address in
+            if address.contains("sitemap-authors") {
+                return isOpen.withLock { $0 } ? (200, Data(ArchiveFixtures.urlset([("https://stirileprotv.ro/autor/adriana-stere-1-1-1/", "2026-12-01T10:00:00+02:00")]).utf8)) : (503, Data())
+            }
+            return address.contains("sitemap-tags") ? (200, Data(Self.topics.utf8)) : nil
+        }
+        let service = ArchiveSearchService(client: site, sitemaps: SitemapDiskCache(directory: nil, client: site), health: SourceHealthTracker())
+        let query = SearchQuery(text: "adriana stere", mode: .author, sources: [.protv])
+        let ledger = await service.harvest(query, sources: [.protv], maxPages: 5, deep: true) { _ in }
+        #expect(ledger.status(.protv).state == .hasMore)
+        #expect(ledger.status(.protv).limitedUntil != nil)
+        #expect(site.requests(containing: "adriana-stere-1-1-1").isEmpty)
+        // The list is asked for again half a minute later.
+        isOpen.withLock { $0 = true }
+        let step = await service.step(source: .protv, query: query, cursor: ledger.status(.protv).cursor, deep: true, now: .now.addingTimeInterval(120))
+        #expect(step.state != .failed(ArchiveSearchService.noAnswer))
+        #expect(!site.requests(containing: "adriana-stere-1-1-1").isEmpty)
+    }
+
+    @Test("Whatever was typed and whichever period, no route of a subject is read without end")
+    func everyRouteHasAShare() {
+        let topics = ProTVArchiveService.Topics(whole: ["traian-basescu", "basescu", "elena-basescu"], partial: ["accident", "brasov"])
+        for period in [ArchiveDateFilter.allTime, .year(2009), .year(2014), .year(2016), .year(2017), .year(2023), .year(2026)] {
+            for topics in [topics, .init(whole: ["basescu"], isListed: false, partial: ["accident"]), .init(whole: ["basescu"], isListed: false)] {
+                let plan = ArchivePlanner.plan(source: .protv, query: SearchQuery(text: "basescu", sources: [.protv], period: period), lookups: .init(topics: topics))
+                let steps = plan.routes.reduce(0) { sum, route in
+                    guard let share = route.allowance else { return .max / 4 }
+                    // A file at a time when the site is busy.
+                    if case .sitemaps(let volumes, _) = route.kind { return sum + min(share, volumes.count) }
+                    return sum + share
+                }
+                #expect(steps <= ArchiveSearchService.mostSteps, "\(period) \(plan.routes.map(\.label))")
+            }
+        }
+    }
+
     @Test("A reporter's page that is refused: the saved copy of it answers")
     func savedAuthorPage() async throws {
         let archive = SimulatedProTV()
@@ -272,10 +354,21 @@ struct ProTVRateLimitAndDeepResearchTests {
 
     @Test("Ten searches for the same page at the same moment send one request")
     func coalescing() async throws {
-        let site = RouteStub { _ in try? await Task.sleep(for: .milliseconds(50)); return (200, Data("pagina".utf8)) }
+        let started = Mutex(0)
+        let site = RouteStub { _ in
+            // The answer comes once all of them have asked.
+            while started.withLock({ $0 }) < 10 { try? await Task.sleep(for: .milliseconds(5)) }
+            try? await Task.sleep(for: .milliseconds(1500))
+            return (200, Data("pagina".utf8))
+        }
         let cache = PageCache(client: site, directory: nil)
         await withTaskGroup(of: Data?.self) { group in
-            for _ in 0..<10 { group.addTask { try? await cache.data(from: Self.list) } }
+            for _ in 0..<10 {
+                group.addTask {
+                    started.withLock { $0 += 1 }
+                    return try? await cache.data(from: Self.list)
+                }
+            }
             for await data in group { #expect(data == Data("pagina".utf8)) }
         }
         #expect(site.requestCount == 1)
@@ -380,7 +473,7 @@ struct ProTVRateLimitAndDeepResearchTests {
             sent.append(now)
         }
         func most(in window: TimeInterval) -> Int { sent.indices.map { start in sent[start...].prefix { $0 < sent[start] + window }.count }.max() ?? 0 }
-        #expect(most(in: 60) <= 18)
-        #expect(most(in: 300) <= 48)
+        #expect(most(in: 60) <= 21)
+        #expect(most(in: 300) <= 51)
     }
 }

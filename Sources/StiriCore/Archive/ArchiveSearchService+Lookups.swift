@@ -20,8 +20,10 @@ extension ArchiveSearchService {
             guard let found = await lookUp(source: source, name: query.trimmed, isAuthor: query.mode == .author, period: query.period, hints: hints, now: now) else { return nil }
             lookups = found
         }
-        let plan = ArchivePlanner.plan(source: source, query: query, lookups: lookups, now: now)
-        plans.append((key, plan, lookups.isWhole ? .distantFuture : now.addingTimeInterval(Self.makeshiftLife)))
+        var plan = ArchivePlanner.plan(source: source, query: query, lookups: lookups, now: now)
+        let again = now.addingTimeInterval(Self.makeshiftLife)
+        if lookups.isUnanswered { plan.incompleteUntil = again }
+        plans.append((key, plan, lookups.isWhole ? .distantFuture : again))
         if plans.count > 40 { plans.removeFirst(10) }
         return plan
     }
@@ -37,26 +39,30 @@ extension ArchiveSearchService {
         case .protv:
             let words = SearchMatcher.terms(name)
             // Without the list the words typed are tried as they are.
-            if let list = await sitemaps.entries(ProTVArchiveService.topicListURL, closedSince: nil, life: Self.topicListLife, now: now) {
+            do {
+                let list = try await sitemaps.read(ProTVArchiveService.topicListURL, closedSince: nil, life: Self.topicListLife, now: now)
                 var topics = ProTVArchiveService.topics(in: ProTVArchiveService.topicSlugs(in: list), words: words, years: Self.years(of: period, now: now))
                 // Not every topic is on the list.
                 let typed = words.joined(separator: "-")
                 if !topics.whole.contains(typed) { topics.whole.insert(typed, at: topics.ofTheYears) }
                 lookups.topics = topics
-            } else {
+            } catch {
                 lookups.isWhole = false
+                if !HTTPClient.isGone(error) { lookups.isUnanswered = true }
             }
             // A full name typed among all fields may be a reporter's: headlines never carry it, so only
             // their own page finds what they signed.
             guard isAuthor || words.count > 1 else { return lookups }
             // The list finds people by surname alone; full names work without it, so a failure is no obstacle.
-            if let known = await authorPages(named: name, now: now) {
+            do {
+                let known = try await authorPages(named: name, now: now)
                 // Among all fields only a person counts: "pro-tv-1" is the newsroom's own page.
                 lookups.knownSlugs = isAuthor ? known.slugs : known.slugs.filter { !$0.hasPrefix("pro-tv") }
                 lookups.hasNoAuthorPage = known.isMissing
                 if known.slugs.isEmpty, !known.isMissing { lookups.unlistedAuthor = name }
-            } else {
+            } catch {
                 lookups.isWhole = false
+                if !HTTPClient.isGone(error) { lookups.isUnanswered = true }
             }
         case .observator:
             // The address ends in a number: from the outlet's list, or for someone newer from one of
@@ -99,12 +105,12 @@ extension ArchiveSearchService {
 
     /// The pages this name has on stirileprotv.ro: remembered from before (`author_pages`), without a
     /// request, else from the site's own list, which is then remembered whole. nil when neither says.
-    private func authorPages(named name: String, now: Date) async -> ArticleStore.AuthorPages? {
+    private func authorPages(named name: String, now: Date) async throws -> ArticleStore.AuthorPages {
         if let store {
             let known = await store.authorPages(named: name, of: .protv, now: now)
             if !known.slugs.isEmpty || known.isMissing { return known }
         }
-        guard let entries = await sitemaps.entries(ProTVArchiveService.authorListURL, closedSince: nil, life: Self.authorListLife, now: now) else { return nil }
+        let entries = try await sitemaps.read(ProTVArchiveService.authorListURL, closedSince: nil, life: Self.authorListLife, now: now)
         let listed = ProTVArchiveService.authorSlugs(in: entries)
         if let store, authorListKeptAt.map({ now.timeIntervalSince($0) > Self.authorListLife }) ?? true {
             authorListKeptAt = now
