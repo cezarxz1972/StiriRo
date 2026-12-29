@@ -15,7 +15,7 @@ public struct PageMetadata: Sendable, Equatable {
     public var video: VideoFacts?
 }
 
-/// Regex-only reader of an article page's metadata: `og:title` / `<title>`, `og:description`,
+/// Regex-only reader of an article page's metadata: the headline (`headline(head:tags:url:)`), `og:description`,
 /// `article:published_time` / JSON-LD `datePublished` / `itemprop=datePublished`, `og:image`,
 /// and the byline layers of `AuthorExtractor`. No DOM unless the byline needs one.
 public enum PageMetadataParser {
@@ -24,7 +24,7 @@ public enum PageMetadataParser {
         let head = String(html.prefix(250_000))
         let tags = MetaTags(head)
         var metadata = PageMetadata()
-        metadata.title = (tags.value("og:title") ?? tags.value("twitter:title") ?? titleTag(head)).map(cleanTitle).map { ProTVArchiveService.headline($0, of: url) }
+        metadata.title = headline(head: head, tags: tags, url: url)
         // Clip pages all carry the same slogan as description.
         metadata.summary = ProTVArchiveService.isVideoPage(url) ? nil : tags.value("og:description") ?? tags.value("description")
         let published = tags.value("article:published_time") ?? jsonLDDate(head) ?? itemprop(head, "datePublished")
@@ -70,6 +70,54 @@ public enum PageMetadataParser {
         MetaTags(html).value(name)
     }
 
+    /// The story's headline: of its JSON-LD `NewsArticle`, else its `<h1>`, else `og:title`,
+    /// `twitter:title` or `<title>` without the outlet's name. When one of them is cut short, or lost
+    /// its diacritics on the way, the same headline is taken from where it is whole.
+    static func headline(head: String, tags: MetaTags, url: URL) -> String? {
+        func clean(_ title: String) -> String { ProTVArchiveService.headline(cleanTitle(title), of: url) }
+        let shared = (tags.value("og:title") ?? tags.value("twitter:title") ?? titleTag(head)).map(clean)
+        let structured = structuredHeadline(head).map(clean)
+        // Some pages keep the name of the site or of the section in the <h1>.
+        let words = Set((RomanianText.normalize([shared, structured].compactMap { $0 }.joined(separator: " ")) + " " + ArticleStore.urlSlug(url)).split(separator: " ").filter { $0.count > 3 })
+        let heading = ProTVRecovery.heading(head).map(clean).flatMap { heading -> String? in
+            let own = RomanianText.normalize(heading).split(separator: " ").filter { $0.count > 3 }
+            return !own.isEmpty && own.count(where: words.contains) * 2 >= own.count ? heading : nil
+        }
+        let known = [structured, heading, shared].compactMap { $0 }.filter { !$0.isEmpty }
+        guard var best = known.first else { return nil }
+        func folded(_ title: String) -> [Substring] { RomanianText.normalize(title).split(separator: " ") }
+        func accents(_ title: String) -> Int { title.count { $0.isLetter && !$0.isASCII } }
+        for other in known.dropFirst() {
+            let mine = folded(best), its = folded(other)
+            if mine == its {
+                if accents(other) > accents(best) { best = other }
+            } else if best.count >= 60 || best.hasSuffix("…") || best.hasSuffix("..."), let cut = mine.last, its.count >= mine.count,
+                      its.starts(with: mine.dropLast()), its[mine.count - 1].hasPrefix(cut) {
+                best = other
+            }
+        }
+        return best
+    }
+
+    /// `headline` of the page's own `NewsArticle` (never of the stories it lists).
+    static func structuredHeadline(_ html: String) -> String? {
+        for script in MarkupScan.matches(of: /<script\b[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase(),
+                                         startingWith: "<script", in: html, limit: 40) {
+            let text = String(script.output.1)
+            guard text.utf8.firstRange(of: "\"headline\"".utf8) != nil,
+                  text.contains(/"@type"\s*:\s*\[?\s*"(?:[A-Za-z]*Article|LiveBlogPosting)"/) else { continue }
+            var headline: String?
+            if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]) {
+                headline = StructuredData.findArticle(in: json)?["headline"] as? String
+            } else if let match = text.firstMatch(of: /"headline"\s*:\s*("(?:[^"\\]|\\.)*")/) {
+                // A line break in a text further on makes the whole of it invalid, not the headline.
+                headline = try? JSONDecoder().decode(String.self, from: Data(match.output.1.utf8))
+            }
+            if let title = headline.map(HTMLText.plainText), !title.isEmpty { return title }
+        }
+        return nil
+    }
+
     static func titleTag(_ html: String) -> String? {
         guard let match = MarkupScan.matches(of: /<title[^>]*>(.*?)<\/title>/.dotMatchesNewlines().ignoresCase(), startingWith: "<title", in: html, limit: 1).first else { return nil }
         let title = HTMLText.plainText(String(match.output.1))
@@ -99,11 +147,18 @@ public enum PageMetadataParser {
 
     /// Removes " - Știrile ProTV" style outlet suffixes.
     static func cleanTitle(_ title: String) -> String {
-        let suffixes = [" - Știrile ProTV", " | Știrile ProTV", " | Digi24", " - Digi24", " | Observator", " - Observator",
-                        " | Observatornews.ro", " - HotNews.ro", " | HotNews.ro", " - AGERPRES", " | AGERPRES", " | Kanal D", " - Kanal D"]
-        for suffix in suffixes where title.hasSuffix(suffix) { return String(title.dropLast(suffix.count)) }
+        for mark in [" | ", " - ", " – ", " — ", " • "] {
+            guard let last = title.range(of: mark, options: .backwards), last.lowerBound > title.startIndex else { continue }
+            let name = RomanianText.normalize(String(title[last.upperBound...])).replacing(" ", with: "")
+            if outletNames.contains(name) { return String(title[..<last.lowerBound]).trimmingCharacters(in: .whitespaces) }
+        }
         return title
     }
+
+    private static let outletNames: Set<String> = [
+        "stirileprotv", "stirileprotvro", "protv", "protvro", "digi24", "digi24ro", "digi24hd", "observator", "observatornews", "observatornewsro",
+        "hotnews", "hotnewsro", "agerpres", "agerpresro", "kanald", "kanaldro", "stirilekanald", "stirilekanaldro",
+    ]
 
     static func parseDate(_ string: String) -> Date? {
         // "24-12-2026 14:32" (day first) is never ISO.
@@ -127,6 +182,18 @@ public struct HydrationResult: Sendable {
     public var mentionsQuery: Bool?
     /// The page's own byline ("none" = nil), for the negative byline cache.
     public var pageAuthor: String?
+}
+
+/// What became of one card's page (`ArticleHydrator.card`).
+public enum CardReading: Sendable {
+    case read(HydrationResult)
+    /// Its site rests for a moment: to be asked again after that.
+    case paused(until: Date)
+    /// Neither the page nor a saved copy gave a headline.
+    /// - `isGone`: the site no longer has it, so asking again helps little.
+    case failed(isGone: Bool)
+    /// Nobody waits for it any more.
+    case cancelled
 }
 
 /// Rows whose page was not read.
@@ -154,14 +221,22 @@ public actor ArticleHydrator {
     private var attempted: Set<String> = []
     /// Longest wait of a row for a page of a site that rations them.
     static let patience: TimeInterval = 5
+    /// Reads web.archive.org, for stories their site no longer has.
+    private let savedCopy: (@Sendable (URL) async throws -> Data)?
+    private var copiesPausedUntil = Date.distantPast
+    /// Two cards, or two searches, never ask for the same page twice at once.
+    private let cardPages = SingleFlight<URL, CardPage>()
+    /// After the archive did not answer it is left alone this long.
+    static let copiesPause: TimeInterval = 600
 
     public init(client: any HTTPFetching = HTTPClient(timeout: 6), maxConcurrent: Int = 4, perArticleTimeout: Duration = .seconds(6),
-                pacer: PacedFetcher? = nil, pacesEverySite: Bool = false) {
+                pacer: PacedFetcher? = nil, pacesEverySite: Bool = false, savedCopy: (@Sendable (URL) async throws -> Data)? = nil) {
         self.client = client
         self.maxConcurrent = max(1, maxConcurrent)
         self.perArticleTimeout = perArticleTimeout
         self.pacer = pacer
         self.pacesEverySite = pacesEverySite
+        self.savedCopy = savedCopy
     }
 
     /// Whether a row still needs its page read: slug headline, no verified date, no byline
@@ -272,6 +347,93 @@ public actor ArticleHydrator {
         return UnreadPages(failed: unread.subtracting(postponed), postponed: postponed)
     }
 
+    // MARK: One card
+
+    private struct CardPage: Sendable {
+        var html: String
+        /// The saved copy it was read from, when the site no longer has the page.
+        var copyURL: URL?
+    }
+
+    /// Reads the page of one card on screen (`SearchCardHydrationQueue`): from its site, and when that
+    /// no longer has it (404, 410, or the homepage in its place), from the copy the Wayback Machine
+    /// saved nearest to its date. The wait for a turn is not part of the time a page may take.
+    /// - Parameter isAsked: the person pressed "Reîncearcă": the archive is asked again as well.
+    public func card(_ article: Article, relevance: SearchQuery? = nil, isAsked: Bool = false) async -> CardReading {
+        if isAsked { copiesPausedUntil = .distantPast }
+        var isGone = article.archivedCopyURL != nil
+        do {
+            let page = try await cardPages.run(article.url) { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await self.cardPage(of: article)
+            }
+            isGone = page.copyURL != nil
+            guard var result = await Self.reading(page.html, of: article, relevance: relevance) else { return .failed(isGone: isGone) }
+            if let copy = page.copyURL { result.article.archivedCopyURL = copy }
+            return .read(result)
+        } catch HTTPClient.HTTPError.paused(let until) {
+            return .paused(until: until)
+        } catch {
+            if Task.isCancelled || FetchFailureKind(error) == .cancelled { return .cancelled }
+            return .failed(isGone: isGone || HTTPClient.isGone(error))
+        }
+    }
+
+    /// nil when the page has no headline to put in the place of the one made from the address.
+    @concurrent private nonisolated static func reading(_ html: String, of article: Article, relevance: SearchQuery?) async -> HydrationResult? {
+        let result = result(html: html, for: article, relevance: relevance)
+        return result.article.isPlaceholderTitle ? nil : result
+    }
+
+    private func cardPage(of article: Article) async throws -> CardPage {
+        if article.archivedCopyURL == nil {
+            do {
+                let html = try await livePage(article.url)
+                if !Self.isElsewhere(html, for: article.url) { return CardPage(html: html) }
+            } catch let error where HTTPClient.isGone(error) {
+                // Gone from the site.
+            }
+        }
+        try Task.checkCancellation()
+        guard let savedCopy, copiesPausedUntil <= .now else { throw HTTPClient.HTTPError.status(404) }
+        let copy = article.archivedCopyURL ?? WaybackService.rawSnapshotURL(timestamp: WaybackCatalog.timestamp(article.publishedAt), original: article.url)
+        do {
+            let html = String(decoding: try await savedCopy(copy), as: UTF8.self)
+            guard !Self.isElsewhere(html, for: article.url) else { throw HTTPClient.HTTPError.status(404) }
+            return CardPage(html: html, copyURL: copy)
+        } catch {
+            // Never saved is an answer; anything else means the archive is not to be pressed.
+            if !HTTPClient.isGone(error), !Task.isCancelled { copiesPausedUntil = .now.addingTimeInterval(Self.copiesPause) }
+            throw Task.isCancelled ? CancellationError() : HTTPClient.HTTPError.status(404)
+        }
+    }
+
+    private func livePage(_ url: URL) async throws -> String {
+        let client = client, timeout = perArticleTimeout, pacer = pacer
+        @Sendable func page() async throws -> Data {
+            guard let pacer else { return try await client.data(from: url, within: timeout) }
+            return try await pacer.inTurn(url, as: .visible) { try await client.data(from: url, within: timeout) }
+        }
+        let data: Data
+        do {
+            data = try await page()
+        } catch let error where FetchFailureKind(error) == .transient {
+            // A dropped connection or a slow answer says nothing about the story: once more.
+            try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(500))
+            data = try await page()
+        }
+        guard !data.isEmpty else { throw URLError(.zeroByteResource) }
+        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    /// The answer is the homepage, or a section, the site sent the request to instead of the story.
+    static func isElsewhere(_ html: String, for url: URL) -> Bool {
+        if ProTVEcosystemRegistry.isAllowed(host: url.host()) { return ProTVRecovery.isElsewhere(html) }
+        let head = String(html.prefix(100_000))
+        guard let address = ListingPager(html: head, parameter: .page, path: "").canonical, let host = address.host() else { return false }
+        return SiteGate.site(of: address) == SiteGate.site(of: url) && !host.isEmpty && ["", "/"].contains(address.path()) && !["", "/"].contains(url.path())
+    }
+
     /// Applies one fetched page to its row (and checks relevance when asked). Pure; tests use it.
     public static func result(html: String, for article: Article, relevance: SearchQuery?) -> HydrationResult {
         let metadata = PageMetadataParser.parse(html: html, url: article.url)
@@ -297,15 +459,19 @@ public actor ArticleHydrator {
     /// Dates: a row whose date is unknown takes the page's date outright (now verified). A row
     /// that only knows its day (sitemap estimate) or its minute takes the page's exact time when
     /// it is on the same Bucharest day or earlier (the listing carried an edit time), so a page's
-    /// "updated" stamp never moves an article to a later day.
+    /// "updated" stamp never moves an article to a later day. A row made from an address alone has no
+    /// date worth keeping either.
     public static func apply(_ metadata: PageMetadata, to article: Article) -> Article {
-        let title = article.isPlaceholderTitle ? (metadata.title.flatMap { $0.count >= 8 ? $0 : nil } ?? article.title) : article.title
-        let summary = article.summary.isEmpty ? (metadata.summary ?? "") : article.summary
+        // Everything a row made from an address says gives way to its page.
+        let isStub = article.isPlaceholderTitle
+        let headline = isStub ? metadata.title.flatMap { $0.count >= 8 ? $0 : nil } : nil
+        let title = headline ?? article.title
+        let summary = article.summary.isEmpty || (isStub && metadata.summary != nil) ? (metadata.summary ?? "") : article.summary
         var published = article.publishedAt
         var precision = article.datePrecision
         if let exact = metadata.publishedAt {
             let pagePrecision = metadata.publishedPrecision ?? .second
-            if !article.hasVerifiedDate {
+            if !article.hasVerifiedDate || (isStub && article.effectiveDatePrecision == .day && pagePrecision > .day) {
                 published = exact
                 precision = pagePrecision
             } else if CalendarDay(containing: exact) <= CalendarDay(containing: article.publishedAt),
@@ -324,7 +490,8 @@ public actor ArticleHydrator {
             author: article.author, previousTitle: article.previousTitle, previousSummary: article.previousSummary,
             contentUpdatedAt: article.contentUpdatedAt, datePrecision: precision, bodyUpdatedAt: article.bodyUpdatedAt,
             outletUpdatedAt: article.outletUpdatedAt, hasVideo: article.hasVideo, videoDuration: article.videoDuration,
-            videoURL: article.videoURL, archivedCopyURL: article.archivedCopyURL).withOutletUpdate(metadata.modifiedAt).withVideo(metadata.video)
+            videoURL: article.videoURL, archivedCopyURL: article.archivedCopyURL,
+            isSlugStub: headline == nil ? article.isSlugStub : false).withOutletUpdate(metadata.modifiedAt).withVideo(metadata.video)
         updated.taggedPerson = article.taggedPerson
         updated = updated.withAuthor(metadata.author)
         return updated

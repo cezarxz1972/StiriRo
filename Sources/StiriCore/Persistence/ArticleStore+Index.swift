@@ -216,7 +216,11 @@ extension ArticleStore {
         return text.count > bodyCharacterLimit ? String(text.prefix(bodyCharacterLimit)) : text
     }
 
-    static func upsertMetadata(_ article: Article, db: SQLiteDatabase, seen: Double) throws {
+    /// Whatever writes a row comes through here: a headline made from an address never replaces what
+    /// the outlet's page or lists already gave for it.
+    static func upsertMetadata(_ given: Article, db: SQLiteDatabase, seen: Double) throws {
+        var article = given
+        if given.isPlaceholderTitle, let known = try storedCopy(of: given.id, db: db), !known.isPlaceholderTitle { article = settled(given, known: known) }
         // Metadata only: thumbnails stay as URLs, and the bulky revision fields are not indexed.
         var light = article
         light.previousTitle = nil
@@ -243,6 +247,12 @@ extension ArticleStore {
              (article.hasVideo ?? (article.hasVideoHint ? true : nil)).map { .double($0 ? 1 : 0) } ?? .null,
              article.videoDuration.map { .double($0) } ?? .null, article.subsite.map { .text($0.id) } ?? .null]
         )
+    }
+
+    private static func storedCopy(of id: String, db: SQLiteDatabase) throws -> Article? {
+        try db.query("SELECT json FROM catalog WHERE id = ?", [.text(id)]) { row in
+            row.blob(0).flatMap { try? JSONDecoder().decode(Article.self, from: $0) }
+        }.first
     }
 
     // MARK: Indexing

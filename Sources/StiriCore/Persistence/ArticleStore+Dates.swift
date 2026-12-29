@@ -103,6 +103,11 @@ extension ArticleStore {
 
     // MARK: Reading
 
+    /// What is known about stories found by their address alone, looked up in one go: the real headline,
+    /// author, summary, time and picture of the pages read before, so that the list shows them at once
+    /// and nothing is read twice. Whatever a story already says itself stays.
+    public func enriching(_ articles: [Article]) -> [Article] { applyingAuthors(settlingDates(articles)) }
+
     /// Copies of articles with the dates already known for their URLs taken into account:
     ///
     /// - an unknown date or a bare day takes the more exact date stored, so finding a story again
@@ -128,7 +133,14 @@ extension ArticleStore {
 
     static func settled(_ article: Article, known: Article) -> Article {
         let new = article.effectiveDatePrecision, old = known.effectiveDatePrecision
-        let result = article.completed(from: known).withOutletUpdate(known.outletUpdatedAt)
+        var result = article.completed(from: known).withOutletUpdate(known.outletUpdatedAt)
+        // The date of a month file is that of its last edit, at best; the page says when it appeared.
+        if known.isPlaceholderTitle, !article.isPlaceholderTitle, new > .day { return result }
+        if article.isPlaceholderTitle, !known.isPlaceholderTitle, old > .day {
+            result.publishedAt = known.publishedAt
+            result.datePrecision = known.datePrecision
+            return result
+        }
         if old > new { return result.withVerifiedDate(known.publishedAt, precision: old) }
         // Under a minute apart it is the same time, printed with and without seconds.
         guard old == new, new > .day, article.publishedAt.timeIntervalSince(known.publishedAt) >= 60 else { return result }

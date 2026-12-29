@@ -27,6 +27,13 @@ final class KeyedFacts<Value: Equatable> {
     /// For everything else: reads without being told of changes.
     func peek(_ key: String) -> Value? { values[key] }
 
+    /// nil forgets it.
+    func set(_ value: Value?, for key: String) {
+        guard values[key] != value else { return }
+        values[key] = value
+        entries[key]?.value = value
+    }
+
     func merge(_ found: [String: Value]) {
         for (key, value) in found where values[key] != value {
             values[key] = value

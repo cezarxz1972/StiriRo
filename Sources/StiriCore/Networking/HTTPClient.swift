@@ -140,6 +140,8 @@ public struct HTTPClient: Sendable {
     /// Builds the request; separated out so cache-bypass behaviour is unit-testable.
     public static func request(for url: URL, validators: HTTPValidators? = nil, policy: FetchPolicy = .standard) -> URLRequest {
         var request = URLRequest(url: url)
+        // A story is opened from a page of the site.
+        if ProTVEndpointClass.classify(url) == .articleReader { request.setValue("https://stirileprotv.ro/", forHTTPHeaderField: "Referer") }
         switch policy {
         case .standard:
             request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -181,7 +183,7 @@ public struct HTTPClient: Sendable {
                 throw error
             }
         }
-        if ProTVRequestPacer.held != url, ProTVEndpointClass.isCounted(url) { await gate.protv.pay() }
+        if ProTVRequestPacer.held != url, ProTVEndpointClass.isCounted(url) { await gate.pacer(for: url, as: .now).pay() }
         return .now
     }
 
