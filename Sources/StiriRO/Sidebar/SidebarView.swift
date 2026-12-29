@@ -42,28 +42,28 @@ struct SidebarView: View {
         @Bindable var model = model
         return List(selection: $model.selection) {
             Section {
-                SidebarRow(title: "Astăzi", symbol: "newspaper.fill", tint: Theme.accent)
+                SidebarRow(title: "Astăzi", symbol: "newspaper.fill", item: .today)
                     .tag(SidebarItem.today)
-                SidebarRow(title: "Briefing", symbol: "list.bullet.rectangle.portrait.fill", tint: Theme.accent)
+                SidebarRow(title: "Briefing", symbol: "list.bullet.rectangle.portrait.fill", item: .briefing)
                     .tag(SidebarItem.briefing)
-                SidebarRow(title: "Ediție pe dată", symbol: "calendar", tint: Theme.accent)
+                SidebarRow(title: "Ediție pe dată", symbol: "calendar", item: .dateEdition)
                     .tag(SidebarItem.dateEdition)
-                SidebarRow(title: "Cele mai importante", symbol: "flame.fill", tint: Theme.accent)
+                SidebarRow(title: "Cele mai importante", symbol: "flame.fill", item: .top)
                     .tag(SidebarItem.top)
-                SidebarRow(title: "Căutare online", symbol: "magnifyingglass", tint: Theme.accent)
+                SidebarRow(title: "Căutare online", symbol: "magnifyingglass", item: .onlineSearch)
                     .tag(SidebarItem.onlineSearch)
             }
 
             Section("Bibliotecă", isExpanded: libraryExpandedState.projectedValue) {
-                SidebarRow(title: "Articole salvate", symbol: "bookmark.fill", tint: Theme.accent, count: model.saved.count)
+                SidebarRow(title: "Articole salvate", symbol: "bookmark.fill", item: .saved, count: model.saved.count)
                     .tag(SidebarItem.saved)
-                SidebarRow(title: "Istoric", symbol: "clock.fill", tint: Theme.accent)
+                SidebarRow(title: "Istoric", symbol: "clock.fill", item: .history)
                     .tag(SidebarItem.history)
             }
 
             Section(isExpanded: foldersExpandedState.projectedValue) {
                 ForEach(model.smartFolders) { folder in
-                    SidebarRow(title: folder.name, symbol: folder.icon, tint: Theme.accent,
+                    SidebarRow(title: folder.name, symbol: folder.icon, item: .smartFolder(folder.id),
                                count: model.smartFolderUnread[folder.id] ?? 0)
                         .tag(SidebarItem.smartFolder(folder.id))
                         .contextMenu {
@@ -97,27 +97,73 @@ struct SidebarView: View {
 
             Section("Categorii", isExpanded: categoriesExpandedState.projectedValue) {
                 ForEach(NewsCategory.sidebarCategories) { category in
-                    CategorySidebarRow(category: category)
+                    SidebarRow(title: category.displayName, symbol: category.symbolName, item: .category(category))
                         .tag(SidebarItem.category(category))
                 }
             }
         }
         .listStyle(.sidebar)
-        .tint(Theme.accent)
+    }
+}
+
+/// Icon and title of one sidebar row. The icon is laid out and coloured here, not by the list:
+/// a `Label` in a sidebar hands its symbol to AppKit, which draws it in the row's tint, and that
+/// tint is not guaranteed to stand out from the sidebar or from the selection.
+struct SidebarRowLayout<Icon: View, Title: View>: View {
+    let item: SidebarItem
+    @ViewBuilder let icon: (_ isSelected: Bool) -> Icon
+    @ViewBuilder let title: Title
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let isSelected = model.selection == item
+        HStack(spacing: 8) {
+            // Outlet marks are 20 points wide, so symbols are centred in the same column.
+            icon(isSelected).frame(width: 20, alignment: .center)
+            // The list sets only a `Label` in bold when it is selected.
+            title.lineLimit(1).fontWeight(isSelected ? .bold : nil)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A sidebar symbol in the text colour, which is light in Dark Mode and dark in Light Mode.
+struct SidebarSymbol: View {
+    let name: String
+    let isSelected: Bool
+    /// Raised only while the selection is filled with the accent. The selection of a list without
+    /// the keyboard is a pale grey, where a white symbol would vanish in Light Mode.
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 13.5, weight: .medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(color)
+            .frame(width: 18, alignment: .center)
+            .accessibilityHidden(true)
+    }
+
+    private var color: Color {
+        if prominence == .increased { return .white }
+        return isSelected ? .primary : .primary.opacity(0.72)
     }
 }
 
 struct SidebarRow: View {
     let title: String
     let symbol: String
-    var tint: Color = .secondary
+    let item: SidebarItem
     var count: Int = 0
 
     var body: some View {
-        // The list draws the symbol in its tint, and in white on the crimson selection.
-        Label(title, systemImage: symbol)
-            .listItemTint(.fixed(tint))
-            .badge(count > 0 ? count : 0)
+        SidebarRowLayout(item: item) { isSelected in
+            SidebarSymbol(name: symbol, isSelected: isSelected)
+        } title: {
+            Text(title)
+        }
+        .badge(count)
     }
 }
 
@@ -127,36 +173,17 @@ struct SourceSidebarRow: View {
     let status: SourceStatus
 
     var body: some View {
-        Label {
-            HStack {
-                Text(source.displayName)
-                Spacer()
-                if case .offline(let message, _) = status {
-                    Image(systemName: "exclamationmark.icloud")
-                        .foregroundStyle(.secondary)
-                        .help("Nu s-a putut actualiza: \(message)")
-                        .accessibilityLabel("Offline")
-                }
-            }
-        } icon: {
+        SidebarRowLayout(item: .source(source)) { _ in
             SourceMark(source: source, size: 20)
-        }
-    }
-}
-
-/// White rounded-square category icon, like Apple News "Sections".
-struct CategorySidebarRow: View {
-    let category: NewsCategory
-
-    var body: some View {
-        Label {
-            Text(category.displayName)
-        } icon: {
-            Image(systemName: category.symbolName)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.black)
-                .frame(width: 20, height: 20)
-                .background(.white, in: .rect(cornerRadius: 5))
+        } title: {
+            Text(source.displayName)
+            if case .offline(let message, _) = status {
+                Spacer()
+                Image(systemName: "exclamationmark.icloud")
+                    .foregroundStyle(.secondary)
+                    .help("Nu s-a putut actualiza: \(message)")
+                    .accessibilityLabel("Offline")
+            }
         }
     }
 }
