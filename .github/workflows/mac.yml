@@ -31,7 +31,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Unit tests
-        run: swift test --skip DatabaseBenchmarkTests
+        run: swift test --skip DatabaseBenchmarkTests --skip ProTVRateLimitAndDeepResearchTests
+      # These follow pauses of a few seconds on the real clock, which pass unnoticed while 700 other tests run.
+      - name: Tests of the ProTV pauses
+        if: ${{ !cancelled() }}
+        run: swift test --filter ProTVRateLimitAndDeepResearchTests
       # On its own: it keeps a core busy for half a minute, which starves the tests with short time limits.
       - name: Database tests at 20,000 articles
         run: swift test --filter DatabaseBenchmarkTests
