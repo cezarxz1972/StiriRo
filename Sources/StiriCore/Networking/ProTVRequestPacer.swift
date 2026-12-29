@@ -4,7 +4,8 @@ import Foundation
 ///
 /// The site gives an address only so many pages in a short time, then refuses all of them for some
 /// minutes. Measured on 29 Dec 2026, one address at a time: 26 pages one after another in 58 s were
-/// answered and the 27th was refused, with every other page of the site; 75 pages, lists, month
+/// answered and the 27th was refused, with every other page of the site; of month files at two a
+/// second, 20 were answered; 75 pages, lists, month
 /// files and stories, ten at first and then one every 5 s, were all answered.
 ///
 /// So pages are paid from a purse: `Pace.burst` of them may leave almost at once, and one more comes
@@ -55,7 +56,7 @@ public actor ProTVRequestPacer {
         /// Pages that never wait may still owe this many when the purse is empty.
         public var debt: Double
 
-        public init(burst: Double = 10, refill: TimeInterval = 8, concurrent: Int = 2, breath: ClosedRange<TimeInterval> = 0.35...0.6, debt: Double = 4) {
+        public init(burst: Double = 13, refill: TimeInterval = 8, concurrent: Int = 2, breath: ClosedRange<TimeInterval> = 0.35...0.6, debt: Double = 4) {
             self.burst = max(1, burst)
             self.refill = refill
             self.concurrent = max(1, concurrent)

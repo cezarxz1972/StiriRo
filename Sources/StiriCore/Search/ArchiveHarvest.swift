@@ -117,6 +117,9 @@ public struct ArchiveHarvestLedger: Sendable {
 }
 
 extension ArchiveSearchService {
+    /// Steps a deep search of Știrile ProTV takes at most. Its routes know themselves how much of them
+    /// is worth reading (`ArchiveRoute.allowance`), so it nearly always ends before.
+    static let mostSteps = 30
     /// Shown next to an outlet that did not answer in time or asked us to slow down.
     static let noAnswer = "Sursa nu a răspuns (timp depășit sau limită de cereri)"
     /// Reads every outlet's archive concurrently (pages in order within an outlet), reporting each
@@ -143,10 +146,12 @@ extension ArchiveSearchService {
             for source in targets {
                 group.addTask {
                     var local = start, pages = 0
+                    let isExtended = start.status(source).cursor.extensions > 0
+                    let maxPages = source == .protv && deep && query.mode != .author && !isExtended ? max(maxPages, Self.mostSteps) : maxPages
                     while pages < maxPages, !Task.isCancelled {
-                        // A search with nothing to show yet is what the person waits for. Whatever makes
-                        // it more complete leaves pages of stirileprotv.ro for the next search.
-                        let urgency: ProTVRequestPacer.Urgency = pages == 0 ? .first : local.status(source).resultCount == 0 ? .search : .further
+                        // What a search reads by itself is what the person waits for. Older stories asked
+                        // for afterwards leave pages of stirileprotv.ro for the next search.
+                        let urgency: ProTVRequestPacer.Urgency = pages == 0 ? .first : isExtended ? .further : .search
                         @Sendable func read(from cursor: ArchiveCursor) async -> ArchiveStep {
                             await ProTVRequestPacer.$urgency.withValue(urgency) {
                                 await self.step(source: source, query: query, cursor: cursor, deep: deep, hints: hints)
@@ -195,6 +200,11 @@ extension ArchiveHarvestLedger {
     /// A finished outlet may have more to say once the search goes deeper.
     public mutating func reopen(_ sources: [NewsSource]) {
         for source in sources where status(source).state == .complete { statuses[source]?.state = .hasMore }
+    }
+
+    /// "Încarcă articole mai vechi": past what a search reads by itself.
+    public mutating func goFurther(_ sources: [NewsSource]) {
+        for source in sources { statuses[source]?.cursor.goFurther() }
     }
 
     /// Lets a failed outlet be tried again from the page that failed ("Reîncearcă").

@@ -184,15 +184,11 @@ final class SearchModel {
         return outcome.undecided.count { !readIDs.contains($0.id) && (rationedLeft > 0 || hydratingIDs.contains($0.id) || !PacedFetcher.isSlow($0.url)) }
     }
 
-    /// "Cercetare profundă": what the user chose, else on for journalists and past periods, at the
-    /// outlets where it costs only time.
+    /// "Cercetare profundă": what the user chose, else on for journalists and past periods.
     var isResearchOn: Bool { targets.contains(where: researches) }
 
-    /// Whether this outlet is read in depth. The pages of Știrile ProTV are asked for one every few
-    /// seconds, so there it is read in depth only on request.
-    private func researches(_ source: NewsSource) -> Bool {
-        researchChoice ?? ((query.mode == .author || query.period.isPast()) && !PacedFetcher.isSlow(source.homepageURL))
-    }
+    /// Whether this outlet is read in depth.
+    private func researches(_ source: NewsSource) -> Bool { researchChoice ?? (query.mode == .author || query.period.isPast()) }
 
     /// Until when stirileprotv.ro holds its lists back: what is shown of it comes from this Mac, the
     /// month files and saved copies. nil when its lists are read as usual.
@@ -702,6 +698,7 @@ final class SearchModel {
                 self.recompute(now: true)
             }
         }
+        ledger.goFurther(targets)
         run(targets, pages: Self.olderPages, isDeep: true, purpose: .older)
         hydrate()
     }

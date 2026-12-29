@@ -45,7 +45,7 @@ extension ArchiveSearchService {
                 cursor.positions[index] = position
                 guard articles.isEmpty else {
                     cursor.positions[index].found += articles.count
-                    return Reading(articles: articles, note: Self.note(read))
+                    return Reading(articles: articles, note: Self.note(read, of: volumes, done: position.files))
                 }
             }
             cursor.positions[index].needsDownloads = true
@@ -77,6 +77,7 @@ extension ArchiveSearchService {
                 answers.merge(await read(next, words: words, source: source, now: now, isStoredOnly: false)) { $1 }
             }
             files = Array(files.prefix(asked))
+            position.asked += asked
         } else {
             answers = await read(files, words: words, source: source, now: now, isStoredOnly: false)
         }
@@ -99,7 +100,7 @@ extension ArchiveSearchService {
         for url in failed where position.lateFiles.insert(url).inserted == false { position.files.insert(url) }
         if volumes.allSatisfy({ $0.urls.allSatisfy(position.files.contains) }) { position.isDone = true }
         if read.isEmpty, !failed.isEmpty { return .failure(await refusal(for: failed.first) ?? Self.noAnswer) }
-        return .success(Reading(articles: articles, note: Self.note(read)))
+        return .success(Reading(articles: articles, note: Self.note(read, of: volumes, done: position.files)))
     }
 
     /// Four files at a time; each is matched as it is read, and only its matches are kept.
@@ -149,10 +150,12 @@ extension ArchiveSearchService {
         period == .allTime || !article.hasVerifiedDate || period.contains(article.publishedAt)
     }
 
-    /// "arhiva sep – dec 2021", newest first in, oldest first out.
-    private static func note(_ volumes: [SitemapVolume]) -> String? {
-        guard let first = volumes.map(\.first).min(), let last = volumes.map(\.last).max() else { return nil }
-        return "arhiva \(span(first, last))"
+    /// "arhiva sep – dec 2021, 4 din 12 luni": what was just read, and how much of the period is done.
+    private static func note(_ read: [SitemapVolume], of all: [SitemapVolume], done: Set<URL>) -> String? {
+        guard let first = read.map(\.first).min(), let last = read.map(\.last).max() else { return nil }
+        let note = "arhiva \(span(first, last))"
+        guard all.count > 1, all.allSatisfy({ $0.first.year == $0.last.year && $0.first.month == $0.last.month }) else { return note }
+        return "\(note), \(all.count { $0.urls.allSatisfy(done.contains) }) din \(all.count) luni"
     }
 
     /// "sep – dec 2021", "2023".
