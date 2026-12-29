@@ -310,7 +310,7 @@ enum ArchivePlanner {
         for (index, slug) in topics.whole.prefix(isInFiles && !isAuthor ? 2 : 3).enumerated() {
             var route = topic(slug)
             route.turns = index == 0 && !isInFiles ? 2 : 1
-            route.allowance = index == 0 ? 4 : 2
+            route.allowance = isInFiles ? (index == 0 ? 3 : 1) : index == 0 ? 4 : 2
             // Every topic with all the words belongs to the quick reading: the first is often the words
             // as typed, which may hold little or nothing of the years asked for ("basescu" beside
             // "traian-basescu"). A reporter's is about them; it is all there is from before their page.
@@ -343,7 +343,10 @@ enum ArchivePlanner {
             // subject's own list has it first.
             let place = isReporter ? routes.count : period.isPast(now: now) ? 0 : min(routes.count, 1)
             // Without a period there are more than a hundred: the last year's, then more on request.
-            routes.insert(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perStep: 4), words: words, allowance: period == .allTime ? 12 : 24), at: place)
+            // The files of a whole year come before the subject's second page: they fit in what the site
+            // gives at once, and with them nearly every story is there.
+            routes.insert(ArchiveRoute(label: "arhiva", kind: .sitemaps(volumes, perStep: 4), words: words, turns: isInFiles && place == 0 ? 3 : 1,
+                                       allowance: period == .allTime ? 12 : 24), at: place)
         }
         // "accident" and "brasov" for "accident brasov": only where no file has the headlines.
         for slug in isInFiles || topics.isListed && period == .allTime ? [] : topics.partial {

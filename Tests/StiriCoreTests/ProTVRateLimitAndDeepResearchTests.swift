@@ -271,6 +271,8 @@ struct ProTVRateLimitAndDeepResearchTests {
         // The words apart ("beach", "please") have lists too, and there is a list of all clips.
         #expect(site.requests().filter(Site.isList) == ["https://stirileprotv.ro/stiri-despre/beach-please/"])
         #expect(site.requests().count == 15)
+        // The months come first: they fit in what the site gives at once.
+        #expect(site.requests().filter { $0.contains("/sitemap/2023.") || Site.isList($0) }.last.map(Site.isList) == true)
         #expect(notes.withLock { $0 }.last == "arhiva ian – apr 2023, 12 din 12 luni")
     }
 
