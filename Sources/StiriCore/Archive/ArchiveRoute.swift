@@ -236,8 +236,8 @@ enum ArchivePlanner {
                 estimate: { ProTVArchiveService.videoArchivePage(of: $0, now: $1) }, isVideoArchive: true, pagesPerStep: 3)), words: words)
             // Clips are matched by their headline, which never names its reporter, and there are
             // hundreds of list pages to a year.
-            if !isReporter { plan.routes.append(videos) }
-            if period == .allTime, !isReporter {
+            if !isReporter, !isAuthor { plan.routes.append(videos) }
+            if period == .allTime, !isReporter, !isAuthor {
                 var older = videos
                 older.label = "arhiva video 2008–2016"
                 older.before = ProTVArchiveService.firstSitemapMonth.start

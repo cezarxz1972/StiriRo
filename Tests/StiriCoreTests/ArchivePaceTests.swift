@@ -128,25 +128,22 @@ struct ArchivePaceTests {
         #expect(ArticleHydrator.listNeedsPage(story(.digi24, other)))
     }
 
-    @Test("While the site asks for a pause, the search reads the month files first and says what it waits for")
-    func search() async throws {
+    @Test("At the page limit a search gives what needs no page and ends, instead of counting down",
+          arguments: [("klaus iohannis", false), ("klaus iohannis", true), ("buget", true)])
+    func search(_ words: String, _ deep: Bool) async throws {
         let map = Data(ArchiveFixtures.urlset([("https://stirileprotv.ro/stiri/politic/klaus-iohannis-despre-buget.html", "2022-05-14T10:00:00+03:00")]).utf8)
         let site = RouteStub { $0.contains("/sitemap/2022.") ? (200, map) : nil }
         let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(32, ago: 20)), sitemaps: SitemapDiskCache(directory: nil, client: site),
                                            perSourceTimeout: .milliseconds(200), health: SourceHealthTracker())
-        let query = SearchQuery(text: "klaus iohannis", sources: [.protv], period: .year(2022))
-        let (updates, continuation) = AsyncStream.makeStream(of: ArchiveHarvestUpdate.self)
-        let reading = Task { _ = await service.harvest(query, sources: [.protv], maxPages: 6, deep: true) { continuation.yield($0) } }
-        var found = Set<String>(), note: String?
-        for await update in updates {
-            if case .failed(let reason) = update.status.state { Issue.record("\(reason)") }
-            found.formUnion(update.articles.map(\.url.lastPathComponent))
-            note = update.status.note
-            if note?.hasPrefix("limită de pagini") == true { break }
+        let query = SearchQuery(text: words, sources: [.protv], period: .year(2022))
+        let found = Mutex(Set<String>())
+        // Returns at all: the site's next free page is minutes away.
+        let ledger = await service.harvest(query, sources: [.protv], maxPages: 6, deep: deep) { update in
+            found.withLock { $0.formUnion(update.articles.map(\.url.lastPathComponent)) }
         }
-        reading.cancel()
-        #expect(found == ["klaus-iohannis-despre-buget.html"])
-        #expect(note?.hasPrefix("limită de pagini") == true)
+        #expect(found.withLock { $0 } == ["klaus-iohannis-despre-buget.html"])
+        #expect(ledger.status(.protv).state == .hasMore)
+        #expect(ledger.status(.protv).note?.hasPrefix(ArchiveProgress.pausedText) == true)
     }
 }
 
@@ -157,6 +154,27 @@ extension ArchivePaceTests {
         let plan = ArchivePlanner.plan(source: .protv, query: SearchQuery(text: "cosmin stan", sources: [.protv], period: .year(2020)), lookups: lookups)
         #expect(plan.routes.first?.label == "pagina autorului")
         #expect(plan.routes.first?.isDeep == false)
+        #expect(!plan.routes.contains { $0.label.hasPrefix("arhiva video") })
+    }
+
+    @Test("A past year is not looked for while only a few pages are free: no countdown half way")
+    func noCountdownWhileSeeking() async {
+        let site = RouteStub { _ in (200, Data()) }
+        let service = ArchiveSearchService(client: PacedFetcher(client: site, gate: await Self.gate(28, ago: 20)),
+                                           sitemaps: SitemapDiskCache(directory: nil, client: site), health: SourceHealthTracker())
+        let query = SearchQuery(text: "cutremur", sources: [.protv], period: .year(2013))
+        let ledger = await service.harvest(query, sources: [.protv], maxPages: 6, deep: true) { _ in }
+        #expect(ledger.status(.protv).note?.hasPrefix(ArchiveProgress.pausedText) == true)
+        #expect(site.requests(containing: "stiri-despre").isEmpty)
+    }
+
+    @Test("A reporter whose page address ends in numbers is still recognised", arguments: ["adriana stere", "stere adriana"])
+    func numberedAddress(_ name: String) async throws {
+        let list = Data(ArchiveFixtures.urlset([("https://stirileprotv.ro/autor/adriana-stere-1-1-1/", "2026-12-01T10:00:00+02:00")]).utf8)
+        let site = RouteStub { $0.contains("sitemap-authors") ? (200, list) : nil }
+        let service = ArchiveSearchService(client: site, sitemaps: SitemapDiskCache(directory: nil, client: site), health: SourceHealthTracker())
+        let plan = try #require(await service.plan(source: .protv, query: SearchQuery(text: name, sources: [.protv], period: .year(2025)), hints: ArchiveHints(), now: .now))
+        #expect(plan.routes.first?.label == "pagina autorului")
         #expect(!plan.routes.contains { $0.label.hasPrefix("arhiva video") })
     }
 }

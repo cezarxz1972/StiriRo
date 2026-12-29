@@ -105,6 +105,10 @@ public enum ArchiveProgress {
         return parts.joined(separator: " · ")
     }
 
+    /// "restul arhivei după 05:53, cu „Încarcă articole mai vechi”"
+    static func paused(until date: Date) -> String { "\(pausedText)\(time(date)), cu „Încarcă articole mai vechi”" }
+    public static let pausedText = "restul arhivei după "
+
     /// "limită de pagini, ca site-ul să nu blocheze aplicația: continuă la 05:53"
     static func waiting(until date: Date) -> String { waitingText + time(date) }
     static let waitingText = "limită de pagini, ca site-ul să nu blocheze aplicația: continuă la "
