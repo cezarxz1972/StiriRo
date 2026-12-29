@@ -143,8 +143,8 @@ struct DatabaseBenchmarkTests {
                 // Allowed: walking an index in order, FTS5's own structures, and the CTE results.
                 let fine = step.contains("USING INDEX") || step.contains("USING COVERING INDEX") || step.contains("VIRTUAL TABLE")
                     || ["SCAN h", "SCAN fts", "SCAN hits"].contains(step)
-                    // One row per feed and per deletion: a few hundred at most, read once per cleanup.
-                    || ["SCAN http_validators", "SCAN sync_state"].contains(step)
+                    // One row per feed, per deletion and per reporter: a few hundred at most, read once per cleanup.
+                    || ["SCAN http_validators", "SCAN sync_state", "SCAN author_pages"].contains(step)
                 #expect(fine, "\(step) in \(plan.sql)")
             }
         }
