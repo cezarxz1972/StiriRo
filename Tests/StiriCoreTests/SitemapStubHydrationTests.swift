@@ -312,20 +312,52 @@ struct SitemapStubCardTests {
         #expect(site.requestCount == 1)
     }
 
-    @Test("Stories on screen have pages of their own: a dozen are read while a search has used up its lists, and none is taken from it")
-    func ownPages() async {
-        let gate = SiteGate(protv: ProTVRequestPacer(pace: .init(breath: 0...0)), stories: ProTVRequestPacer(pace: .init(burst: 30, refill: 60, concurrent: 3, breath: 0...0)))
-        for _ in 0..<12 { await gate.protv.pay() }
-        let before = await gate.protv.balance()
+    @Test("No page left at the site: an old story is read from its saved copy, without a word about a copy; without one its card is told until when")
+    func copyWhileWaiting() async throws {
+        let page = try Fixture.data("protv_2022_from_sitemap.html")
+        for isRefused in [false, true] {
+            let gate = await ArchivePaceTests.gate(), site = RouteStub { _ in (200, page) }, copies = RouteStub { $0.contains("orasul-1-") ? (404, Data()) : (200, page) }
+            if isRefused { await gate.recordRefusal(Stub.page) } else { for _ in 0..<14 { await gate.protv.pay() } }
+            let hydrator = Self.hydrator(site, gate: gate, copies: copies)
+            let read = try #require(Self.article(await hydrator.card(Stub.hit())))
+            #expect(read.title == Stub.headline && read.author != nil && read.archivedCopyURL == nil)
+            // Never saved: asked once, then left to the site.
+            for _ in 0..<2 {
+                guard case .paused(let until) = await hydrator.card(Stub.hit(1)) else { Issue.record("read"); return }
+                #expect((5...95).contains(until.timeIntervalSinceNow))
+            }
+            #expect(site.requestCount == 0 && copies.requestCount == 2)
+        }
+    }
+
+    @Test("A copy that names no author, and a recent story, are left to the site")
+    func copyWithoutAuthor() async {
+        let gate = await ArchivePaceTests.gate(), site = RouteStub { _ in (200, Data()) }, copies = RouteStub { _ in (200, Stub.html("Un titlu adevărat")) }
+        for _ in 0..<14 { await gate.protv.pay() }
+        let hydrator = Self.hydrator(site, gate: gate, copies: copies)
+        guard case .paused = await hydrator.card(Stub.hit()) else { Issue.record("read"); return }
+        #expect(copies.requestCount == 1)
+        var recent = Stub.hit(2)
+        recent.publishedAt = .now.addingTimeInterval(-86_400)
+        guard case .paused = await hydrator.card(recent) else { Issue.record("read"); return }
+        #expect(copies.requestCount == 1)
+    }
+
+    @Test("Cards on screen come before the rest of a search, and all pages are counted together")
+    func onePace() async {
+        let gate = await ArchivePaceTests.gate()
+        // The month files a year's search reads at once leave room for the cards they bring.
+        var months = 0
+        while await gate.protv.wait(as: .months) == 0 { await gate.protv.pay(); months += 1 }
+        #expect(months == 5)
+        #expect(await gate.protv.wait(as: .months) <= ProTVRequestPacer.monthsApart)
         let site = RouteStub { _ in (200, Stub.html("Un titlu adevărat")) }, hydrator = Self.hydrator(site, gate: gate)
-        for number in 0..<12 { #expect(Self.article(await hydrator.card(Stub.hit(number))) != nil) }
-        #expect(await gate.protv.balance() >= before)
-        #expect(await gate.stories.balance() < 19)
-        // Bylines nobody looks at stay with the lists, and a refusal slows down both.
-        #expect(gate.pacer(for: Stub.page, as: .background) === gate.protv)
-        #expect(gate.pacer(for: URL(string: "https://stirileprotv.ro/cautare/?q=craciunul")!, as: .visible) === gate.protv)
-        await gate.recordRefusal(Stub.page)
-        #expect(await gate.stories.balance() <= ProTVRequestPacer.afterRefusal + 0.1)
+        var read = 0
+        for number in 0..<12 where Self.article(await hydrator.card(Stub.hit(number))) != nil { read += 1 }
+        #expect(read == 9)
+        #expect(await gate.protv.balance() == 1)
+        #expect(await gate.protv.wait(as: .search) > 0)
+        #expect(await gate.protv.wait(as: .first) == 0)
     }
 
     @Test("A story of Știrile ProTV is asked for from the site itself")
@@ -403,15 +435,15 @@ struct SearchCardHydrationQueueTests {
         #expect(pages.peak.values.allSatisfy { $0 <= 3 })
     }
 
-    @Test("Cards scrolled past give up their turn; the first ones keep theirs")
+    @Test("Cards on screen go first, those scrolled past give up their turn, and the first ones keep theirs")
     func scrolling() async {
         let pages = Pages(), queue = queue(pages), cards = (0..<40).map { Stub.hit($0) }
         queue.offer(Array(cards.prefix(5)))
         cards[5..<40].forEach(queue.appeared)
         cards.prefix(35).forEach { queue.disappeared($0.id) }
-        #expect(queue.waitingIDs == (cards[3..<5] + cards[35..<40]).map(\.id))
+        #expect(queue.waitingIDs == (cards[35..<40] + cards[3..<5]).map(\.id))
         #expect(await eventually { isIdle(queue) })
-        #expect(pages.asked == (cards[0..<5] + cards[35..<40]).map(\.id))
+        #expect(pages.asked == (cards[0..<3] + cards[35..<40] + cards[3..<5]).map(\.id))
         // Back on screen: now it is their turn.
         queue.appeared(cards[20])
         #expect(await eventually { pages.asked.last == cards[20].id && isIdle(queue) })
@@ -437,7 +469,7 @@ struct SearchCardHydrationQueueTests {
         #expect(!queue.takesCare(of: Stub.hit(0).id))
     }
 
-    @Test("Hidden, nothing runs; back again, the same pages go first")
+    @Test("Hidden, nothing runs; back again, the same pages go first after the card on screen")
     func pausing() async {
         let pages = Pages(), queue = queue(pages), cards = (0..<6).map { Stub.hit($0) }
         pages.time = .seconds(20)
@@ -452,7 +484,7 @@ struct SearchCardHydrationQueueTests {
         pages.time = .milliseconds(5)
         queue.resume()
         #expect(await eventually { isIdle(queue) })
-        #expect(Set(pages.asked[3..<6]) == Set(cards.prefix(3).map(\.id)))
+        #expect(Set(pages.asked[3..<7]) == Set((cards.prefix(3) + [Stub.hit(9)]).map(\.id)))
         #expect(pages.asked.count == 10)
     }
 

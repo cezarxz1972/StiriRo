@@ -183,7 +183,7 @@ public struct HTTPClient: Sendable {
                 throw error
             }
         }
-        if ProTVRequestPacer.held != url, ProTVEndpointClass.isCounted(url) { await gate.pacer(for: url, as: .now).pay() }
+        if ProTVRequestPacer.held != url, ProTVEndpointClass.isCounted(url) { await gate.protv.pay() }
         return .now
     }
 

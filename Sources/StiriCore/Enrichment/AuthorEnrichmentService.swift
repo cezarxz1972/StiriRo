@@ -189,7 +189,7 @@ public actor AuthorEnrichmentService {
         queued.remove(article.id)
         attempted.insert(article.id)
         lastRead[article.id] = .now
-        if ProTVEndpointClass.isCounted(article.url), await !gate.pacer(for: article.url, as: urgency(article)).claim(as: urgency(article)) {
+        if ProTVEndpointClass.isCounted(article.url), await !gate.protv.claim(as: urgency(article)) {
             // Someone else took that page meanwhile.
             requeue(article)
             return nil

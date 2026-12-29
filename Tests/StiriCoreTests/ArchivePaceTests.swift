@@ -6,7 +6,7 @@ import Testing
 extension SiteGate {
     /// One without a pace, for tests about something else.
     static func roomy() -> SiteGate {
-        SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 10_000, concurrent: 100, breath: 0...0)), stories: ProTVRequestPacer(pace: .init(burst: 10_000, concurrent: 100, breath: 0...0)))
+        SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 1000, window: 0.01, concurrent: 100, breath: 0...0)))
     }
 }
 
@@ -16,31 +16,42 @@ struct ArchivePaceTests {
     static let page = URL(string: "https://stirileprotv.ro/ultimele-stiri/?page=10118")!
 
     /// A gate without the breath between two pages; the lists of stirileprotv.ro rest when asked for.
-    static func gate(resting: Bool = false, burst: Double = 10, refill: TimeInterval = 8) async -> SiteGate {
-        let gate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: burst, refill: refill, breath: 0...0)),
-                            stories: ProTVRequestPacer(pace: .init(burst: burst, refill: refill, breath: 0...0)))
+    static func gate(resting: Bool = false, burst: Int = 15, window: TimeInterval = 62) async -> SiteGate {
+        let gate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: burst, window: window, breath: 0...0)))
         if resting { await gate.recordRefusal(page, retryAfter: 600) }
         return gate
     }
 
-    @Test("Ten pages at once, then one every eight seconds: asking and waiting never make the wait longer")
-    func purse() async {
-        let purse = ProTVRequestPacer(pace: .init(burst: 10)), start = Date(timeIntervalSince1970: 1_000_000)
-        #expect(await purse.wait(as: .search, now: start) == 0)
-        for _ in 0..<10 { await purse.pay(now: start) }
-        #expect(await purse.wait(as: .search, now: start) == 8)
+    @Test("Fifteen pages, then the next when the first is a minute old: asking and waiting never make the wait longer")
+    func minute() async {
+        let pacer = ProTVRequestPacer(pace: .init(burst: 15, window: 60)), start = Date(timeIntervalSince1970: 1_000_000)
+        #expect(await pacer.wait(as: .search, now: start) == 0)
+        for second in 0..<15 { await pacer.pay(now: start.addingTimeInterval(Double(second))) }
+        let now = start.addingTimeInterval(15)
+        #expect(await pacer.balance(now: now) == 0)
+        // Whoever leaves more to the others waits for more pages to be a minute old; a search begins at
+        // once, the feed never waits, and the cards on screen come before the rest of the search.
+        let waits: [(ProTVRequestPacer.Urgency, TimeInterval)] = [(.now, 0), (.first, 0), (.visible, 46), (.search, 48), (.months, 50), (.further, 53), (.background, 55)]
+        for (urgency, wait) in waits { #expect(await pacer.wait(as: urgency, now: now) == wait, "\(urgency)") }
         // However often it is asked, the page comes back at the same moment.
-        for second in 1...7 { #expect(await purse.wait(as: .search, now: start.addingTimeInterval(Double(second))) == Double(8 - second)) }
-        #expect(await purse.wait(as: .search, now: start.addingTimeInterval(8)) == 0)
-        // A search begins at once and the feed never waits; what is read ahead leaves room for them.
-        #expect(await purse.wait(as: .first, now: start) == 0)
-        #expect(await purse.wait(as: .now, now: start) == 0)
-        #expect(await purse.wait(as: .further, now: start) == 40)
-        #expect(await purse.wait(as: .background, now: start) == 64)
-        // Even a purse in debt is full again within two minutes, never in five.
-        for _ in 0..<30 { await purse.pay(now: start) }
-        #expect(await purse.balance(now: start) == -4)
-        #expect(await purse.balance(now: start.addingTimeInterval(112)) == 10)
+        for second in 1...46 { #expect(await pacer.wait(as: .visible, now: now.addingTimeInterval(Double(second))) == Double(46 - second)) }
+        // What never waits counts as well, and everything is free again a minute after the last page.
+        for _ in 0..<4 { await pacer.pay(now: now) }
+        #expect(await pacer.balance(now: now) == -4)
+        #expect(await pacer.rest(as: .background, now: now) == 60)
+        #expect(await pacer.balance(now: now.addingTimeInterval(60)) == 15)
+        #expect(await pacer.wait(as: .background, now: now.addingTimeInterval(60)) == 0)
+    }
+
+    @Test("After a refusal a single page leaves, whatever was left before")
+    func afterRefusal() async {
+        let gate = await Self.gate()
+        await gate.recordRefusal(Self.page)
+        #expect(await gate.protv.balance() == ProTVRequestPacer.afterRefusal)
+        #expect(await gate.protv.wait(as: .first) == 0)
+        #expect(await gate.protv.wait(as: .visible) > 60)
+        await gate.networkChanged()
+        #expect(await gate.protv.balance() == 15)
     }
 
     @Test("\"Busy, later\" is asked once more where that helps; anything else is taken as it is", arguments: [(429, 2), (503, 2), (404, 1), (403, 1)])
@@ -68,7 +79,7 @@ struct ArchivePaceTests {
 
     @Test("Waiting for its turn does not use up a page's own time")
     func waitIsNotSlowness() async throws {
-        let gate = await Self.gate(burst: 1, refill: 0.6)
+        let gate = await Self.gate(burst: 1, window: 0.6)
         await gate.protv.pay()
         let paced = PacedFetcher(client: RouteStub { _ in (200, Data("ok".utf8)) }, gate: gate, urgency: .search)
         #expect(try await paced.data(from: Self.page, within: .milliseconds(300)) == Data("ok".utf8))
@@ -80,13 +91,12 @@ struct ArchivePaceTests {
     @Test("Readings that only complete a page do not wait at all")
     func impatience() async {
         let gate = await Self.gate()
-        for _ in 0..<7 { await gate.protv.pay() }
+        for _ in 0..<14 { await gate.protv.pay() }
         let paced = PacedFetcher(client: RouteStub { _ in (200, Data()) }, gate: gate)
         await #expect(throws: ProTVRequestPacer.Impatient.self) { try await paced.inTurn(Self.page, as: .visible, patience: 2) {} }
-        #expect(await paced.expectedWait(for: Self.page) == 0)
-        // A new search still starts at once, and so does a long one's next page only when room is left.
-        #expect(await gate.protv.wait(as: .search) == 0)
-        #expect(await gate.protv.wait(as: .further) > 0)
+        // A new search still starts at once; its next pages come after the cards on screen.
+        #expect(await ProTVRequestPacer.$urgency.withValue(.first) { await paced.expectedWait(for: Self.page) } == 0)
+        #expect(await paced.expectedWait(for: Self.page) > 50)
     }
 
     @Test("At most two pages under way, the more pressing reader first, and whoever gives up leaves no gap")

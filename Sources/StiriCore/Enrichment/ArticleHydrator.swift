@@ -224,6 +224,10 @@ public actor ArticleHydrator {
     /// Reads web.archive.org, for stories their site no longer has.
     private let savedCopy: (@Sendable (URL) async throws -> Data)?
     private var copiesPausedUntil = Date.distantPast
+    /// Stories the archive never saved, or not with what their card lacks.
+    private var uncopied: Set<URL> = []
+    /// A story this old has had time to be saved, and its page does not change any more.
+    static let copyAge: TimeInterval = 60 * 86_400
     /// Two cards, or two searches, never ask for the same page twice at once.
     private let cardPages = SingleFlight<URL, CardPage>()
     /// After the archive did not answer it is left alone this long.
@@ -357,10 +361,15 @@ public actor ArticleHydrator {
 
     /// Reads the page of one card on screen (`SearchCardHydrationQueue`): from its site, and when that
     /// no longer has it (404, 410, or the homepage in its place), from the copy the Wayback Machine
-    /// saved nearest to its date. The wait for a turn is not part of the time a page may take.
+    /// saved nearest to its date. The wait for a turn is not part of the time a page may take. An older
+    /// story whose site has no page left for now is read from its copy as well, rather than shown
+    /// without its headline and its author for a minute.
     /// - Parameter isAsked: the person pressed "Reîncearcă": the archive is asked again as well.
     public func card(_ article: Article, relevance: SearchQuery? = nil, isAsked: Bool = false) async -> CardReading {
-        if isAsked { copiesPausedUntil = .distantPast }
+        if isAsked {
+            copiesPausedUntil = .distantPast
+            uncopied.remove(article.url)
+        }
         var isGone = article.archivedCopyURL != nil
         do {
             let page = try await cardPages.run(article.url) { [weak self] in
@@ -392,6 +401,9 @@ public actor ArticleHydrator {
                 if !Self.isElsewhere(html, for: article.url) { return CardPage(html: html) }
             } catch let error where HTTPClient.isGone(error) {
                 // Gone from the site.
+            } catch HTTPClient.HTTPError.paused(let until) {
+                guard let html = await copy(insteadOf: article) else { throw HTTPClient.HTTPError.paused(until: until) }
+                return CardPage(html: html)
             }
         }
         try Task.checkCancellation()
@@ -408,11 +420,35 @@ public actor ArticleHydrator {
         }
     }
 
+    /// The saved copy of a story whose site rests, when it says what the card lacks: the site signed its
+    /// stories in more than one way over the years, and one that seems unsigned is better read there.
+    private func copy(insteadOf article: Article) async -> String? {
+        guard let savedCopy, copiesPausedUntil <= .now, !uncopied.contains(article.url), !Task.isCancelled,
+              article.publishedAt.timeIntervalSinceNow < -Self.copyAge else { return nil }
+        let copy = WaybackService.rawSnapshotURL(timestamp: WaybackCatalog.timestamp(article.publishedAt), original: article.url)
+        do {
+            let html = String(decoding: try await savedCopy(copy), as: UTF8.self)
+            if !Self.isElsewhere(html, for: article.url), let read = await Self.reading(html, of: article, relevance: nil)?.article,
+               read.author != nil || ProTVArchiveService.isUnsigned(read) { return html }
+            uncopied.insert(article.url)
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            if HTTPClient.isGone(error) { uncopied.insert(article.url) } else { copiesPausedUntil = .now.addingTimeInterval(Self.copiesPause) }
+        }
+        return nil
+    }
+
     private func livePage(_ url: URL) async throws -> String {
         let client = client, timeout = perArticleTimeout, pacer = pacer
         @Sendable func page() async throws -> Data {
             guard let pacer else { return try await client.data(from: url, within: timeout) }
-            return try await pacer.inTurn(url, as: .visible) { try await client.data(from: url, within: timeout) }
+            do {
+                return try await pacer.inTurn(url, as: .visible, patience: Self.patience) { try await client.data(from: url, within: timeout) }
+            } catch is ProTVRequestPacer.Impatient {
+                // Its card waits, not its page: by then another one may be on screen.
+                let wait = await ProTVRequestPacer.$urgency.withValue(.visible) { await pacer.expectedWait(for: url) }
+                throw HTTPClient.HTTPError.paused(until: .now.addingTimeInterval(wait))
+            }
         }
         let data: Data
         do {
