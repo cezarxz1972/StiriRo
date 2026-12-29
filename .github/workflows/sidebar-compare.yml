@@ -23,7 +23,7 @@ jobs:
           name: sidebar-old
           path: ${{ runner.temp }}/report
       - if: always()
-        run: scripts/package.sh && scripts/mac-check/sidebar.sh NewsRo.app "$RUNNER_TEMP/report" new
+        run: gh run download 52564099108 -n mac-app -D new && (cd new && ditto -x -k app.zip .) && scripts/mac-check/sidebar.sh new/*.app "$RUNNER_TEMP/report" new
       - uses: actions/upload-artifact@v6
         if: always()
         with:
