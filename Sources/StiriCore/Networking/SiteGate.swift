@@ -22,10 +22,8 @@ import FoundationNetworking
 public actor SiteGate {
     public static let shared = SiteGate()
 
-    /// The pace of stirileprotv.ro's lists, month files and everything read ahead there.
+    /// The pace of stirileprotv.ro's pages. One for all kinds: the site counts them together.
     public nonisolated let protv: ProTVRequestPacer
-    /// The pace of its stories, for what the person sees or opens (`pacer(for:as:)`).
-    public nonisolated let stories: ProTVRequestPacer
 
     /// `Crawl-delay` in robots.txt (agerpres.ro: 1 s, checked Dec 2026).
     static let crawlDelays: [String: TimeInterval] = ["agerpres.ro": 1]
@@ -64,12 +62,10 @@ public actor SiteGate {
     /// Per site: when its burst is whole again.
     private var calmAt: [String: Date] = [:]
 
-    public init(baseCooldown: TimeInterval = 30 * 60, maxCooldown: TimeInterval = 6 * 3600, protv: ProTVRequestPacer = ProTVRequestPacer(),
-                stories: ProTVRequestPacer = ProTVRequestPacer(pace: .stories)) {
+    public init(baseCooldown: TimeInterval = 30 * 60, maxCooldown: TimeInterval = 6 * 3600, protv: ProTVRequestPacer = ProTVRequestPacer()) {
         self.baseCooldown = baseCooldown
         self.maxCooldown = maxCooldown
         self.protv = protv
-        self.stories = stories
     }
 
     /// "foto.agerpres.ro" → "agerpres.ro": a site's subdomains share one block.
@@ -163,10 +159,7 @@ public actor SiteGate {
         }
         let until = now.addingTimeInterval(pause)
         blocks[lane] = Block(refusals: refusals, since: now, until: until, lastForced: previous?.lastForced)
-        if ProTVEndpointClass.isCounted(url) {
-            await protv.refused(now: now)
-            await stories.refused(now: now)
-        }
+        if ProTVEndpointClass.isCounted(url) { await protv.refused(now: now) }
         return until
     }
 
@@ -182,24 +175,9 @@ public actor SiteGate {
     public func networkChanged() async {
         blocks = [:]
         await protv.reset()
-        await stories.reset()
     }
 
     // MARK: stirileprotv.ro
-
-    /// The purse a page of stirileprotv.ro is paid from.
-    ///
-    /// The site counts its lists and its stories apart: 105 stories read in about a minute, three at a
-    /// time, were all answered, and so were twelve lists asked for right after them (measured live, 29
-    /// Dec 2026), while the 27th list in a minute is refused. So the cards on screen and the story the
-    /// person opens have pages of their own, and neither takes a search's pages nor waits behind them.
-    /// What is read ahead or in depth stays with the lists: nobody looks at it yet, and it could go on
-    /// for hours. A refusal of any page slows down both.
-    nonisolated func pacer(for url: URL, as urgency: ProTVRequestPacer.Urgency) -> ProTVRequestPacer {
-        Self.isOnScreen(urgency) && ProTVEndpointClass.classify(url) == .articleReader ? stories : protv
-    }
-
-    private nonisolated static func isOnScreen(_ urgency: ProTVRequestPacer.Urgency) -> Bool { urgency == .now || urgency == .visible }
 
     /// Until when a kind of ProTV pages is left alone; nil when it may be asked for.
     public func pausedUntil(_ endpoint: ProTVEndpointClass, now: Date = .now) -> Date? {
@@ -216,7 +194,6 @@ public actor SiteGate {
     public func resetCooldown(_ endpoint: ProTVEndpointClass) async {
         blocks[Self.lane(of: endpoint)] = nil
         await protv.grant()
-        await stories.grant()
     }
 
     /// "Reîncearcă" on Știrile ProTV: every kind of page its archive is read from.
@@ -238,7 +215,7 @@ public actor SiteGate {
                 rests[Self.protvSite] = max(rests[Self.protvSite] ?? now, block.until)
             }
         }
-        let wait = await (Self.isOnScreen(urgency) ? stories : protv).rest(as: urgency, now: now)
+        let wait = await protv.rest(as: urgency, now: now)
         if wait > 0 { rests[Self.protvSite] = max(rests[Self.protvSite] ?? now, now.addingTimeInterval(wait)) }
         return rests
     }

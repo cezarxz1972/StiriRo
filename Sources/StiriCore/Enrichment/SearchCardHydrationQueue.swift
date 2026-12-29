@@ -202,6 +202,10 @@ public final class SearchCardHydrationQueue {
         let now = Date.now
         var perSite: [String: Int] = [:], earliest: Date?
         for (page, _) in running.values { perSite[page.site, default: 0] += 1 }
+        // What somebody looks at goes before the first ones of the list: a site may have only a few
+        // pages left for now.
+        func rank(_ page: Page) -> Int { page.isAsked ? 0 : visible.contains(page.article.id) ? 1 : 2 }
+        line = line.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
         var index = 0
         while index < line.count, running.count < maxConcurrent {
             let page = line[index], site = page.site

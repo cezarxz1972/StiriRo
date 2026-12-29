@@ -70,11 +70,18 @@ extension ArchiveSearchService {
             // others are waited for.
             var asked = 0
             while asked < files.count, !Task.isCancelled {
-                let isBusy = await client.expectedWait(for: files[asked].url) > 0
-                if isBusy, asked > 0 { break }
-                let next = Array(files[asked...].prefix(isBusy ? 1 : 2))
+                let start = asked, all = files
+                // The stories found this way show only their address until their page was read: those on
+                // screen get theirs before the next month is asked for.
+                let (next, found) = await ProTVRequestPacer.$urgency.withValue(max(.months, ProTVRequestPacer.urgency)) {
+                    let isBusy = await client.expectedWait(for: all[start].url) > 0
+                    guard !isBusy || start == 0 else { return ([File](), [URL: FileAnswer]()) }
+                    let next = Array(all[start...].prefix(isBusy ? 1 : 2))
+                    return (next, await self.read(next, words: words, source: source, now: now, isStoredOnly: false))
+                }
+                guard !next.isEmpty else { break }
                 asked += next.count
-                answers.merge(await read(next, words: words, source: source, now: now, isStoredOnly: false)) { $1 }
+                answers.merge(found) { $1 }
             }
             files = Array(files.prefix(asked))
             position.asked += asked

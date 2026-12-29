@@ -13,7 +13,7 @@ private final class Site: Sendable {
     private let answer: @Sendable (String) throws -> Answer?
     let gate: SiteGate
 
-    init(gate: SiteGate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 1000, refill: 0.01, breath: 0...0))), _ answer: @escaping @Sendable (String) throws -> Answer?) {
+    init(gate: SiteGate = SiteGate(protv: ProTVRequestPacer(pace: .init(burst: 1000, window: 0.01, breath: 0...0))), _ answer: @escaping @Sendable (String) throws -> Answer?) {
         self.gate = gate
         self.answer = answer
     }
@@ -181,18 +181,18 @@ struct ProTVRateLimitAndDeepResearchTests {
     func manualRetry() async throws {
         let isLimited = Mutex(true)
         let site = Site(gate: SiteGate(protv: ProTVRequestPacer(pace: .init(breath: 0...0)))) { _ in isLimited.withLock { $0 } ? Site.limit : Site.ok() }
-        for _ in 0..<14 { await site.gate.protv.pay() }
+        for _ in 0..<17 { await site.gate.protv.pay() }
         for _ in 0..<3 { _ = try? await site.client(isHurried: true).data(from: Self.list) }
         #expect(await site.gate.pausedUntil(.htmlSearchAndArchive) != nil)
         await site.gate.resetCooldown(.htmlSearchAndArchive)
         #expect(await site.gate.pausedUntil(.htmlSearchAndArchive) == nil)
-        #expect(await site.gate.protv.wait(as: .search) == 0)
+        #expect(await site.gate.protv.wait(as: .first) == 0)
         do {
-            _ = try await site.paced.data(from: Self.list)
+            _ = try await ProTVRequestPacer.$urgency.withValue(.first) { try await site.paced.data(from: Self.list) }
         } catch { #expect(try #require(Self.pausedUntil(error)).timeIntervalSinceNow <= 15) }
         isLimited.withLock { $0 = false }
         await site.gate.resetArchiveCooldowns()
-        #expect(try await site.paced.data(from: Self.list) == Data("ok".utf8))
+        #expect(try await ProTVRequestPacer.$urgency.withValue(.first) { try await site.paced.data(from: Self.list) } == Data("ok".utf8))
     }
 
     // MARK: Deep research
@@ -466,7 +466,7 @@ struct ProTVRateLimitAndDeepResearchTests {
 
     @Test("Ten searches in a row stay under what the site answers")
     func budget() async {
-        // Measured: 26 pages in 58 s were too many; 22 in a minute and 75 in 330 s were all answered.
+        // Measured from one address: 20 to 25 pages within a minute were too many, 17 in every 62 s were not.
         let purse = ProTVRequestPacer(pace: .init())
         var now = Date(timeIntervalSince1970: 1_000_000), sent: [Date] = []
         while sent.count < 120 {
@@ -475,7 +475,7 @@ struct ProTVRateLimitAndDeepResearchTests {
             sent.append(now)
         }
         func most(in window: TimeInterval) -> Int { sent.indices.map { start in sent[start...].prefix { $0 < sent[start] + window }.count }.max() ?? 0 }
-        #expect(most(in: 60) <= 21)
-        #expect(most(in: 300) <= 51)
+        #expect(most(in: 60) <= 16)
+        #expect(most(in: 300) <= 80)
     }
 }

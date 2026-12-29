@@ -69,6 +69,13 @@ struct ArticleRow<DateLabel: View>: View {
                         if showsDate { Text("·") }
                     }
                     if showsDate { dateLabel() }
+                    // The site gives only so many pages a minute: said, rather than a card that seems unsigned.
+                    if reading == .resting, article.isPlaceholderTitle {
+                        if showsDate { Text("·") }
+                        Text("titlul și autorul vin în curând")
+                            .lineLimit(1)
+                            .help("Site-ul dă doar câteva pagini pe minut. Pagina acestei știri este citită imediat ce îi vine rândul.")
+                    }
                     if case .failed = reading, article.isPlaceholderTitle { UnreadCardActions(article: article) }
                 }
                 .font(.caption)
