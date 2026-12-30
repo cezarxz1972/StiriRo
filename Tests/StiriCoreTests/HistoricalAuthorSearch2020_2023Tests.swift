@@ -181,7 +181,8 @@ struct HistoricalAuthorSearch2020_2023Tests {
                 return Data("https://stirileprotv.ro/autor/sabrina-saghin/ 20210610120000\nhttps://stirileprotv.ro/autor/sabrina-saghin/ 20211105120000\n".utf8)
             }
             let day: CalendarDay = address.contains("20210610") ? .literal(2021, 6, 9) : .literal(2021, 11, 4)
-            return Data(Pages.authorPage("sabrina-saghin", name: "Sabrina Saghin", page: address.contains("20210610") ? 1 : 2, last: 2, firstDay: day.adding(days: address.contains("20210610") ? 0 : 48)).utf8)
+            // The heading of those years.
+            return Data(Pages.authorPage("sabrina-saghin", name: "Știri scrise de Sabrina Saghin", page: address.contains("20210610") ? 1 : 2, last: 2, firstDay: day.adding(days: address.contains("20210610") ? 0 : 48)).utf8)
         }
         let service = ArchiveSearchService(client: stub, recovery: recovery, news: site.service, health: SourceHealthTracker())
         let query = SearchQuery(text: "Saghin Sabrina", mode: .author, period: .year(2021))
