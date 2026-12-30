@@ -1,0 +1,40 @@
+name: Probe
+
+# One-off: author searches against the real sites from one real address (removed before review).
+on:
+  push:
+    branches: ["claude/project-thread-j5w1vy"]
+    paths: ["probe/**", ".github/workflows/probe.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: protv
+            steps: '"Cristian Matei;2020,2021,2022,2023,2020-2023;protv" "Alex Dima;2020,2021,2022,2023;protv"'
+          - name: all
+            steps: '"Adriana Stere;all,2020,2021,2022,2023;all"'
+          - name: others
+            steps: '"Ioana Coman;2020,2021,2022,2023;digi24" "Alina Neagu;2020,2021,2022,2023;hotnews" "Alexandra Marin;2020,2021,2022,2023;observator"'
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          mkdir -p Sources/probe && cp probe/*.swift Sources/StiriRO/Search/SearchModel.swift Sources/StiriRO/App/KeyedFacts.swift Sources/probe/
+          python3 - <<'P'
+          t = open('Package.swift').read()
+          t = t.replace('        .testTarget(', '        .executableTarget(name: "probe", dependencies: ["StiriCore"], swiftSettings: strictSettings),\n        .testTarget(', 1)
+          open('Package.swift', 'w').write(t)
+          P
+          swift build --product probe 2>&1 | tail -30
+      - run: |
+          for i in 1 2 3; do curl -s https://api.ipify.org; echo; done | sort | uniq -c | awk '{print $1}'
+          $(swift build --show-bin-path)/probe session x x 90 ${{ matrix.steps }}
