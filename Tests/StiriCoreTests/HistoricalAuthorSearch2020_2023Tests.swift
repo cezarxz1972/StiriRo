@@ -176,6 +176,8 @@ struct HistoricalAuthorSearch2020_2023Tests {
             let address = url.absoluteString
             asked.withLock { $0.append(address) }
             if address.contains("/cdx/search/cdx?") {
+                // The archive's list fails now and then: once is no reason to give up.
+                if asked.withLock({ $0.count }) == 1 { throw HTTPClient.HTTPError.status(503) }
                 return Data("https://stirileprotv.ro/autor/sabrina-saghin/ 20210610120000\nhttps://stirileprotv.ro/autor/sabrina-saghin/ 20211105120000\n".utf8)
             }
             let day: CalendarDay = address.contains("20210610") ? .literal(2021, 6, 9) : .literal(2021, 11, 4)
