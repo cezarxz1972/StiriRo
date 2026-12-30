@@ -75,6 +75,13 @@ extension ArchiveSearchService {
                     break
                 }
             }
+        case .digi24, .kanald:
+            // An address found once is not guessed again: at Kanal D each guess is ten seconds.
+            guard let store else { return lookups }
+            let known = await store.authorPages(named: name, of: source, now: now)
+            lookups.knownSlugs = known.slugs
+            lookups.hasNoAuthorPage = known.isMissing
+            if known.slugs.isEmpty, !known.isMissing { lookups.unlistedAuthor = name }
         default:
             guard source.isWordPress, let url = WordPressSite(source.homepageURL).usersURL(name: name) else { return lookups }
             // Many sites close their author list: the author's feed is used then.
@@ -120,16 +127,17 @@ extension ArchiveSearchService {
     }
 
     /// Remembers what a journalist's address turned out to be, so that it is never guessed again.
-    func learnAuthorPage(at index: Int, of plan: ArchivePlan, positions: [ArchiveCursor.Position], now: Date) async {
+    func learnAuthorPage(at index: Int, of plan: ArchivePlan, source: NewsSource, positions: [ArchiveCursor.Position], now: Date) async {
         guard let store, let slug = plan.routes[index].authorSlug else { return }
         if !positions[index].isMissing {
             // Known ones are refreshed once a search, new ones kept.
-            if positions[index].reads == 1 { await store.recordAuthorPages([slug], of: .protv, now: now) }
+            if positions[index].reads == 1 { await store.recordAuthorPages([slug], of: source, now: now) }
         } else if let name = plan.unlistedAuthor {
-            let guesses = plan.routes.indices.filter { plan.routes[$0].authorSlug != nil }
-            if guesses.allSatisfy({ positions[$0].isMissing }) { await store.recordNoAuthorPage(name, of: .protv, now: now) }
+            // Several routes may read the same address, each its own years.
+            let guesses = Dictionary(grouping: plan.routes.indices.filter { plan.routes[$0].authorSlug != nil }) { plan.routes[$0].authorSlug }
+            if guesses.values.allSatisfy({ $0.contains { positions[$0].isMissing } }) { await store.recordNoAuthorPage(name, of: source, now: now) }
         } else {
-            await store.forgetAuthorPage(slug, of: .protv)
+            await store.forgetAuthorPage(slug, of: source)
         }
     }
 }

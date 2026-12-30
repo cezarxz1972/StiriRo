@@ -8,6 +8,8 @@ public enum SourceHarvestState: Sendable, Equatable {
     case hasMore
     /// The outlet ran out of results ("✓ complet").
     case complete
+    /// Read as far as possible, which is not all there is: why.
+    case limited(String)
     /// Timed out, rate-limited or failed; never dropped silently ("Reîncearcă").
     case failed(String)
 }
@@ -34,13 +36,15 @@ public struct SourceHarvestStatus: Sendable, Equatable {
     /// elsewhere, and the rest can be read afterwards. A fixed moment, which nothing asked for
     /// meanwhile moves.
     public var limitedUntil: Date?
+    /// Years in which a reporter's own page lists nothing.
+    public var gaps: [ArchiveGap] = []
 
     public init() {}
 
     public var canContinue: Bool {
         switch state {
         case .hasMore, .idle, .failed: true
-        case .loading, .complete: false
+        case .loading, .complete, .limited: false
         }
     }
 }
@@ -92,6 +96,7 @@ public struct ArchiveHarvestLedger: Sendable {
         statuses[source, default: SourceHarvestStatus()].cursor = step.cursor
         statuses[source]?.note = step.note
         statuses[source]?.limitedUntil = step.limitedUntil
+        statuses[source]?.gaps = step.gaps
         guard let articles = step.articles, step.didRead else {
             statuses[source]?.state = step.state
             return []
@@ -147,7 +152,9 @@ extension ArchiveSearchService {
                 group.addTask {
                     var local = start, pages = 0
                     let isExtended = start.status(source).cursor.extensions > 0
-                    let maxPages = source == .protv && deep && query.mode != .author && !isExtended ? max(maxPages, Self.mostSteps) : maxPages
+                    // Several years of a reporter side by side need a few pages each.
+                    let years = query.mode == .author ? ArchivePlanner.stretches(of: query.period, now: .now).count : 1
+                    let maxPages = !deep || isExtended ? maxPages : query.mode == .author ? max(maxPages, min(Self.mostSteps, years * 4)) : source == .protv ? max(maxPages, Self.mostSteps) : maxPages
                     while pages < maxPages, !Task.isCancelled {
                         // What a search reads by itself is what the person waits for. Older stories asked
                         // for afterwards leave pages of stirileprotv.ro for the next search.

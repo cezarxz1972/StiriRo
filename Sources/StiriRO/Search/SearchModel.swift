@@ -69,6 +69,8 @@ final class SearchModel {
     private static let hydrationDepth = 10
     /// Pages read together, at most.
     private static let hydrationBatch = 10
+    /// Stories found by a journalist's name (`Article.pendingAuthorVerification`) read together, at most.
+    private static let pendingBatch = 3
     /// Pages read per search only to find out whether a hidden story belongs in it, and how many
     /// more each "Încarcă articole mai vechi" allows.
     private static let undecidedBudget = 120
@@ -202,7 +204,10 @@ final class SearchModel {
 
     /// "Cercetare profundă Știrile ProTV · pagina 4 · 64 știri (28 video)"
     var progressLine: String {
-        ArchiveProgress.line(sourceProgress, order: targets + NewsSource.allCases.filter { !targets.contains($0) }, isDeep: isResearching, results: outcome)
+        if query.mode == .author, !query.isBrowsing {
+            return ArchiveProgress.author(query.trimmed, period: query.period, statuses: sourceProgress, order: targets, isVerifying: undecidedCount > 0, found: outcome.articles.count)
+        }
+        return ArchiveProgress.line(sourceProgress, order: targets + NewsSource.allCases.filter { !targets.contains($0) }, isDeep: isResearching, results: outcome)
     }
 
     /// "Arhivă Știrile ProTV · 14 mai 2012 · pagina 10118 · 18 articole găsite", while a day is read.
@@ -210,6 +215,12 @@ final class SearchModel {
         guard let day = dateQuery?.day,
               let source = ArchiveProgress.slowest(sourceStatuses.filter { targets.contains($0.key) }, notes: dayNotes) else { return nil }
         return ArchiveProgress.line(source, on: day, note: dayNotes[source], found: countsBySource[source] ?? 0)
+    }
+
+    /// An empty year on a reporter's own page, said as it is: "… trece direct de la 1 mar 2021 la 9 mar 2023."
+    var authorGap: String? {
+        guard query.mode == .author, dateQuery == nil else { return nil }
+        return ArchiveProgress.gapText(targets.flatMap { source in (sourceProgress[source]?.gaps ?? []).map { (source, $0) } })
     }
 
     // MARK: Input
@@ -973,7 +984,7 @@ final class SearchModel {
 
     /// Rows just scrolled to, then the first rows, then hidden stories only their page can place.
     private func nextHydrationBatch() -> [Article] {
-        var batch: [Article] = [], ids = Set<String>()
+        var batch: [Article] = [], ids = Set<String>(), pending = 0
         for article in appeared + results.prefix(Self.hydrationDepth) where batch.count < Self.hydrationBatch {
             if !isBareCard(article), needsPage(article), ids.insert(article.id).inserted { batch.append(article) }
         }
@@ -983,6 +994,10 @@ final class SearchModel {
             guard !queuedIDs.contains(article.id), !ids.contains(article.id) else { continue }
             let isRationed = PacedFetcher.isSlow(article.url)
             if isRationed, rationedLeft <= 0 { continue }
+            // Stories that merely have the name in them are checked a few at a time, behind the rows on screen.
+            let isPending = article.pendingAuthorVerification == true
+            if isPending, pending >= Self.pendingBatch { continue }
+            if isPending { pending += 1 }
             ids.insert(article.id)
             batch.append(article)
             undecidedLeft -= 1

@@ -60,6 +60,28 @@ public actor ProTVRecovery {
         }
     }
 
+    /// The copies the archive has of one page and of its further pages, one a month at most.
+    func captures(of page: URL, from first: CalendarDay, to last: CalendarDay, now: Date) async -> [WaybackCatalog.Capture] {
+        guard now >= pausedUntil, let list = WaybackCatalog.url(copiesOf: page, from: first, to: last) else { return [] }
+        do {
+            return WaybackCatalog.copies(try await wayback(list), of: page)
+        } catch {
+            if !Task.isCancelled, !HTTPClient.isGone(error) { pausedUntil = now.addingTimeInterval(Self.pause) }
+            return []
+        }
+    }
+
+    /// One saved page as it was; nil when the archive does not give it.
+    func page(_ capture: WaybackCatalog.Capture, now: Date) async -> String? {
+        guard now >= pausedUntil else { return nil }
+        do {
+            return String(decoding: try await wayback(capture.copyURL), as: UTF8.self)
+        } catch {
+            if !Task.isCancelled, !HTTPClient.isGone(error) { pausedUntil = now.addingTimeInterval(Self.pause) }
+            return nil
+        }
+    }
+
     /// - Parameters:
     ///   - words: only addresses with all these words, newest copies first; without them the ones saved first.
     ///   - known: ids that are already on the list, or whose date is known to be another.

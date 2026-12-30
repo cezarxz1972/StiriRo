@@ -67,8 +67,9 @@ extension ArchiveSearchService {
     }
 
     /// The dated stories of a saved list; what an old layout does not date is left out.
-    nonisolated static func savedStories(on html: String, route: ArchiveRoute) -> [Article] {
-        let stories = ArchiveSearchProvider.parse(Data(html.utf8), format: .html, source: .protv).filter { $0.hasVerifiedDate && ProTVArchiveService.isStory($0.url) }
+    nonisolated static func savedStories(on html: String, route: ArchiveRoute, source: NewsSource = .protv) -> [Article] {
+        let stories = ArchiveSearchProvider.parse(Data(html.utf8), format: .html, source: source)
+            .filter { $0.hasVerifiedDate && (source == .protv ? ProTVArchiveService.isStory($0.url) : DateArchiveProvider.isArticle($0.url, source: source)) }
         return claimed(stories, by: route, author: route.author.map { AuthorQueryResolver.heading(authorPage: html, query: $0) ?? AuthorQueryResolver.typedName($0) })
     }
 

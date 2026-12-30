@@ -106,6 +106,10 @@ struct SearchResultsView: View {
             EmptyState(title: "Listele live Știrile ProTV sunt în pauză", symbol: "clock.arrow.circlepath",
                        message: "Site-ul a cerut o pauză scurtă. Pe acest Mac, în sitemap-uri și în copiile salvate nu am găsit încă nimic; căutarea continuă singură." + unanswered(search),
                        actionTitle: "Reîncearcă live", action: search.retryLive)
+        } else if let gap = search.authorGap {
+            EmptyState(title: "Nicio știre semnată", symbol: "person.crop.circle.badge.questionmark",
+                       message: "Nu am găsit nicio știre semnată de \(search.query.trimmed) în perioada \(search.query.period.label). \(gap)" + unanswered(search),
+                       actionTitle: "Caută oricând") { search.setPeriod(.allTime) }
         } else if search.isBeforeBylines, search.query.sources == [.protv] {
             EmptyState(title: "Știrile nu erau semnate", symbol: "person.crop.circle.badge.questionmark",
                        message: "Știrile ProTV publică numele reporterilor din noiembrie 2020. Pentru anii dinainte, numele se caută în titluri, subiecte și texte.",
@@ -381,6 +385,8 @@ struct FilterChip: View {
         switch status {
         case .loading:
             Spinner(.mini)
+        case .limited:
+            Image(systemName: "info.circle").font(.caption2.weight(.bold)).foregroundStyle(isOn ? Color.white : Color.secondary)
         case .complete:
             Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(isOn ? Color.white : Color.green)
         case .hasMore:
@@ -397,7 +403,7 @@ struct FilterChip: View {
         case .loading: "Se caută…"
         case .complete: "✓ complet: toate rezultatele acestei surse"
         case .hasMore: "+ mai multe pagini disponibile"
-        case .failed(let reason): reason
+        case .limited(let reason), .failed(let reason): reason
         case .idle, nil: ""
         }
     }

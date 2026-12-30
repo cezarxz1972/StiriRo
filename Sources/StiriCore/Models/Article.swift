@@ -78,6 +78,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// The outlet no longer has the page: this is the copy the Wayback Machine kept, with the
     /// page's own date and text. Optional so older caches decode.
     public var archivedCopyURL: URL?
+    /// Found by a journalist's name somewhere in its text: shown as theirs only once its own page says that
+    /// they signed it. Never stored. Optional so older caches decode.
+    public var pendingAuthorVerification: Bool?
     /// The headline was made from the address (a month file or a saved address gives nothing else):
     /// true until the story's page, a feed or a list gives the real one, false once its page confirmed
     /// that the headline reads just like its address. nil says nothing: most headlines come from the
@@ -238,6 +241,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             datePrecision: datePrecision, bodyUpdatedAt: bodyUpdatedAt, outletUpdatedAt: outletUpdatedAt, hasVideo: hasVideo,
             videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL, isSlugStub: isSlugStub)
         result.taggedPerson = taggedPerson
+        result.pendingAuthorVerification = pendingAuthorVerification
         return result
     }
 
@@ -262,6 +266,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         result.videoDuration = primary.videoDuration ?? secondary.videoDuration
         result.videoURL = primary.videoURL ?? secondary.videoURL
         result.taggedPerson = primary.taggedPerson ?? secondary.taggedPerson
+        // Seen on the journalist's own list as well, or read since.
+        result.pendingAuthorVerification = primary.pendingAuthorVerification == true && secondary.pendingAuthorVerification == true ? true : nil
         // Found on the outlet's own lists: the page is there after all.
         result.archivedCopyURL = primary.archivedCopyURL == nil || secondary.archivedCopyURL == nil ? nil : primary.archivedCopyURL
         // A verified date beats an unknown one; a more exact time of the same day beats an estimate.
@@ -291,6 +297,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
                              hasVideo: hasVideo, videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL,
                              isSlugStub: takesTitle ? known.isSlugStub : isSlugStub)
             result.taggedPerson = taggedPerson
+            result.pendingAuthorVerification = pendingAuthorVerification
         }
         if imageURL == nil, let picture = known.imageURL, !PromoImageFilter.isPromo(picture) { result.imageURL = picture }
         if hasVideo == nil {

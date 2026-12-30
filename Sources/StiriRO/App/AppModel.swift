@@ -351,10 +351,12 @@ final class AppModel {
         let titles = try? TitleArchive(fileURL: ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "titles.sqlite"),
                                        client: PacedFetcher(client: HTTPClient(timeout: 30), burst: 1, urgency: .background))
         titleArchive = titles
-        search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: pages, sitemaps: sitemaps, store: store, recovery: recovery, perSourceTimeout: .seconds(20)),
+        // One pace for every question to Google News, whoever asks.
+        let news = NewsSearchService()
+        search = SearchModel(store: store, names: nameIndex, titles: titles, service: ArchiveSearchService(client: pages, sitemaps: sitemaps, store: store, recovery: recovery, news: news, perSourceTimeout: .seconds(20)),
                              dateService: archive, hydrator: ArticleHydrator(client: HTTPClient(timeout: 10), maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true,
                                                                               savedCopy: { try await wayback.data(from: $0) }))
-        onlineSearch = OnlineSearchModel { query in
+        onlineSearch = OnlineSearchModel(service: news) { query in
             let saved = await store?.searchIndex(query, limit: OnlineSearchModel.localLimit).map(\.article) ?? []
             let known = Set(saved.map(\.id))
             let titles = await titles?.search(query, limit: OnlineSearchModel.localLimit) ?? []
