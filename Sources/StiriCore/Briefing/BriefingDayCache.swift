@@ -39,13 +39,8 @@ public struct BriefingDayCache: Sendable {
         /// ranking again (lines do not jump around).
         public mutating func patch(_ updated: [String: Article]) {
             guard !updated.isEmpty else { return }
-            let replace = { (copy: Article) in updated[copy.id]?.merged(with: copy) ?? copy }
-            articles = articles.map(replace)
-            stories = stories.map { story in
-                guard story.allArticles.contains(where: { updated[$0.id] != nil }) else { return story }
-                return RankedStory(lead: replace(story.lead), related: story.related.map(replace),
-                                   breakdown: story.breakdown, homepageRank: story.homepageRank)
-            }
+            articles = articles.map { updated[$0.id]?.merged(with: $0) ?? $0 }
+            stories = stories.map { $0.updated(with: updated) }
         }
     }
 

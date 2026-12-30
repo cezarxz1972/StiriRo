@@ -77,8 +77,8 @@ struct SitemapStubDetectionTests {
         #expect(try !row(Stub.headline).isPlaceholderTitle)
         #expect(try !row("Guvernul aprobă bugetul pe 2023", url: numbered).isPlaceholderTitle)
         #expect(try !row("Guvernul aproba bugetul pe 2023, dupa o noapte de negocieri", url: numbered).isPlaceholderTitle)
-        // The same words with a summary are the outlet's own.
-        #expect(try !row("guvernul aproba bugetul pe 2023", summary: "Rezumat.", url: numbered).isPlaceholderTitle)
+        // A summary, a picture or an author says nothing about the headline.
+        #expect(try row("guvernul aproba bugetul pe 2023", summary: "Rezumat.", image: URL(string: "https://s.iw.ro/x.jpg"), author: "Ion Popescu", url: numbered).isPlaceholderTitle)
     }
 
     @Test("A headline that reads just like its address is real once its page said so")

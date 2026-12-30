@@ -7,13 +7,14 @@ struct CompactCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let lead = model.current(story.lead)
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     SourceWordmark(source: story.lead.source, size: 11)
                     SubsiteTag(article: story.lead)
                 }
-                Text(story.lead.title)
+                Text(lead.readableTitle)
                     .displayFont(size: 15, weight: .semibold)
                     .readHeadline(model.isRead(story.lead))
                     .lineLimit(3)

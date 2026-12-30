@@ -145,7 +145,7 @@ struct BriefingRow: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.headline)
+                Text(headline)
                     .displayFont(size: 16, weight: .semibold)
                     .readHeadline(model.isRead(item.article))
                     .multilineTextAlignment(.leading)
@@ -187,6 +187,14 @@ struct BriefingRow: View {
         .onHoverAtRest { isHovered = $0 }
         .contextMenu { StoryMenuItems(article: item.article) }
         .accessibilityHint("Deschide articolul în cititor")
+        .onAppear { model.lineAppeared(item.article) }
+        .onDisappear { model.briefing.lineDisappeared(item.article) }
+    }
+
+    /// Until its page is read, the words of its address with their hyphens.
+    private var headline: String {
+        guard item.article.needsTitleHydration else { return item.headline }
+        return HeadlineCleaner.clean(model.current(item.article).readableTitle)
     }
 
     @ViewBuilder

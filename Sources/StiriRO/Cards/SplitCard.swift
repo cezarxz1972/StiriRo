@@ -8,6 +8,7 @@ struct SplitCard: View {
     var height: Double = 300
 
     var body: some View {
+        let lead = model.current(story.lead)
         HStack(spacing: 0) {
             StoryThumbnail(article: story.lead)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -17,13 +18,13 @@ struct SplitCard: View {
                     SourceWordmark(source: story.lead.source)
                     SubsiteTag(article: story.lead)
                 }
-                Text(story.lead.title)
+                Text(lead.readableTitle)
                     .displayFont(size: 17, weight: .bold)
                     .readHeadline(model.isRead(story.lead))
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
-                if !story.lead.summary.isEmpty {
-                    Text(story.lead.summary)
+                if !lead.summary.isEmpty {
+                    Text(lead.summary)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(4)

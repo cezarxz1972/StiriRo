@@ -9,6 +9,7 @@ struct HeroCard: View {
     var showsSummary = false
 
     var body: some View {
+        let lead = model.current(story.lead)
         VStack(alignment: .leading, spacing: 0) {
             StoryThumbnail(article: story.lead)
                 .aspectRatio(16 / 10, contentMode: .fit)
@@ -20,14 +21,14 @@ struct HeroCard: View {
                     SourceWordmark(source: story.lead.source)
                     SubsiteTag(article: story.lead)
                 }
-                Text(story.lead.title)
+                Text(lead.readableTitle)
                     .displayFont(size: headlineSize, weight: .bold)
                     .readHeadline(model.isRead(story.lead))
                     .lineLimit(4)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                if showsSummary, !story.lead.summary.isEmpty {
-                    Text(story.lead.summary)
+                if showsSummary, !lead.summary.isEmpty {
+                    Text(lead.summary)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(3)

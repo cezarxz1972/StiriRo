@@ -213,17 +213,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     /// real one from the page ("hydration").
     public var isPlaceholderTitle: Bool { isSlugStub ?? looksLikeSlugStub }
 
-    /// For rows cached without the flag: the headline is exactly what the address gives, or nothing
-    /// is known besides the same words without a single diacritic, capital or punctuation mark.
-    var looksLikeSlugStub: Bool {
-        if title == SitemapParser.title(fromSlug: url) { return true }
-        guard summary.isEmpty, imageURL == nil, author == nil else { return false }
-        let letters = title.dropFirst().unicodeScalars
-        guard letters.allSatisfy({ $0 == " " || ("a"..."z").contains($0) || ("0"..."9").contains($0) }) else { return false }
-        let words = RomanianText.normalize(title)
-        // An id left at the end of the address counts as well.
-        return words == RomanianText.normalize(SitemapParser.title(fromSlug: url)) || words == ArticleStore.urlSlug(url)
-    }
+    /// For rows cached without the flag: judged by the words of the headline and of the address alone.
+    /// A picture or an exact time says nothing: Digi24's month files give both without a headline.
+    var looksLikeSlugStub: Bool { TitleQuality.looksLikeURLSlug(title: title, url: url) }
 
     /// The headline to show when the story's page could not be read: the words of the address, with
     /// the hyphens an address loses ("intr un" → "într-un").

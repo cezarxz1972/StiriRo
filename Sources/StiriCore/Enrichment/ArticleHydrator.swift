@@ -467,7 +467,16 @@ public actor ArticleHydrator {
         if ProTVEcosystemRegistry.isAllowed(host: url.host()) { return ProTVRecovery.isElsewhere(html) }
         let head = String(html.prefix(100_000))
         guard let address = ListingPager(html: head, parameter: .page, path: "").canonical, let host = address.host() else { return false }
-        return SiteGate.site(of: address) == SiteGate.site(of: url) && !host.isEmpty && ["", "/"].contains(address.path()) && !["", "/"].contains(url.path())
+        guard SiteGate.site(of: address) == SiteGate.site(of: url), !host.isEmpty, !["", "/"].contains(url.path()) else { return false }
+        if ["", "/"].contains(address.path()) { return true }
+        // A story with a number whose page now names a section, without any: Digi24 sends old shows to
+        // "Arhivă Bonton", which is no headline.
+        return hasStoryNumber(url) && !hasStoryNumber(address)
+    }
+
+    /// Digi24, Observator and Kanal D end the address of every story with its number.
+    private static func hasStoryNumber(_ url: URL) -> Bool {
+        url.deletingPathExtension().lastPathComponent.utf8.reversed().prefix { (0x30...0x39).contains($0) }.count >= 5
     }
 
     /// Applies one fetched page to its row (and checks relevance when asked). Pure; tests use it.
@@ -506,7 +515,7 @@ public actor ArticleHydrator {
     public static func apply(_ metadata: PageMetadata, to article: Article) -> Article {
         // Everything a row made from an address says gives way to its page.
         let isStub = article.isPlaceholderTitle
-        let headline = isStub ? metadata.title.flatMap { $0.count >= 8 ? $0 : nil } : nil
+        let headline = isStub ? metadata.title.flatMap { $0.count >= 8 || TitleQuality.resembles($0, article.url) ? $0 : nil } : nil
         let title = headline ?? article.title
         let summary = article.summary.isEmpty || (isStub && metadata.summary != nil) ? (metadata.summary ?? "") : article.summary
         var published = article.publishedAt
