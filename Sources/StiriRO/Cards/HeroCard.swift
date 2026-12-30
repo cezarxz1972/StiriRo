@@ -10,7 +10,7 @@ struct HeroCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            StoryThumbnail(article: story.lead)
+            StoryThumbnail(article: story.lead, coverageImageURL: story.coverageImageURL)
                 .aspectRatio(16 / 10, contentMode: .fit)
                 // Sized before the text: otherwise it is offered half the card and leaves a gap.
                 .layoutPriority(1)

@@ -9,7 +9,7 @@ struct SplitCard: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            StoryThumbnail(article: story.lead)
+            StoryThumbnail(article: story.lead, coverageImageURL: story.coverageImageURL)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(alignment: .leading, spacing: 8) {

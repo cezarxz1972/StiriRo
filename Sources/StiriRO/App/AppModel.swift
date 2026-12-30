@@ -121,6 +121,8 @@ final class AppModel {
     private let dateOverrides = KeyedFacts<VerifiedDate>()
     /// Pages read that print no publication date at all (the placeholder then gives way).
     private let undatedIDs = KeyedFacts<Bool>()
+    /// Pictures the reader found on the article's own page where the card showed another (`picture(for:)`).
+    private let pageImages = KeyedFacts<URL>()
     /// Stories known by their address alone whose page was read since (`current(_:)`).
     private let headlines = KeyedFacts<Article>()
     @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
@@ -491,9 +493,9 @@ final class AppModel {
             let cached = cachedBySource[source] ?? []
             switch snapshot.results[source] {
             case .fresh(var articles):
-                // A thumbnail recovered earlier from the page survives a feed that prints none.
-                let images = Dictionary(cached.compactMap { article in article.imageURL.map { (article.id, $0) } }, uniquingKeysWith: { a, _ in a })
-                for index in articles.indices where articles[index].imageURL == nil { articles[index].imageURL = images[articles[index].id] }
+                // A thumbnail recovered earlier from the page survives a feed that prints none, or another.
+                let known = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                articles = articles.map { article in known[article.id].map(article.keepingPicture) ?? article }
                 fresh += articles
                 let freshIDs = Set(articles.map(\.id))
                 merged += articles + cached.filter { !freshIDs.contains($0.id) }
@@ -1152,6 +1154,30 @@ final class AppModel {
         Task { [pages] in
             for (page, image) in pages { await ArticleImageResolver.shared.record(image, forArticle: page) }
         }
+    }
+
+    /// The picture to show for an article on any card or row.
+    func picture(for article: Article) -> URL? { pageImages[article.id] ?? article.imageURL }
+
+    /// The reader found the picture the article's own page leads with (already persisted by
+    /// `ArticleContentService`): a card that shows another one, or none, takes it at once.
+    func notePicture(_ url: URL?, for article: Article) {
+        guard let url, !PromoImageFilter.isPromo(url) else { return }
+        let isShownWrong = { (copy: Article) in copy.id == article.id && copy.withPageImage(url) != copy }
+        let inFeed = cachedArticles.contains(where: isShownWrong), inWire = wire.contains { isShownWrong($0.article) }
+        let isNew = pageImages.peek(article.id).map { !ImageIdentity.same($0, url) } ?? isShownWrong(article)
+        guard isNew || inFeed || inWire else { return }
+        pageImages.set(url, for: article.id)
+        if inFeed { cachedArticles = cachedArticles.map { isShownWrong($0) ? $0.withPageImage(url) : $0 } }
+        if inWire {
+            wire = wire.map { item in
+                guard isShownWrong(item.article) else { return item }
+                var copy = item
+                copy.article = item.article.withPageImage(url)
+                return copy
+            }
+        }
+        Task { await ArticleImageResolver.shared.record(url, forArticle: article.url) }
     }
 
     /// Headlines read from the pages of stories known by their address alone (already persisted).

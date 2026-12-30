@@ -19,7 +19,10 @@ public actor ArticleContentService {
 
     public func content(for article: Article) async throws -> ExtractedArticle {
         let cached = await store?.extracted(id: article.id).flatMap { $0.method == .feedSummary ? nil : $0 }
-        if let cached, cached.isCurrentFormat { return cached }
+        if let cached, cached.isCurrentFormat {
+            await store?.recordPageImage(cached.leadImageURL, for: article.id)
+            return cached
+        }
         let html: String
         do {
             let data = try await client.getData(article.url)
@@ -41,6 +44,7 @@ public actor ArticleContentService {
         )
         // The page no longer gives its text (paywall, removed): keep the full copy we have.
         if extracted.method == .feedSummary, let cached { return cached }
+        let pageImage = extracted.leadImageURL
         if extracted.leadImageURL == nil { extracted.leadImageURL = article.imageURL }
         if extracted.title.isEmpty { extracted.title = article.title }
         if extracted.method != .feedSummary {
@@ -51,6 +55,7 @@ public actor ArticleContentService {
             // and its own publication date are stored and indexed at once (search index, feed
             // cache, bylines), whether the article was opened, pre-fetched or copied.
             await store?.recordPageFacts(for: article, publishedAt: extracted.verifiedDate, author: extracted.author)
+            await store?.recordPageImage(pageImage, for: article.id)
         }
         return extracted
     }
@@ -90,6 +95,7 @@ public actor ArticleContentService {
         let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         var extracted = ArticleExtractor.extract(html: html, url: article.url, fallbackTitle: article.title, fallbackSummary: article.summary)
         guard extracted.method != .feedSummary else { return nil }
+        await store.recordPageImage(extracted.leadImageURL, for: article.id)
         if extracted.leadImageURL == nil { extracted.leadImageURL = previous.leadImageURL ?? article.imageURL }
         if extracted.title.isEmpty { extracted.title = previous.title }
         await store.storeExtracted(extracted, for: article, now: now)
@@ -99,7 +105,12 @@ public actor ArticleContentService {
     /// Whether a re-fetched page changes what the Reader shows: its text, or its main video
     /// (newsrooms often publish the text first and attach the report later).
     static func isWorthShowing(_ new: ExtractedArticle, over previous: ExtractedArticle) -> Bool {
-        new.blocks != previous.blocks || new.video?.url != previous.video?.url
+        new.blocks != previous.blocks || new.video?.url != previous.video?.url || isAnotherPicture(new.leadImageURL, previous.leadImageURL)
+    }
+
+    private static func isAnotherPicture(_ new: URL?, _ previous: URL?) -> Bool {
+        guard let new else { return false }
+        return previous.map { !ImageIdentity.same(new, $0) } ?? true
     }
 
     // MARK: Any link in the Reader (⇧⌘O)

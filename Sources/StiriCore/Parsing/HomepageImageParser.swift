@@ -2,34 +2,25 @@ import Foundation
 
 /// Maps article slugs to the thumbnail the homepage shows next to them.
 ///
-/// Used for outlets whose RSS has no images (HotNews) and for homepage-built feeds
-/// (Agerpres). Each article link "owns" the HTML up to the next distinct article link;
-/// the first real image in that span (or a CSS background image just before it) is its thumbnail.
+/// Used for outlets whose RSS has no images (HotNews) and for homepage-built feeds (Agerpres).
+/// Outlets print the picture before the headline link or after it, sometimes both ways on one page,
+/// so the order of the two says nothing: a picture belongs to an article only when the smallest
+/// element holding both holds no other article (`CardPictures`). Until Dec 30 2026 a card owned what
+/// followed its link, which on HotNews is the next card's picture: a politician's story showed the
+/// beach of the travel story beside it.
 ///
-/// Kanal D and Observator print the picture *before* the headline link, so that span would give
-/// every card its neighbour's picture. Both put the article id in the image address: there the id
-/// decides, and a picture that cannot be tied to the article is left out (the article page's
-/// `og:image` fills the gap later). No picture is better than another story's.
+/// Kanal D and Observator put the article id in the image address: there the id decides, and a
+/// picture that cannot be tied to the article is left out (the article page's `og:image` fills the
+/// gap later). No picture is better than another story's.
 public enum HomepageImageParser {
     public static func images(html: String, source: NewsSource, allSections: Bool = false) -> [String: URL] {
         let spans = ArticleSpans(html: html, source: source, allSections: allSections)
         var result = imagesByID(html: html, spans: spans, base: source.homepageURL)
         let isKeyedByID = result.count >= 3 && result.count * 4 >= spans.articles.count
-        for article in spans.articles where result[article.slug] == nil {
-            for range in article.ranges {
-                if isKeyedByID {
-                    guard let url = describedImage(in: html[range], slug: article.slug, base: source.homepageURL) else { continue }
-                    result[article.slug] = url
-                    break
-                }
-                let lookback = min(900, html.distance(from: html.startIndex, to: range.lowerBound))
-                let before = html[html.index(range.lowerBound, offsetBy: -lookback)..<range.lowerBound]
-                guard let url = ThumbnailExtractor.firstImage(in: html[range], base: source.homepageURL)
-                    ?? lastBackgroundImage(in: before).flatMap({ ThumbnailExtractor.resolve($0, base: source.homepageURL) })
-                else { continue }
-                result[article.slug] = upscaledWordPressImage(url)
-                break
-            }
+        let slugs = Set(spans.articles.map(\.slug))
+        for picture in CardPictures.pictures(html: html, slugs: slugs, base: source.homepageURL) where result[picture.slug] == nil {
+            if isKeyedByID, !describes(picture.alt, slug: picture.slug) { continue }
+            result[picture.slug] = upscaledWordPressImage(picture.url)
         }
         return result
     }
@@ -57,15 +48,12 @@ public enum HomepageImageParser {
         return String(last)
     }
 
-    /// The first image whose `alt` text talks about the article (two words of its slug).
-    private static func describedImage(in text: Substring, slug: String, base: URL) -> URL? {
+    /// Whether an image's `alt` text talks about the article (two words of its slug).
+    private static func describes(_ alt: String?, slug: String) -> Bool {
+        guard let alt else { return false }
         let words = Set(slug.split(separator: "-").filter { $0.count > 3 }.map(String.init))
-        for match in text.matches(of: /<img\b[^>]*>/.ignoresCase()) {
-            guard let alt = ThumbnailExtractor.attribute("alt", in: match.output) else { continue }
-            let described = Set(RomanianText.normalize(HTMLText.plainText(alt)).split(separator: " ").map(String.init))
-            if described.intersection(words).count >= 2, let url = ThumbnailExtractor.firstImage(in: match.output, base: base) { return url }
-        }
-        return nil
+        let described = Set(RomanianText.normalize(HTMLText.plainText(alt)).split(separator: " ").map(String.init))
+        return described.intersection(words).count >= 2
     }
 
     /// WordPress thumbnails (`?w=96`) are too small for cards; ask for a 1024 px rendition.
@@ -77,10 +65,6 @@ public enum HomepageImageParser {
         else { return url }
         components.queryItems = [URLQueryItem(name: "w", value: "1024")]
         return components.url ?? url
-    }
-
-    static func lastBackgroundImage(in text: Substring) -> String? {
-        text.matches(of: /background-image:\s*url\(['"]?([^'")]+)['"]?\)/).last.map { String($0.output.1) }
     }
 }
 

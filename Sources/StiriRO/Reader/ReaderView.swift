@@ -105,11 +105,13 @@ struct ReaderView: View {
             // The page's own publication date verifies an unknown one on every card and row.
             if let content = reader.content, content.method != .feedSummary {
                 model.notePublished(content.verifiedDate, for: article)
+                model.notePicture(content.leadImageURL, for: article)
             }
             await reader.loadRevision(using: model)
             // One re-check of a stale cached body (recent or saved stories): newsroom edits to the
             // text are archived and shown as ACTUALIZAT with the full diff.
             await reader.refreshIfStale(using: model.contentService, isSaved: model.isSaved(article))
+            if let content = reader.content, content.method != .feedSummary { model.notePicture(content.leadImageURL, for: article) }
             await reader.loadRevision(using: model)
         }
         // Without focus the key belongs to the reader in front; the right pane answers when focused.

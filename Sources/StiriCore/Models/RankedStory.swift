@@ -29,6 +29,9 @@ public struct RankedStory: Identifiable, Hashable, Sendable {
     }
     public var sourceCount: Int { sources.count }
     public var isNoise: Bool { lead.isNoise }
+    /// The first real picture another outlet has for the story. The card shows its lead article's own
+    /// picture; this one is only for a lead whose feed and page both have none.
+    public var coverageImageURL: URL? { related.lazy.compactMap(\.imageURL).first { !PromoImageFilter.isPromo($0) } }
     public var newestDate: Date { allArticles.map(\.publishedAt).max() ?? lead.publishedAt }
 }
 

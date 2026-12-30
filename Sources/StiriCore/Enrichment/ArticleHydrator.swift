@@ -535,6 +535,7 @@ public actor ArticleHydrator {
             videoURL: article.videoURL, archivedCopyURL: article.archivedCopyURL,
             isSlugStub: headline == nil ? article.isSlugStub : false).withOutletUpdate(metadata.modifiedAt).withVideo(metadata.video)
         updated.taggedPerson = article.taggedPerson
+        updated.hasPageImage = currentImage == nil ? nil : article.hasPageImage
         updated = updated.withAuthor(metadata.author)
         return updated
     }

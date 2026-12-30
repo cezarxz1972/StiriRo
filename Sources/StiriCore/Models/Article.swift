@@ -38,6 +38,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
     public let url: URL
     /// Thumbnail; may be filled in later from the outlet's homepage.
     public var imageURL: URL?
+    /// `imageURL` was read from the article's own page (`withPageImage`): what a feed or a homepage
+    /// shows later never replaces it. Optional so older caches decode.
+    public var hasPageImage: Bool?
     /// Publication time; only trustworthy when `hasVerifiedDate` (see `datePrecision`).
     public var publishedAt: Date
     public let category: NewsCategory
@@ -149,6 +152,27 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
         return copy
     }
 
+    /// Copy showing the picture its own page leads with. The same photo in another size changes nothing,
+    /// so a card never loads twice; a logo or a badge is not a picture.
+    public func withPageImage(_ url: URL?) -> Article {
+        guard let url, !PromoImageFilter.isPromo(url) else { return self }
+        if let imageURL, ImageIdentity.same(imageURL, url) { return self }
+        var copy = self
+        copy.imageURL = url
+        copy.hasPageImage = true
+        return copy
+    }
+
+    /// Copy with the picture of one read earlier, when that came from the article's page or this one has none.
+    public func keepingPicture(of known: Article) -> Article {
+        guard let picture = known.imageURL, !PromoImageFilter.isPromo(picture),
+              imageURL == nil || (known.hasPageImage == true && hasPageImage != true) else { return self }
+        var copy = self
+        copy.imageURL = picture
+        copy.hasPageImage = known.hasPageImage
+        return copy
+    }
+
     /// Outlets touch a story in the first minutes (a photo, a typo): that is still publishing it.
     public static let editGrace: TimeInterval = 5 * 60
 
@@ -242,6 +266,7 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             videoDuration: videoDuration, videoURL: videoURL, archivedCopyURL: archivedCopyURL, isSlugStub: isSlugStub)
         result.taggedPerson = taggedPerson
         result.pendingAuthorVerification = pendingAuthorVerification
+        result.hasPageImage = hasPageImage
         return result
     }
 
@@ -260,6 +285,8 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
             bodyUpdatedAt: primary.bodyUpdatedAt,
             outletUpdatedAt: [primary.outletUpdatedAt, secondary.outletUpdatedAt].compactMap { $0 }.max(),
             isSlugStub: primary.isSlugStub ?? (primary.title == secondary.title ? secondary.isSlugStub : nil))
+        result.hasPageImage = primary.imageURL == nil ? secondary.hasPageImage : primary.hasPageImage
+        result = result.keepingPicture(of: secondary)
         // The copy that knows about the video wins; "has one" beats "none seen".
         let withVideo = [primary, secondary].first { $0.hasVideo == true } ?? [primary, secondary].first { $0.hasVideo != nil }
         result.hasVideo = withVideo?.hasVideo
@@ -298,8 +325,9 @@ public struct Article: Identifiable, Hashable, Codable, Sendable {
                              isSlugStub: takesTitle ? known.isSlugStub : isSlugStub)
             result.taggedPerson = taggedPerson
             result.pendingAuthorVerification = pendingAuthorVerification
+            result.hasPageImage = hasPageImage
         }
-        if imageURL == nil, let picture = known.imageURL, !PromoImageFilter.isPromo(picture) { result.imageURL = picture }
+        result = result.keepingPicture(of: known)
         if hasVideo == nil {
             result.hasVideo = known.hasVideo
             result.videoDuration = known.videoDuration
