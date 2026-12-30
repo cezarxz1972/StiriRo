@@ -37,7 +37,7 @@ func out(_ t: String) { FileHandle.standardOutput.write(Data((t + "\n").utf8)) }
 enum Wire {
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForRequest = 45
         config.httpMaximumConnectionsPerHost = 4
         config.httpAdditionalHeaders = ["User-Agent": HTTPClient.userAgent, "Accept-Language": "ro-RO,ro;q=0.9,en;q=0.5",
                                         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8"]
@@ -104,7 +104,7 @@ func period(_ text: String) -> ArchiveDateFilter {
     let plain = HTTPClient(timeout: 10, gate: .shared, transport: wire)
     let paced = PacedFetcher(client: plain)
     let pages = PageCache(client: paced, directory: folder.appending(path: "Pages"))
-    let wayback = PageCache(client: Saved(client: HTTPClient(timeout: 25, gate: .shared, transport: wire)), directory: folder.appending(path: "Pages"))
+    let wayback = PageCache(client: Saved(client: HTTPClient(timeout: 40, gate: .shared, transport: wire)), directory: folder.appending(path: "Pages"))
     let recovery = ProTVRecovery(pages: paced) { try await wayback.data(from: $0) }
     let sitemaps = SitemapDiskCache(directory: folder.appending(path: "Sitemaps"), client: PacedFetcher(client: plain, interval: 0))
     let archive = DateArchiveService(sitemaps: sitemaps, store: store, protv: ProTVArchive(client: pages, store: store, sitemaps: sitemaps, recovery: recovery))
