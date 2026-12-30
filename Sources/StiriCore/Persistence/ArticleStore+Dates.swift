@@ -66,6 +66,7 @@ extension ArticleStore {
                         contentUpdatedAt: article.contentUpdatedAt, datePrecision: isGuess ? .unknown : article.datePrecision,
                         hasVideo: article.hasVideo, videoDuration: article.videoDuration, videoURL: article.videoURL, archivedCopyURL: article.archivedCopyURL)
                     fixed.taggedPerson = article.taggedPerson
+                    fixed.hasPageImage = article.hasPageImage
                     guard let json = try? encoder.encode(fixed) else { continue }
                     try db.execute("UPDATE \(table) SET json = ? WHERE id = ?", [.blob(json), .text(id)])
                     if table == "catalog" {

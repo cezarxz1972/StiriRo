@@ -24,7 +24,7 @@ struct CompactCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            StoryThumbnail(article: story.lead, badgeSize: .small)
+            StoryThumbnail(article: story.lead, badgeSize: .small, coverageImageURL: story.coverageImageURL)
                 .frame(width: 120, height: 90)
                 .clipShape(.rect(cornerRadius: Theme.innerRadius))
         }

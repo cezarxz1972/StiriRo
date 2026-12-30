@@ -67,10 +67,12 @@ public actor DiskImageCache {
         CacheDirectoryJanitor.totalBytes(directory)
     }
 
-    private func fileURL(for url: URL) -> URL {
+    private func fileURL(for url: URL) -> URL { directory.appending(path: Self.fileName(for: url)) }
+
+    /// SHA-256 of the whole address, never of the file name alone.
+    static func fileName(for url: URL) -> String {
         let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
-        let name = digest.map { String($0, radix: 16).leftPadded() }.joined()
-        return directory.appending(path: name)
+        return digest.map { String($0, radix: 16).leftPadded() }.joined()
     }
 }
 

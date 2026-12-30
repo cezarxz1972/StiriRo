@@ -65,7 +65,7 @@ public actor ImagePipeline {
     }
 
     public nonisolated static func key(_ url: URL, _ maxPixelSize: Int) -> String {
-        "\(url.absoluteString)#\(bucket(maxPixelSize))"
+        ImageCacheKey.memory(url, pixels: bucket(maxPixelSize))
     }
 
     public nonisolated func cachedImage(for url: URL, maxPixelSize: Int) -> DecodedImage? {

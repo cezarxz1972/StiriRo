@@ -97,7 +97,9 @@ public enum GenericListingParser {
             let headline = (try? card.select("h1, h2, h3, h4").first()?.text()) ?? ""
             let title = headline.count >= 15 ? headline : ((try? anchor.text()) ?? "")
             let published = (try? card.select("time[datetime]").first()?.attr("datetime")).flatMap(RomanianDateParser.date(from:))
-            let image = (try? card.select("img").first()).flatMap { img -> URL? in
+            // A card inside this one keeps its picture.
+            let own = (try? card.select("img"))?.array().first { img in img.parents().array().first { $0.tagName() == "article" } === card }
+            let image = own.flatMap { img -> URL? in
                 for attribute in ["data-src", "data-lazy-src", "src"] {
                     if let value = try? img.absUrl(attribute), !value.isEmpty, let url = URL(string: value),
                        ReaderImageFilter.isEditorial(url) { return url }

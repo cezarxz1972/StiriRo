@@ -26,10 +26,25 @@ public enum ThumbnailExtractor {
         guard !ProTVEcosystemRegistry.isAllowed(host: baseURL.host()) else { return nil }
         if let start = MarkupScan.starts(of: "<article", in: head, limit: 1).first {
             let end = head.range(of: "</article", options: .caseInsensitive, range: start..<head.endIndex)?.lowerBound ?? head.endIndex
-            return firstImage(in: head[start..<end], base: baseURL)
+            return firstImage(in: ownMarkup(head[start..<end])[...], base: baseURL)
         }
         guard let start = MarkupScan.starts(of: "<h1", in: head, limit: 1).first else { return nil }
-        return firstImage(in: head[start...], base: baseURL)
+        return firstImage(in: ownMarkup(head[start...])[...], base: baseURL)
+    }
+
+    /// Without sidebars, related stories, promos, banners and the footer.
+    private static func ownMarkup(_ fragment: Substring) -> String {
+        var text = ListingRegion.mainContent(String(fragment))
+        for name in ["div", "section", "ul", "figure", "a"] {
+            text = ListingRegion.removeElements(named: name, in: text) { tag in
+                guard let names = ListingRegion.classAndID(tag.lowercased()) else { return false }
+                // Whole names: "elementor-widget-image" is how some sites wrap their own photo.
+                return names.split(whereSeparator: \.isWhitespace).contains { name in
+                    ["promo", "banner", "widget", "advert", "ads"].contains(String(name.prefix { $0.isLetter }))
+                }
+            }
+        }
+        return text
     }
 
     /// `"image"` (an address, an ImageObject or a list of either) or `"thumbnailUrl"` of the page's

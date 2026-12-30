@@ -6,6 +6,8 @@ import SwiftUI
 struct StoryThumbnail: View {
     let article: Article
     var badgeSize: BadgeSize = .regular
+    /// Another outlet's picture of the same story, for an article that has none anywhere.
+    var coverageImageURL: URL?
     /// The page is read, or was in vain, by the search: the picture does not ask for it once more.
     var isAwaited = false
     var isLoading = false
@@ -31,10 +33,11 @@ struct StoryThumbnail: View {
 
     @ViewBuilder
     private var photo: some View {
-        if isLoading, article.imageURL == nil {
+        let picture = model.picture(for: article)
+        if isLoading, picture == nil {
             Rectangle().fill(.quaternary.opacity(0.5)).accessibilityHidden(true)
         } else {
-            RemoteImage(url: article.imageURL, source: article.source, articleURL: isAwaited ? nil : article.url)
+            RemoteImage(url: picture, source: article.source, articleURL: isAwaited ? nil : article.url, fallbackURL: coverageImageURL)
         }
     }
 }

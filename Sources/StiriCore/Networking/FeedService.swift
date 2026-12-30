@@ -87,7 +87,7 @@ public actor FeedService {
 
         switch (source.feedKind, feed.result) {
         case (.rss, .fresh(let articles)):
-            // Fill missing thumbnails (HotNews RSS has none) from the homepage.
+            // Fill the thumbnails still missing from the homepage.
             let filled = articles.map { article in
                 guard article.imageURL == nil, let image = page.images[article.slug] else { return article }
                 var copy = article
@@ -206,6 +206,10 @@ public actor FeedService {
                             }
                             if articles.isEmpty {
                                 return FeedAttempt(source: source, result: .failed("Fluxul nu conține articole."), status: status)
+                            }
+                            if let posts = FeaturedImages.url(for: articles) {
+                                let answer = await withTimeout(FeaturedImages.timeout) { try? await client.data(from: posts, policy: policy) }
+                                articles = FeaturedImages.filling(articles, with: FeaturedImages.parse((answer ?? nil) ?? Data()))
                             }
                             return FeedAttempt(source: source, result: .fresh(articles), validators: newValidators, status: status)
                         }
