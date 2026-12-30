@@ -111,7 +111,7 @@ struct CoverageList: View {
                         Button {
                             onSelect(row.article)
                         } label: {
-                            ComparisonRow(row: row, age: RomanianDate.relative(model.publishedDate(for: row.article)))
+                            ComparisonRow(row: row, title: model.current(row.article).readableTitle, age: RomanianDate.relative(model.publishedDate(for: row.article)))
                         }
                         .buttonStyle(CoverageRowStyle())
                         if let author = row.author {
@@ -152,6 +152,7 @@ struct CoverageList: View {
 
 private struct ComparisonRow: View {
     let row: StoryComparison.Row
+    let title: String
     let age: String?
 
     var body: some View {
@@ -174,7 +175,7 @@ private struct ComparisonRow: View {
                     .foregroundStyle(.secondary)
                     .help(age ?? "Pagina nu spune la ce oră a apărut articolul")
             }
-            Text(row.article.title)
+            Text(title)
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)

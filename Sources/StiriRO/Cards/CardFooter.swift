@@ -54,7 +54,8 @@ struct CardFooter: View {
             }
         }
         // Priority 1 enrichment: a card without a journalist's name asks for it when shown.
-        .onAppear { model.cardAppeared(story.lead) }
+        .onAppear { model.cardAppeared(story.lead, inEdition: exactDates) }
+        .onDisappear { if exactDates { model.dateEdition.cardDisappeared(story.lead) } }
     }
 
     private func oneLine(compact: Bool) -> some View {

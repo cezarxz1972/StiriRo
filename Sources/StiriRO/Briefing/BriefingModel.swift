@@ -53,10 +53,17 @@ final class BriefingModel {
     @ObservationIgnored var onAuthorsFound: (([String: String]) -> Void)?
     @ObservationIgnored var onDatesFound: (([String: VerifiedDate?]) -> Void)?
 
+    /// Called with stories whose real headline was read (already persisted).
+    @ObservationIgnored var onHeadlinesFound: (([Article]) -> Void)?
+
     private let store: ArticleStore?
     private let archive: DateArchiveService
     private let ranking = RankingService()
     private let hydrator: ArticleHydrator
+    private let headlines: CardHeadlineReader
+    /// Stories of the day whose page was read since it was chosen: a ranking that began before does
+    /// not bring back what their address said.
+    @ObservationIgnored private var pagesRead: [String: Article] = [:]
 
     @ObservationIgnored private var cache = BriefingDayCache()
     /// Today ranked from feed, Latest and database together (nil until ready: the feed's own ranking).
@@ -90,6 +97,31 @@ final class BriefingModel {
         self.store = store
         self.archive = archive
         self.hydrator = hydrator
+        headlines = CardHeadlineReader(hydrator: hydrator, store: store)
+        headlines.setPaused(true)
+        headlines.onRead = { [weak self] article, authors in
+            guard let self else { return }
+            self.applyHydrated(article, authors: authors, generation: self.generation)
+            self.onHeadlinesFound?([article])
+        }
+    }
+
+    // MARK: Lines on screen
+
+    /// Today's lines come from the feeds, which the app completes itself.
+    /// - Returns: whether the line's page is read here.
+    func lineAppeared(_ article: Article) -> Bool { !isToday && headlines.appeared(article) }
+    func lineDisappeared(_ article: Article) { headlines.disappeared(article.id) }
+
+    /// Headlines read elsewhere (enrichment, "Ediție pe dată") for the lines of the past day on screen.
+    func applyHeadlines(_ found: [String: Article]) {
+        guard !isToday, let entry = cache.day(day) else { return }
+        let new = entry.articles.filter { $0.needsTitleHydration && found[$0.id] != nil }.compactMap { found[$0.id] }
+        guard !new.isEmpty else { return }
+        let pages = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        pagesRead.merge(pages) { _, new in new }
+        cache.update(day) { $0.patch(pages) }
+        build()
     }
 
     var today: CalendarDay { CalendarDay(containing: .now) }
@@ -131,6 +163,8 @@ final class BriefingModel {
         cancelAll()
         generation += 1
         postponed.clear()
+        headlines.begin()
+        pagesRead = [:]
         hydrated = []
         retried = []
         stopped = []
@@ -184,6 +218,7 @@ final class BriefingModel {
 
     /// Online again: the outlets that did not answer for the day on the page are asked once more.
     func connectionReturned() {
+        headlines.retryFailed(briefing.sections.flatMap(\.items).map(\.article))
         let failed = failedSources.filter { !stopped.contains($0) }
         guard !isToday, !failed.isEmpty else { return }
         cache.update(day) { entry in
@@ -252,6 +287,7 @@ final class BriefingModel {
         self.isShown = isShown
         self.allowsNetwork = allowsNetwork
         self.isInFront = isInFront
+        headlines.setPaused(!isShown || !allowsNetwork || !isInFront)
         if stopped { cancelNetwork() } else if !isInFront { postponed.pause() }
         if appeared {
             if inputError == nil { inputText = day.title }
@@ -419,11 +455,18 @@ final class BriefingModel {
         rankTask = Task { [weak self, ranking, store] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let articles = self?.cache.day(day)?.articles else { return }
-            let input = await store?.applyingAuthors(articles) ?? articles
+            var input = await store?.applyingAuthors(articles) ?? articles
+            // Headlines read on an earlier visit, whatever day the outlet's files put the story under.
+            let bare = input.filter(\.needsTitleHydration)
+            if let store, !bare.isEmpty {
+                input = SearchMatcher.merge(local: await store.enriching(bare).filter { !$0.needsTitleHydration }, remote: input)
+            }
             let stories = await ranking.rank(day: day, articles: input)
             guard let self, !Task.isCancelled, generation == self.generation else { return }
+            let pages = self.pagesRead
             self.cache.update(day) { entry in
                 entry.stories = stories
+                entry.patch(pages)
                 entry.needsRanking = false
             }
             self.rankTask = nil
@@ -467,16 +510,18 @@ final class BriefingModel {
 
     // MARK: Reading the pages behind the lines
 
-    /// Archives often give only a URL and a day. The pages of the lines on screen fill in the
-    /// headline, exact time, summary and byline (4 at once), each page once. Today's lines come
+    /// Archives often give only a URL and a day. The pages of the lines fill in the exact
+    /// time, summary and byline (4 at once), each page once; a line without a real headline is read when
+    /// it is on screen (`CardHeadlineReader`). Today's lines come
     /// from the feeds, which the app already completes in the background.
     private func hydrateLines() {
         guard allowsNetwork, isInFront, !isToday, briefing.day == day else { return }
         let generation = generation
+        headlines.offer(briefing.sections.flatMap(\.items).prefix(SearchCardHydrationQueue.firstBatch).map(\.article))
         postponed.start { [weak self] article in _ = await self?.read([article], isPatient: true, generation: generation) }
         guard hydrationTask == nil else { return }
         let lines = briefing.sections.flatMap(\.items).map(\.article).filter { article in
-            !hydrated.contains(article.id)
+            !hydrated.contains(article.id) && !article.needsTitleHydration
                 && (ArticleHydrator.listNeedsPage(article) || ArticleHydrator.wantsExactTime(article))
         }.prefix(Self.hydrationBatch)
         guard !lines.isEmpty else { return }
@@ -510,6 +555,7 @@ final class BriefingModel {
     private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {
         guard generation == self.generation else { return }
         hydrating.remove(article.id)
+        pagesRead[article.id] = article
         cache.update(day) { $0.patch([article.id: article]) }
         // The end of the pass builds again, so nothing is lost when one is already running.
         if buildTask == nil { build() }

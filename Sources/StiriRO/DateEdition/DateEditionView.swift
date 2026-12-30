@@ -54,6 +54,8 @@ struct DateEditionView: View {
         .background(Theme.canvas)
         .pressReviewSelection(model.articleSelection, articles: layout.shownLeads)
         .fetchesImagesAhead(layout.shownLeads)
+        .onAppear { edition.pageShown(true) }
+        .onDisappear { edition.pageShown(false) }
         .onChange(of: edition.day) { model.articleSelection.end() }
     }
 

@@ -18,6 +18,12 @@ extension AppModel {
                              isInFront: isOpen && isBackgroundWorkAllowed)
     }
 
+    /// A line of the page came on screen with a headline made from its address.
+    func lineAppeared(_ article: Article) {
+        guard article.needsTitleHydration, !briefing.lineAppeared(article) else { return }
+        cardAppeared(article)
+    }
+
     func copyBriefing() {
         writeToPasteboard(briefingMarkdown())
         showPill("Briefingul a fost copiat")

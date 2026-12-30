@@ -25,7 +25,7 @@ struct BreakingSpikeRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let lead = spike.story.lead
+        let lead = model.current(spike.story.lead)
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -38,7 +38,7 @@ struct BreakingSpikeRow: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
-                Text(lead.title)
+                Text(lead.readableTitle)
                     .displayFont(size: 17, weight: .bold)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

@@ -8,8 +8,9 @@ import StiriCore
 /// Local SQLite (feed cache, earlier archive visits, saved, history) shows at once; the outlets'
 /// archives then stream in concurrently (`DateArchiveService`: 12 s per outlet, longer for Știrile
 /// ProTV, whose list is read page by page and which can be narrowed to parts of its site), with a
-/// debounced re-rank off the main actor. Picking another day cancels everything in flight. Only
-/// the leads near the top are hydrated (real headline, photo, byline; 4 pages at once), and
+/// debounced re-rank off the main actor. Picking another day cancels everything in flight. Cards
+/// found by their address alone get their real headline when they are looked at, wherever on the page
+/// (`CardHeadlineReader`); the leads near the top get their photo and byline (4 pages at once), and
 /// everything found is stored in the search index under the usual storage caps.
 @Observable
 @MainActor
@@ -38,7 +39,13 @@ final class DateEditionModel {
     /// Called with publication dates read while hydrating (nil = the page prints none).
     @ObservationIgnored var onDatesFound: (([String: VerifiedDate?]) -> Void)?
 
+    /// Called with stories whose real headline was read (already persisted).
+    @ObservationIgnored var onHeadlinesFound: (([Article]) -> Void)?
+
     @ObservationIgnored private var articles: [Article] = []
+    /// Stories of the day whose page was read since it was chosen. A ranking that began before does
+    /// not bring back what their address said.
+    @ObservationIgnored private var pagesRead: [String: Article] = [:]
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var rankTask: Task<Void, Never>?
@@ -51,6 +58,7 @@ final class DateEditionModel {
     private let archive: DateArchiveService
     private let ranking = RankingService()
     private let hydrator: ArticleHydrator
+    private let headlines: CardHeadlineReader
     /// Leads hydrated per pass (the top of the page: hero, split, coverage, latest, sections).
     private static let hydrationDepth = 40
 
@@ -58,6 +66,13 @@ final class DateEditionModel {
         self.store = store
         self.archive = archive
         self.hydrator = hydrator
+        headlines = CardHeadlineReader(hydrator: hydrator, store: store)
+        headlines.setPaused(true)
+        headlines.onRead = { [weak self] article, authors in
+            guard let self else { return }
+            self.applyHydrated(article, authors: authors, generation: self.generation)
+            self.onHeadlinesFound?([article])
+        }
     }
 
     var today: CalendarDay { CalendarDay(containing: .now) }
@@ -72,8 +87,23 @@ final class DateEditionModel {
 
     func isHydrating(_ id: String) -> Bool { hydrating.contains(id) }
 
+    // MARK: Cards on screen
+
+    /// - Returns: whether the card's page is read here.
+    func cardAppeared(_ article: Article) -> Bool { headlines.appeared(article) }
+    func cardDisappeared(_ article: Article) { headlines.disappeared(article.id) }
+
+    /// The edition is on screen, or gave way to another page: headlines are read only for who sees them.
+    func pageShown(_ isShown: Bool) {
+        self.isShown = isShown
+        paceHeadlines()
+    }
+
+    private func paceHeadlines() { headlines.setPaused(!isShown || isHidden || isSuspended) }
+
     // MARK: Hidden and asleep
 
+    @ObservationIgnored private var isShown = false
     @ObservationIgnored private let postponed = PostponedPages()
     @ObservationIgnored private let reading = LongReading("Ediție pe dată")
     /// No window can be seen.
@@ -91,12 +121,14 @@ final class DateEditionModel {
     /// its cards wait.
     func windowsHidden() {
         isHidden = true
+        paceHeadlines()
         stopHydration()
     }
 
     func windowsShown() {
         guard isHidden else { return }
         isHidden = false
+        paceHeadlines()
         scheduleHydration()
     }
 
@@ -113,6 +145,7 @@ final class DateEditionModel {
     func suspend() {
         guard !isSuspended else { return }
         isSuspended = true
+        paceHeadlines()
         if isLoading || !retryTasks.isEmpty {
             mustLoadAgain = true
             task?.cancel()
@@ -126,6 +159,7 @@ final class DateEditionModel {
     func resume() {
         guard isSuspended else { return }
         isSuspended = false
+        paceHeadlines()
         if mustLoadAgain, let day { readArchives(day) }
         mustLoadAgain = false
         scheduleHydration()
@@ -134,6 +168,7 @@ final class DateEditionModel {
     /// Online again: the outlets that did not answer for the day on the page are asked once more.
     func connectionReturned() {
         guard !isSuspended else { return }
+        headlines.retryFailed(stories.map(\.lead))
         guard !isLoading else {
             mustRetryFailed = true
             return
@@ -231,6 +266,8 @@ final class DateEditionModel {
         rankTask = nil
         hydrationTask = nil
         postponed.clear()
+        headlines.begin()
+        pagesRead = [:]
         retryTasks = [:]
         hydrating = []
     }
@@ -332,11 +369,17 @@ final class DateEditionModel {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
             var input = self.articles
-            if let store { input = await store.applyingAuthors(input) }
+            if let store {
+                input = await store.applyingAuthors(input)
+                // Read on an earlier visit: a month file that lists the story under the day of its last
+                // edit does not know its headline, and SQLite has it under its real day.
+                let bare = input.filter(\.needsTitleHydration)
+                if !bare.isEmpty { input = SearchMatcher.merge(local: await store.enriching(bare).filter { !$0.needsTitleHydration }, remote: input) }
+            }
             let ranked = await ranking.rank(day: day, articles: input)
             guard !Task.isCancelled, generation == self.generation else { return }
-            self.articles = input
-            self.stories = ranked
+            self.articles = input.map { self.pagesRead[$0.id]?.merged(with: $0) ?? $0 }
+            self.stories = self.pagesRead.isEmpty ? ranked : ranked.map { $0.updated(with: self.pagesRead) }
             let ofDay = DateEdition.articles(input, on: day)
             self.counts = Dictionary(grouping: ofDay, by: \.source).mapValues(\.count)
             self.subsiteCounts = ProTVEcosystemRegistry.counts(in: ofDay)
@@ -350,12 +393,13 @@ final class DateEditionModel {
     private func scheduleHydration() {
         guard !isSuspended, !isHidden else { return }
         let generation = generation
+        headlines.offer(shownStories.prefix(SearchCardHydrationQueue.firstBatch).map(\.lead))
         postponed.start { [weak self] article in _ = await self?.read([article], isPatient: true, generation: generation) }
         guard hydrationTask == nil else { return }
-        // Headline, byline, thumbnail, and an exact time for leads whose date is unknown or only a
+        // Byline, thumbnail, and an exact time for leads whose date is unknown or only a
         // day estimate (sitemap interpolation), so every card shows "13 Dec 2026 · 21:37".
         let candidates = shownStories.prefix(Self.hydrationDepth).map(\.lead).filter { lead in
-            !hydrated.contains(lead.id)
+            !hydrated.contains(lead.id) && !lead.needsTitleHydration
                 && (ArticleHydrator.listNeedsPage(lead, images: true) || ArticleHydrator.wantsExactTime(lead))
         }
         guard !candidates.isEmpty else { return }
@@ -388,17 +432,24 @@ final class DateEditionModel {
     private func applyHydrated(_ article: Article, authors: [String: String], generation: Int) {
         guard generation == self.generation else { return }
         hydrating.remove(article.id)
-        articles = SearchMatcher.merge(local: [article], remote: articles)
-        // Patch the story in place: no re-rank, so cards do not jump around.
-        stories = stories.map { story in
-            guard story.allArticles.contains(where: { $0.id == article.id }) else { return story }
-            let replace = { (copy: Article) in copy.id == article.id ? article.merged(with: copy) : copy }
-            return RankedStory(lead: replace(story.lead), related: story.related.map(replace),
-                               breakdown: story.breakdown, homepageRank: story.homepageRank)
-        }
+        show([article.id: article])
         if !authors.isEmpty { onAuthorsFound?(authors) }
         onDatesFound?([article.id: article.hasVerifiedDate
             ? VerifiedDate(date: article.publishedAt, precision: article.effectiveDatePrecision) : nil])
+    }
+
+    /// Patches the stories in place: no re-rank, so cards do not jump around.
+    private func show(_ pages: [String: Article]) {
+        pagesRead.merge(pages) { _, new in new }
+        articles = articles.map { pages[$0.id]?.merged(with: $0) ?? $0 }
+        stories = stories.map { $0.updated(with: pages) }
+    }
+
+    /// Headlines read elsewhere (enrichment, Briefing) for the day's copies.
+    func applyHeadlines(_ found: [String: Article]) {
+        guard day != nil else { return }
+        let new = articles.filter { $0.needsTitleHydration && found[$0.id] != nil }.compactMap { found[$0.id] }
+        if !new.isEmpty { show(Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })) }
     }
 
     /// Dates verified elsewhere (enrichment, Reader, search) for the day's copies.

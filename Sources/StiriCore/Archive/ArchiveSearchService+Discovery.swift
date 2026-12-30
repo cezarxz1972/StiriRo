@@ -174,7 +174,7 @@ extension ArchiveSearchService {
 
     /// Nobody is known to have signed it until its page says so.
     private static func pending(_ article: Article, lead: AuthorDiscovery.Lead) -> Article {
-        var copy = article.isPlaceholderTitle ? article.headlined(lead.title, summary: article.summary, isSlugStub: false) : article
+        var copy = article.isPlaceholderTitle ? article.headlined(lead.title, summary: article.summary, isSlugStub: nil) : article
         if !copy.hasVerifiedDate { copy = copy.withVerifiedDate(DateArchiveProvider.noon(of: lead.day), precision: .day) }
         copy.pendingAuthorVerification = true
         return copy

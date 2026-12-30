@@ -343,8 +343,9 @@ final class AppModel {
         let protvArchive = ProTVArchive(client: pages, store: store, sitemaps: sitemaps, recovery: recovery)
         let archive = DateArchiveService(sitemaps: sitemaps, store: store, protv: protvArchive)
         self.protvArchive = protvArchive
-        dateEdition = DateEditionModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
-        briefing = BriefingModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced))
+        // A story its site no longer has is read from the copy web.archive.org kept.
+        dateEdition = DateEditionModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced, savedCopy: { try await wayback.data(from: $0) }))
+        briefing = BriefingModel(store: store, archive: archive, hydrator: ArticleHydrator(pacer: paced, savedCopy: { try await wayback.data(from: $0) }))
         let namesFile = ArticleStore.defaultURL().deletingLastPathComponent().appending(path: "names.sqlite")
         nameIndex = try? NameIndex(fileURL: namesFile, client: PacedFetcher(burst: 4, urgency: .background))
         // Its own pace, without a quick start: it steps aside while the person searches.
@@ -381,6 +382,8 @@ final class AppModel {
         search.fallbackArticles = { [weak self] in self?.cachedArticles ?? [] }
         dateEdition.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         dateEdition.onDatesFound = { [weak self] found in self?.applyDates(found) }
+        dateEdition.onHeadlinesFound = { [weak self] found in self?.applyHeadlines(found) }
+        briefing.onHeadlinesFound = { [weak self] found in self?.applyHeadlines(found) }
         briefing.feed = { [weak self] in self?.briefingFeed ?? BriefingModel.Feed() }
         briefing.onAuthorsFound = { [weak self] found in self?.applyAuthors(found) }
         briefing.onDatesFound = { [weak self] found in self?.applyDates(found) }
@@ -970,14 +973,16 @@ final class AppModel {
     }
 
     /// The article with the headline its page gave since, for a row still holding the copy made from
-    /// its address (smart folders, online search, Latest).
+    /// its address (story cards, smart folders, online search, Latest).
     func current(_ article: Article) -> Article {
         article.isPlaceholderTitle ? headlines[article.id] ?? article : article
     }
 
     /// Priority 1: a card without a journalist's name came on screen (any page). Coalesced for a
     /// moment, then pushed to the front of the queue so its byline pops in within about a second.
-    func cardAppeared(_ article: Article) {
+    /// - Parameter inEdition: a card of „Ediție pe dată", which reads the real headlines of its cards itself.
+    func cardAppeared(_ article: Article, inEdition: Bool = false) {
+        if inEdition, dateEdition.cardAppeared(article) { return }
         guard needsAuthor(article), !dateEdition.isHydrating(article.id), !search.completes(article) else { return }
         // Facts already known here travel with it, so the page is read only for what is missing.
         let known = dateOverrides.peek(article.id).map { article.withVerifiedDate($0.date, precision: $0.precision) } ?? article
@@ -1156,7 +1161,13 @@ final class AppModel {
 
     /// Headlines read from the pages of stories known by their address alone (already persisted).
     private func applyHeadlines(_ found: [Article]) {
-        headlines.merge(Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
+        let pages = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        headlines.merge(pages)
+        if cachedArticles.contains(where: { $0.needsTitleHydration && pages[$0.id] != nil }) {
+            cachedArticles = cachedArticles.map { pages[$0.id]?.merged(with: $0) ?? $0 }
+        }
+        dateEdition.applyHeadlines(pages)
+        briefing.applyHeadlines(pages)
     }
 
     /// The reader extracted the page's own publication date (already persisted by
