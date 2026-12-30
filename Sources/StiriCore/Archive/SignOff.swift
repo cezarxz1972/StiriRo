@@ -81,6 +81,20 @@ public enum SignOff {
         return journalist(in: parts.joined(separator: "\n"))
     }
 
+    /// Whether the story credits this very person, also as one of several ("Reporteri: Ana Pop, Ion Ene").
+    /// Being quoted or written about is no credit.
+    static func credits(_ name: String, html: String, url: URL) -> Bool {
+        guard let family = AuthorQueryResolver.words(name).last, RomanianText.normalize(html).contains(family) else { return false }
+        if AuthorQueryResolver.matches(journalist(html: html, url: url), query: name) { return true }
+        guard let body = articleBody(html), let list = try? NSRegularExpression(pattern: "\\b(?:Corespondenți|Corespondenti|Reporteri|Reporter|Corespondent)\(outlet)\\s*:\\s*([^\\n.;:]{5,160})") else { return false }
+        return list.matches(in: body, range: NSRange(body.startIndex..., in: body)).contains { match in
+            guard let people = Range(match.range(at: 1), in: body) else { return false }
+            return body[people].replacing(/\s+(?:și|si|şi)\s+|\s*[\/|&]\s*/, with: ", ").split(separator: ",").contains { person in
+                person.split(separator: " ").count <= 4 && AuthorQueryResolver.matches(String(person), query: name)
+            }
+        }
+    }
+
     /// JSON-LD `articleBody` as plain text, one paragraph per line.
     static func articleBody(_ html: String) -> String? {
         for match in MarkupScan.matches(of: /<script[^>]*application\/ld\+json[^>]*>(.*?)<\/script>/.dotMatchesNewlines().ignoresCase(),

@@ -10,7 +10,7 @@ public enum WaybackCatalog {
 
     /// Asks web.archive.org, which takes its time, under NewsRo's own name.
     public struct Client: HTTPFetching {
-        private let client = HTTPClient(timeout: 25)
+        private let client = HTTPClient(timeout: 40)
 
         public init() {}
 
@@ -62,6 +62,25 @@ public enum WaybackCatalog {
             + "&limit=\(pageSize)&showResumeKey=true"
         if let resumeKey { text += "&resumeKey=\(WaybackService.percentEncoded(resumeKey.removingPercentEncoding ?? resumeKey))" }
         return URL(string: text)
+    }
+
+    /// Copies of one page, whatever follows its address ("?page=2").
+    static func url(copiesOf page: URL, from first: CalendarDay, to last: CalendarDay, limit: Int = 12) -> URL? {
+        func stamp(_ day: CalendarDay) -> String { String(format: "%04d%02d%02d", day.year, day.month, day.day) }
+        guard let host = page.host() else { return nil }
+        return URL(string: "https://web.archive.org/cdx/search/cdx?url=\(host)\(page.path(percentEncoded: true))*&from=\(stamp(first))&to=\(stamp(last))"
+            + "&fl=original,timestamp&filter=statuscode:200&collapse=timestamp:6&limit=\(limit)")
+    }
+
+    /// The answer to that, oldest first; none when it is something else (an error page).
+    static func copies(_ data: Data, of page: URL) -> [Capture] {
+        let text = String(decoding: data, as: UTF8.self)
+        return text.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: " ")
+            guard fields.count == 2, let saved = WaybackService.date(fromTimestamp: String(fields[1])), let original = URL(string: String(fields[0])),
+                  original.host()?.hasSuffix(page.host() ?? "") == true else { return nil }
+            return Capture(url: page, original: original, timestamp: String(fields[1]), savedAt: saved)
+        }
     }
 
     /// Lines "address timestamp"; after an empty line, the key to go on with. nil when the answer is

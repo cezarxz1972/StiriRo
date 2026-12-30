@@ -28,6 +28,9 @@ public enum ArchivePageSeeker {
         case span(Span)
         /// Past the last page (404, or no dated story at all).
         case beyondEnd
+        /// The same stories as on an earlier page: the site answers any number past the end with its last
+        /// page, so the listing is no longer than that earlier one.
+        case repeats(page: Int)
         case failed
         /// The site holds its pages back for now.
         case paused(until: Date)
@@ -56,8 +59,11 @@ public enum ArchivePageSeeker {
     ///   - lastPage: total pages, when known.
     ///   - estimate: a first guess of the page, when the outlet's pace is known.
     ///   - begins: the listing holds nothing older than this: a first guess for one that says how long it is.
-    public static func seek(before end: Date, lastPage: Int? = nil, estimate: Int? = nil, begins: Date? = nil, maxProbes: Int = maxProbes,
-                            probe: @Sendable (Int) async -> Probe) async -> Result {
+    ///   - known: pages of the listing already read, for another period or by an earlier step. The search
+    ///     goes on from them, so the second year of a reporter costs two or three pages, not ten. Pages
+    ///     only ever move further back, so what they say errs on the side of too new.
+    public static func seek(before end: Date, lastPage: Int? = nil, estimate: Int? = nil, begins: Date? = nil, known: [Int: Span] = [:],
+                            maxProbes: Int = maxProbes, probe: @Sendable (Int) async -> Probe) async -> Result {
         var low = 1                         // every page below is known to be too new
         var high = lastPage                 // the wanted page is not above this
         var isHighGuessed = false           // `high` only means the page after it does not exist
@@ -73,51 +79,19 @@ public enum ArchivePageSeeker {
         var start: (page: Int, date: Date)? // the first page read
         var strides = 0.0                   // guesses past the closest page that were still too new
 
-        while probes < maxProbes, !Task.isCancelled {
-            probes += 1
-            let isOlder: Bool
-            switch await probe(next) {
-            case .failed:
-                return Result(page: low, probes: probes, reachesPeriod: true)
-            case .enough:
-                return Result(page: low, probes: probes, reachesPeriod: true, isUnfinished: true)
-            case .paused(let until):
-                return Result(page: low, probes: probes, reachesPeriod: true, pausedUntil: until)
-            case .beyondEnd:
-                guard next > 1 else { return Result(page: 1, probes: probes, reachesPeriod: false, exists: false) }
-                high = next - 1
-                isHighSeen = false
-                isHighGuessed = true
-                isOlder = true
-            case .span(let span):
-                isOlder = span.oldest < end
-                if isOlder {
-                    high = next
-                    isHighSeen = true
-                    older = (next, span.oldest)
-                } else {
-                    low = next + 1
-                    newer = (next, span.oldest)
-                    // Paging links may show only the pages nearby: the limit moves as we do.
-                    if !isHighSeen, let last = span.lastPage { high = max(high ?? 0, last) }
-                }
-            }
-            if start == nil { start = newer }
-            if isOlder == wasOlder {
-                if isOlder { weights.newer /= 4 } else { weights.older /= 4 }
-            } else {
-                weights = (1, 1)
-            }
-            wasOlder = isOlder
+        /// What is known already settles it.
+        func settled() -> Result? {
+            guard let high else { return nil }
+            if low > high { return Result(page: high, probes: probes, reachesPeriod: isHighSeen) }
+            // Walking through two pages costs no more than another probe or two.
+            return isHighSeen && high - low <= 2 ? Result(page: low, probes: probes, reachesPeriod: true) : nil
+        }
 
-            if let high {
-                if low > high { return Result(page: high, probes: probes, reachesPeriod: isHighSeen) }
-                // Walking through two pages costs no more than another probe or two.
-                if isHighSeen, high - low <= 2 { return Result(page: low, probes: probes, reachesPeriod: true) }
-            }
-            if probes == 1, let estimate {
+        /// - Parameter isFirst: only the first page was read so far.
+        func guess(isFirst: Bool) {
+            if isFirst, let estimate {
                 next = min(max(estimate, low), high ?? .max)
-            } else if probes == 1, let begins, begins < end, let newer, let high, high > low {
+            } else if isFirst, let begins, begins < end, let newer, let high, high > low {
                 // As if its pages were spread evenly over the time since then.
                 let share = newer.date.timeIntervalSince(end) / newer.date.timeIntervalSince(begins)
                 next = min(max(low, newer.page + Int(Double(high - newer.page) * share)), high)
@@ -141,6 +115,70 @@ public enum ArchivePageSeeker {
                 // Nothing says how long the listing is.
                 next = max(low, (newer?.page ?? 1) * 4)
             }
+        }
+
+        for (page, span) in known.sorted(by: { $0.key < $1.key }) {
+            guard span.oldest >= end else {
+                high = page
+                isHighSeen = true
+                older = (page, span.oldest)
+                break
+            }
+            low = page + 1
+            newer = (page, span.oldest)
+            if start == nil { start = newer }
+            if let last = span.lastPage { high = max(high ?? 0, last) }
+        }
+        if !known.isEmpty {
+            if let result = settled() { return result }
+            guess(isFirst: known.count == 1 && known[1] != nil)
+        }
+
+        while probes < maxProbes, !Task.isCancelled {
+            probes += 1
+            let isOlder: Bool
+            switch await probe(next) {
+            case .failed:
+                return Result(page: low, probes: probes, reachesPeriod: true)
+            case .enough:
+                return Result(page: low, probes: probes, reachesPeriod: true, isUnfinished: true)
+            case .paused(let until):
+                return Result(page: low, probes: probes, reachesPeriod: true, pausedUntil: until)
+            case .beyondEnd:
+                guard next > 1 else { return Result(page: 1, probes: probes, reachesPeriod: false, exists: false) }
+                high = next - 1
+                isHighSeen = false
+                isHighGuessed = true
+                isOlder = true
+            case .repeats(let page):
+                guard page >= 1, page < next else { return Result(page: low, probes: probes, reachesPeriod: true) }
+                high = min(high ?? page, page)
+                isHighSeen = (older?.page ?? .max) <= page
+                isHighGuessed = true
+                isOlder = true
+            case .span(let span):
+                isOlder = span.oldest < end
+                if isOlder {
+                    high = next
+                    isHighSeen = true
+                    older = (next, span.oldest)
+                } else {
+                    low = next + 1
+                    newer = (next, span.oldest)
+                    // Paging links may show only the pages nearby: the limit moves as we do.
+                    if !isHighSeen, let last = span.lastPage { high = max(high ?? 0, last) }
+                }
+            }
+            if start == nil { start = newer }
+            if isOlder == wasOlder {
+                if isOlder { weights.newer /= 4 } else { weights.older /= 4 }
+            } else {
+                weights = (1, 1)
+            }
+            wasOlder = isOlder
+
+            if let result = settled() { return result }
+            guess(isFirst: probes == 1 && known.isEmpty)
         }
         return Result(page: low, probes: probes, reachesPeriod: true)
     }

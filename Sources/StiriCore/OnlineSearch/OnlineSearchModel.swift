@@ -64,6 +64,7 @@ public final class OnlineSearchModel {
     private let debounce: Duration
     private let searchLocal: @Sendable (SearchQuery) async -> [Article]
 
+    /// - Parameter service: shared with whoever else asks Google News, so that all keep one pace.
     public init(service: NewsSearchService = NewsSearchService(), gdelt: GdeltSearchService = GdeltSearchService(),
                 debounce: Duration = .milliseconds(400),
                 searchLocal: @escaping @Sendable (SearchQuery) async -> [Article]) {

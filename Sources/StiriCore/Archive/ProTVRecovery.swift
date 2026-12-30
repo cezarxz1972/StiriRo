@@ -30,10 +30,14 @@ public actor ProTVRecovery {
     static let maxConcurrent = 4
     /// After a refusal the archive is left alone this long.
     static let pause: TimeInterval = 1800
+    static let listRetry: Duration = .seconds(3)
 
     private let pages: any HTTPFetching
     private let wayback: @Sendable (URL) async throws -> Data
     private var pausedUntil = Date.distantPast
+    /// Its lists of copies answer 503 now and then while the copies themselves are still given.
+    private var listsPausedUntil = Date.distantPast
+    private static let listPause: TimeInterval = 300
 
     /// - Parameters:
     ///   - pages: reads stirileprotv.ro (at the pace the caller keeps).
@@ -57,6 +61,33 @@ public actor ProTVRecovery {
                 if HTTPClient.isGone(error) { return }
                 if !Task.isCancelled { pausedUntil = now.addingTimeInterval(Self.pause) }
             }
+        }
+    }
+
+    /// The copies the archive has of one page and of its further pages, one a month at most.
+    func captures(of page: URL, from first: CalendarDay, to last: CalendarDay, now: Date) async -> [WaybackCatalog.Capture] {
+        guard now >= max(pausedUntil, listsPausedUntil), let list = WaybackCatalog.url(copiesOf: page, from: first, to: last) else { return [] }
+        for isLast in [false, true] {
+            do {
+                return WaybackCatalog.copies(try await wayback(list), of: page)
+            } catch {
+                if Task.isCancelled || HTTPClient.isGone(error) { return [] }
+                guard case HTTPClient.HTTPError.status(500...599) = error, !isLast else { break }
+                try? await Task.sleep(for: Self.listRetry)
+            }
+        }
+        if !Task.isCancelled { listsPausedUntil = now.addingTimeInterval(Self.listPause) }
+        return []
+    }
+
+    /// One saved page as it was; nil when the archive does not give it.
+    func page(_ capture: WaybackCatalog.Capture, now: Date) async -> String? {
+        guard now >= pausedUntil else { return nil }
+        do {
+            return String(decoding: try await wayback(capture.copyURL), as: UTF8.self)
+        } catch {
+            if !Task.isCancelled, !HTTPClient.isGone(error) { pausedUntil = now.addingTimeInterval(Self.pause) }
+            return nil
         }
     }
 

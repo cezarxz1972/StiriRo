@@ -28,6 +28,12 @@ public actor ArchiveSearchService {
     var plans: [(key: PlanKey, plan: ArchivePlan, until: Date)] = []
     /// Pages read while looking for where a period starts, so they are not requested twice.
     var recentPages: [(url: URL, page: LoadedPage)] = []
+    /// Which dates the pages of a listing held, so that another year of it is found at once.
+    var listingMaps: [String: ListingMap] = [:]
+    /// Google News, for the years in which an outlet's own pages name nobody; nil leaves it out.
+    let news: NewsSearchService?
+    /// Whether anyone else can be asked about a journalist.
+    var discovers: Bool { news != nil || recovery != nil }
     /// Observator's numbered sitemaps as volumes, newest first.
     var observatorVolumes: [SitemapVolume]?
     /// When ProTV's list of journalists was last kept in the index.
@@ -46,11 +52,13 @@ public actor ArchiveSearchService {
     /// - Parameters:
     ///   - store: answers for Știrile ProTV while its site rests, and remembers its journalists.
     ///   - recovery: the saved copies of the same site; nil leaves them out.
+    ///   - news: finds stories of a journalist in years their outlet does not list; nil leaves it out.
     public init(client: any HTTPFetching = HTTPClient(timeout: 10), sitemaps: SitemapDiskCache? = nil, store: ArticleStore? = nil,
-                recovery: ProTVRecovery? = nil, perSourceTimeout: Duration = .seconds(14), health: SourceHealthTracker = .shared) {
+                recovery: ProTVRecovery? = nil, news: NewsSearchService? = nil, perSourceTimeout: Duration = .seconds(14), health: SourceHealthTracker = .shared) {
         self.client = client
         self.store = store
         self.recovery = recovery
+        self.news = news
         self.sitemaps = sitemaps ?? SitemapDiskCache(directory: nil, client: client)
         self.health = health
         self.perSourceTimeout = perSourceTimeout

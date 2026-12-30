@@ -212,6 +212,8 @@ extension DateArchiveProvider {
         switch section {
         case "politic": 1.4
         case "economic": 1.6
+        case "politic-extern": 2.2
+        case "sanatate", "justitie", "documentare": 0.5
         default: 2.0
         }
     }
@@ -221,10 +223,14 @@ extension DateArchiveProvider {
     }
 
     /// The listing's own articles (links under `/<section>/YYYY/MM/DD/`), with their day.
-    public static func agerpresListing(html page: String, section: String) -> [(day: CalendarDay, article: Article)] {
+    /// - Parameter isWhole: also the stories the section shows from others ("social" lists those of
+    ///   "administratie" as well); only where the page says which part is its own.
+    public static func agerpresListing(html page: String, section: String, isWhole: Bool = false) -> [(day: CalendarDay, article: Article)] {
         // Today's stories stand above and beside every page, also past the last one.
         var html = page[...]
+        var isAnySection = false
         if let main = page.range(of: "zone-category_left_top") {
+            isAnySection = isWhole
             html = page[main.upperBound..<(page.range(of: "zone-category_right_top", range: main.upperBound..<page.endIndex)?.lowerBound ?? page.endIndex)]
         }
         var seen = Set<String>()
@@ -233,7 +239,7 @@ extension DateArchiveProvider {
             var href = String(match.output.1)
             if href.hasPrefix("/") { href = "https://agerpres.ro" + href }
             guard let url = URL(string: href), url.host()?.hasSuffix("agerpres.ro") == true,
-                  url.path().hasPrefix("/\(section)/"), let day = urlDay(url),
+                  isAnySection || url.path().hasPrefix("/\(section)/"), let day = urlDay(url),
                   seen.insert(URLCanonicalizer.canonical(url)).inserted else { continue }
             let anchor = HTMLText.plainText(String(match.output.2))
             let title = anchor.count >= 15 && !RomanianText.normalize(anchor).hasPrefix("citeste") ? anchor : nil

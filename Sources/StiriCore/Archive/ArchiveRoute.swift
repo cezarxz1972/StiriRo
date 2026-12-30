@@ -27,6 +27,8 @@ struct ArchiveRoute: Sendable {
         var begins: CalendarDay?
         /// Agerpres section, read by its own parser.
         var agerpresSection: String?
+        /// With what that section shows of others.
+        var isWholeSection = false
         /// The page is only right when its heading names the journalist (sites that answer an
         /// unknown address with some other page).
         var checksHeading = false
@@ -59,6 +61,10 @@ struct ArchiveRoute: Sendable {
     var pause: Duration?
     /// Starts at this day even when no period was chosen (the older part of a long listing).
     var before: Date?
+    /// Ends there: older stories belong to another route of the same list (`ArchivePlanner.stretches`).
+    var since: Date?
+    /// The list this route reads a stretch of, when several routes share it.
+    var list: String?
     /// Steps this route gets for every one of the others, when routes take turns.
     var turns = 1
     /// How much of it a search reads by itself: steps of a listing, files of a sitemap route. The rest
@@ -72,7 +78,8 @@ struct ArchiveRoute: Sendable {
     /// The same route in another plan of the same search.
     var id: String {
         guard case .listing(let listing) = kind else { return label }
-        return "\(label) \(listing.endpoints(1).first?.url.absoluteString ?? "")"
+        let address = "\(label) \(listing.endpoints(1).first?.url.absoluteString ?? "")"
+        return list == nil ? address : "\(address) \(since?.timeIntervalSince1970 ?? 0)"
     }
 }
 
@@ -87,6 +94,34 @@ struct ArchivePlan: Sendable {
     /// The site's own list of topics or reporters could not be read, so routes may be missing: when
     /// it is worth asking for the list again.
     var incompleteUntil: Date?
+    /// Years of an author search that may be asked of others when the outlet's own pages have nothing
+    /// signed in them (`ArchiveSearchService.discover`); `ArchivePlanner.anyYear` without a period.
+    var years: [Int] = []
+    /// Why reading every route would still not be everything.
+    var limit: String?
+    var period: ArchiveDateFilter?
+}
+
+/// A stretch of the period in which a reporter's own page, read around it, lists nothing.
+public struct ArchiveGap: Hashable, Sendable {
+    public var first: CalendarDay
+    public var last: CalendarDay
+    /// The last story listed before it and the first one after it, when the page has them.
+    public var before: CalendarDay?
+    public var after: CalendarDay?
+
+    public init(first: CalendarDay, last: CalendarDay, before: CalendarDay? = nil, after: CalendarDay? = nil) {
+        self.first = first
+        self.last = last
+        self.before = before
+        self.after = after
+    }
+
+    /// "2022", or the days of a shorter stretch.
+    public var label: String {
+        first.month == 1 && first.day == 1 && last.month == 12 && last.day == 31
+            ? (first.year == last.year ? String(first.year) : "\(first.year)–\(last.year)") : ArchiveDateFilter.customRange(from: first, to: last).label
+    }
 }
 
 /// Where a search stands in an outlet's archive: which page of which route comes next. Handing it
@@ -116,8 +151,17 @@ public struct ArchiveCursor: Hashable, Sendable {
         public var glimpsed: Set<Int> = []
         /// Which of the route's alternative addresses answers.
         public var endpoint: Int?
+        /// The nearest stories met outside the stretch this route reads.
+        public var nearestAfter: Date?
+        public var nearestBefore: Date?
 
         public init() {}
+
+        /// Keeps the nearest stories on either side of a stretch.
+        mutating func note(_ dates: [Date], before start: Date?, after end: Date?) {
+            if let start, let nearest = dates.filter({ $0 < start }).max() { nearestBefore = max(nearestBefore ?? nearest, nearest) }
+            if let end, let nearest = dates.filter({ $0 >= end }).min() { nearestAfter = min(nearestAfter ?? nearest, nearest) }
+        }
     }
 
     /// What else knows the outlet's stories, asked once per search while its own lists rest.
@@ -132,6 +176,10 @@ public struct ArchiveCursor: Hashable, Sendable {
 
     public internal(set) var positions: [Position] = []
     public internal(set) var substitutes: Set<Substitute> = []
+    /// Dated stories found so far, by year.
+    public internal(set) var foundYears: [Int: Int] = [:]
+    /// What others know of the years the outlet's own pages left empty.
+    public internal(set) var discovery = AuthorDiscovery()
     /// How often the person asked for more than a search reads by itself.
     public private(set) var extensions = 0
     /// Which routes `positions` speaks of.
@@ -144,6 +192,13 @@ public struct ArchiveCursor: Hashable, Sendable {
         var first = Position()
         first.page = max(1, page)
         positions = [first]
+    }
+
+    /// Counts what is known to be the reporter's by year; a story that only mentions them is not.
+    mutating func count(_ articles: [Article], by name: String) {
+        for article in articles where article.hasVerifiedDate && (AuthorQueryResolver.matches(article.author, query: name) || AuthorQueryResolver.matches(article.taggedPerson, query: name)) {
+            foundYears[CalendarDay(containing: article.publishedAt).year, default: 0] += 1
+        }
     }
 
     /// "Încarcă articole mai vechi": the routes that had read their share may go on.
@@ -174,15 +229,21 @@ public struct ArchiveCursor: Hashable, Sendable {
     func next(in plan: ArchivePlan, deep: Bool, except resting: Set<Int> = [], isWhole: Bool = false) -> Int? {
         let open = plan.routes.indices.filter { index in
             guard !positions[index].isDone, !resting.contains(index), isWhole || !hasReadItsShare(index, of: plan.routes[index]) else { return false }
+            // The list is not there, whatever part of it another route wants.
+            if let list = plan.routes[index].list, plan.routes.indices.contains(where: { plan.routes[$0].list == list && positions[$0].isMissing }) { return false }
             if let other = plan.routes[index].standsInFor { return positions[other].isMissing || resting.contains(other) }
             guard let group = plan.routes[index].group else { return true }
-            return !plan.routes.indices.contains { $0 != index && plan.routes[$0].group == group && positions[$0].found > 0 }
+            return !plan.routes.indices.contains { $0 != index && plan.routes[$0].group == group && positions[$0].found > 0 && (plan.routes[index].list == nil || plan.routes[$0].list != plan.routes[index].list) }
         }
         let quick = open.filter { !plan.routes[$0].isDeep }
         let foundQuickly = plan.routes.indices.contains { !plan.routes[$0].isDeep && positions[$0].found > 0 }
         let candidates = plan.isInterleaved && deep ? open : !quick.isEmpty ? quick : deep || !foundQuickly ? open : []
         func turn(_ index: Int) -> Int { positions[index].reads / max(1, plan.routes[index].turns) }
-        return plan.isInterleaved ? candidates.min { (turn($0), $0) < (turn($1), $1) } : candidates.first
+        guard let next = plan.isInterleaved ? candidates.min(by: { (turn($0), $0) < (turn($1), $1) }) : candidates.first else { return nil }
+        // The years of one list take turns, page by page: each shows something before any is read further.
+        // A quick look reads on from the newest.
+        guard deep, let list = plan.routes[next].list else { return next }
+        return candidates.filter { plan.routes[$0].list == list }.min { (positions[$0].reads, $0) < (positions[$1].reads, $1) }
     }
 }
 
@@ -201,6 +262,8 @@ public struct ArchiveStep: Sendable {
     public var limitedUntil: Date?
     /// Read on this Mac, without a request: not one of the pages the search was given.
     public var isFree = false
+    /// Stretches of the period in which the reporter's own page lists nothing.
+    public var gaps: [ArchiveGap] = []
 }
 
 /// Which routes each outlet offers (addresses checked live and against robots.txt, Dec 2026).
@@ -232,8 +295,13 @@ enum ArchivePlanner {
         guard !words.isEmpty else { return query.isBrowsing ? browsePlan(source: source, query: query, now: now) : ArchivePlan() }
         let isAuthor = query.mode == .author
         var plan = ArchivePlan()
+        plan.unlistedAuthor = lookups.unlistedAuthor
+        plan.period = period
 
-        if isAuthor, source != .protv { plan.routes += authorPages(source: source, name: text, period: period, lookups: lookups) }
+        if isAuthor {
+            if source != .protv { plan.routes += authorPages(source: source, name: text, period: period, lookups: lookups, now: now) }
+            plan.years = askedYears(of: period, now: now)
+        }
 
         switch source {
         case .digi24:
@@ -244,7 +312,6 @@ enum ArchivePlanner {
         case .protv:
             plan.isInterleaved = true
             plan.routes = protvRoutes(query: query, words: words, lookups: lookups, now: now)
-            plan.unlistedAuthor = lookups.unlistedAuthor
         case .observator:
             let slug = ArchiveSearchProvider.topicSlug(text)
             plan.routes.append(ArchiveRoute(label: "subiect", kind: .listing(.init(
@@ -262,8 +329,11 @@ enum ArchivePlanner {
             }
         case .agerpres:
             // `/search` is closed to programs, so sections are read page by page and filtered.
-            // Bylines are printed only inside the stories: author searches stay local.
-            if !isAuthor {
+            // Bylines are printed only inside the stories and nobody has a page of their own: an author
+            // search has only what others know (`plan.years`).
+            if isAuthor {
+                plan.limit = "Agerpres nu are pagini de autor: apar doar știrile semnate pe care le cunoaște Google News"
+            } else {
                 plan.isInterleaved = true
                 plan.routes = agerpresSections(words: words)
             }
@@ -293,7 +363,7 @@ enum ArchivePlanner {
         // a name only when the site's own list says so.
         let isReporter = !isAuthor && !lookups.knownSlugs.isEmpty
         if isAuthor || isReporter, period.end.map({ $0 > ProTVArchiveService.firstSignedDay.start }) ?? true {
-            routes = authorPages(source: .protv, name: query.trimmed, period: period, lookups: lookups)
+            routes = authorPages(source: .protv, name: query.trimmed, period: period, lookups: lookups, now: now)
             for index in routes.indices { routes[index].turns = 3 }
         }
         let hasOwnPage = !routes.isEmpty
@@ -458,11 +528,15 @@ enum ArchivePlanner {
         return plan
     }
 
-    private static func agerpresSections(words: [String]) -> [ArchiveRoute] {
-        DateArchiveProvider.agerpresSections.map { section in
+    /// Where a journalist's story of a known day is looked for, the likeliest first: the lists that still
+    /// reach 2020 (measured December 2026; "social-extern", "cultura" and others end in 2025).
+    static let agerpresWholeSections = ["social", "sanatate", "politic", "politic-extern", "economic", "justitie", "documentare"]
+
+    static func agerpresSections(_ sections: [String] = DateArchiveProvider.agerpresSections, words: [String], isWhole: Bool = false) -> [ArchiveRoute] {
+        sections.map { section in
             ArchiveRoute(label: section, kind: .listing(.init(
                 endpoints: { page in DateArchiveProvider.agerpresSectionURL(section, page: page).map { [.init(url: $0, format: .html)] } ?? [] },
-                fullPage: 5, pagesPerDay: DateArchiveProvider.agerpresPagesPerDay(section), agerpresSection: section)), words: words)
+                fullPage: 5, pagesPerDay: DateArchiveProvider.agerpresPagesPerDay(section), agerpresSection: section, isWholeSection: isWhole)), words: words)
         }
     }
 
@@ -477,58 +551,102 @@ enum ArchivePlanner {
             pager: pager, fullPage: fullPage, isSearch: true, subject: query.mode == .author ? "" : text)), isDeep: isDeep)
     }
 
-    private static func authorPages(source: NewsSource, name: String, period: ArchiveDateFilter, lookups: Lookups) -> [ArchiveRoute] {
+    // MARK: Journalists
+
+    /// The first year an author search looks at on its own; what is older is one stretch.
+    static let firstYearApart = 2020
+    /// Stands for "at any time" in `ArchivePlan.years`.
+    static let anyYear = 0
+
+    /// The parts of a period a journalist's page is read in, side by side, newest first. Read from its
+    /// newest page on, the page of someone who writes every day never gets to the older years: twelve
+    /// pages of Știrile ProTV are half a year. A period of up to a year is one part.
+    static func stretches(of period: ArchiveDateFilter, now: Date) -> [ArchiveDateFilter] {
+        let today = CalendarDay(containing: now)
+        let first = period.firstDay ?? CalendarDay.literal(ArchiveDateFilter.earliestYear, 1, 1), last = min(period.lastDay ?? today, CalendarDay.literal(today.year, 12, 31))
+        guard first <= last, first.year < last.year, DateArchiveProvider.daysBetween(first, last) > 366 else { return [period] }
+        // Outside "Oricând" the older years were asked for by name.
+        let apart = max(first.year, period == .allTime ? firstYearApart : last.year - 9)
+        var parts: [ArchiveDateFilter] = (apart...last.year).reversed().map { year in
+            let from = max(first, CalendarDay.literal(year, 1, 1)), to = min(last, CalendarDay.literal(year, 12, 31))
+            return from.month == 1 && from.day == 1 && to.month == 12 && to.day == 31 ? .year(year) : .customRange(from: from, to: to)
+        }
+        if first.year < apart { parts.append(.customRange(from: first, to: CalendarDay.literal(apart - 1, 12, 31))) }
+        return parts
+    }
+
+    /// The years worth asking others about when the outlet's own pages leave them empty.
+    static func askedYears(of period: ArchiveDateFilter, now: Date) -> [Int] {
+        guard let years = ArchiveSearchService.years(of: period, now: now) else { return [anyYear] }
+        return Array(years.reversed().prefix(10))
+    }
+
+    /// - Parameter lookups: the addresses known for the name; without any, those it could make are tried.
+    private static func authorPages(source: NewsSource, name: String, period: ArchiveDateFilter, lookups: Lookups, now: Date) -> [ArchiveRoute] {
+        let parts = stretches(of: period, now: now)
+        /// The same list once for every stretch, in the order of the lists.
+        func apart(_ lists: [ArchiveRoute]) -> [ArchiveRoute] {
+            guard parts.count > 1 else { return lists }
+            return lists.flatMap { list in
+                parts.compactMap { part in
+                    guard case .listing(let listing) = list.kind else { return nil }
+                    if let begins = listing.begins, let last = part.lastDay, last < begins { return nil }
+                    var route = list
+                    route.list = list.id
+                    route.since = part.start
+                    route.before = part.isPast(now: now) ? part.end : nil
+                    return route
+                }
+            }
+        }
         func pages(_ slug: String, parameter: ListingPager.Parameter, fullPage: Int, group: Int?, begins: CalendarDay? = nil, checksHeading: Bool = false,
                    pause: Duration? = nil, url: @escaping @Sendable (Int) -> URL?) -> ArchiveRoute {
             ArchiveRoute(label: "pagina autorului", kind: .listing(.init(
                 endpoints: { url($0).map { [.init(url: $0, format: .html)] } ?? [] },
                 pager: (parameter, slug), fullPage: fullPage, begins: begins, checksHeading: checksHeading)), author: name, group: group, pause: pause)
         }
-        let typed = AuthorQueryResolver.slugs(name)
+        /// The addresses the site is known to have. Only when it has none are those the name could make
+        /// tried, one after the other, and what comes of it is remembered (`author_pages`).
+        let isKnown = !lookups.knownSlugs.isEmpty, typed = AuthorQueryResolver.slugs(name)
+        let slugs = isKnown ? lookups.knownSlugs : lookups.hasNoAuthorPage ? [] : typed
+        func remembered(_ route: ArchiveRoute, _ slug: String) -> ArchiveRoute {
+            var route = route
+            route.authorSlug = slug
+            return route
+        }
         switch source {
         case .digi24:
-            return typed.map { slug in
-                pages(slug, parameter: .p, fullPage: 8, group: 1) { URL(string: "https://www.digi24.ro/autor/\(slug)" + ($0 > 1 ? "?p=\($0)" : "")) }
-            }
+            return apart(slugs.map { slug in
+                remembered(pages(slug, parameter: .p, fullPage: 8, group: 1) { URL(string: "https://www.digi24.ro/autor/\(slug)" + ($0 > 1 ? "?p=\($0)" : "")) }, slug)
+            })
         case .protv:
-            // The addresses the site itself lists. Only when it lists none are those the name could
-            // make tried, one after the other, and what comes of it is remembered (`author_pages`).
-            let isListed = !lookups.knownSlugs.isEmpty
-            let slugs = isListed ? lookups.knownSlugs : lookups.hasNoAuthorPage ? [] : typed
-            return slugs.map { slug in
-                var route = pages(slug, parameter: .page, fullPage: 40, group: isListed ? nil : 1, begins: ProTVArchiveService.firstSignedDay) {
+            return apart(slugs.map { slug in
+                remembered(pages(slug, parameter: .page, fullPage: 40, group: isKnown ? nil : 1, begins: ProTVArchiveService.firstSignedDay) {
                     ProTVArchiveService.authorURL(slug: slug, page: $0)
-                }
-                route.authorSlug = slug
-                return route
-            }
+                }, slug)
+            })
         case .kanald:
-            return typed.map { slug in
-                pages(slug, parameter: .page, fullPage: 9, group: 1, checksHeading: true, pause: .seconds(10)) {
+            return apart(slugs.map { slug in
+                remembered(pages(slug, parameter: .page, fullPage: 9, group: 1, checksHeading: true, pause: .seconds(10)) {
                     URL(string: "https://www.kanald.ro/autor/\(slug)/" + ($0 > 1 ? "?page=\($0)" : ""))
-                }
-            }
+                }, slug)
+            })
         case .observator:
-            return lookups.observatorAuthorPages.map { page in
+            return apart(lookups.observatorAuthorPages.map { page in
                 pages(page.deletingPathExtension().lastPathComponent, parameter: .p, fullPage: 40, group: 1, checksHeading: true) {
                     $0 > 1 ? URL(string: page.absoluteString + "?p=\($0)") : page
                 }
-            }
+            })
         case .hotnews:
             guard let id = lookups.hotNewsAuthor else { return [] }
-            return [ArchiveRoute(label: "pagina autorului", kind: .listing(.init(
-                endpoints: { page in
-                    ArchiveSearchProvider.hotNewsAuthorPostsURL(termID: id, page: page, period: period)
-                        .map { [.init(url: $0, format: .wordpressJSON, isDateFiltered: true)] } ?? []
-                }, fullPage: ArchiveSearchProvider.hotnewsPageSize)), author: name)]
+            return dated(parts, list: "autor \(id)", name: name, fullPage: ArchiveSearchProvider.hotnewsPageSize, isAnyTime: period == .allTime) { part, page in
+                ArchiveSearchProvider.hotNewsAuthorPostsURL(termID: id, page: page, period: part)
+            }
         default:
             guard source.isWordPress else { return [] }
             let site = WordPressSite(source.homepageURL)
             if let id = lookups.wordPressAuthor {
-                return [ArchiveRoute(label: "pagina autorului", kind: .listing(.init(
-                    endpoints: { page in
-                        site.postsURL(authorID: id, page: page, period: period).map { [.init(url: $0, format: .wordpressJSON, isDateFiltered: true)] } ?? []
-                    }, fullPage: 90)), author: name)]
+                return dated(parts, list: "autor \(id)", name: name, fullPage: 90, isAnyTime: period == .allTime) { part, page in site.postsURL(authorID: id, page: page, period: part) }
             }
             // The author list is often closed; the author's own feed usually is not.
             return typed.map { slug in
@@ -536,6 +654,23 @@ enum ArchivePlanner {
                     endpoints: { page in site.authorFeedURL(slug: slug, page: page).map { [.init(url: $0, format: .rss)] } ?? [] },
                     fullPage: 8)), author: name, group: 1)
             }
+        }
+    }
+
+    /// The posts of one author from a site that takes the dates in the question itself. At any time the first
+    /// question is for the newest ones, whenever that was.
+    private static func dated(_ parts: [ArchiveDateFilter], list: String, name: String, fullPage: Int, isAnyTime: Bool,
+                              url: @escaping @Sendable (_ part: ArchiveDateFilter, _ page: Int) -> URL?) -> [ArchiveRoute] {
+        let parts = isAnyTime && parts.count > 1 ? [.allTime] + parts.dropFirst() : parts
+        return parts.map { part in
+            var route = ArchiveRoute(label: "pagina autorului", kind: .listing(.init(
+                endpoints: { page in url(part, page).map { [.init(url: $0, format: .wordpressJSON, isDateFiltered: true)] } ?? [] }, fullPage: fullPage)), author: name)
+            if parts.count > 1 {
+                route.list = list
+                route.since = part.start
+                route.before = part.end
+            }
+            return route
         }
     }
 

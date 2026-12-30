@@ -348,7 +348,7 @@ private struct OutletBreakdown: View {
                     Text("\(search.countsBySource[source] ?? 0)")
                         .fontWeight(.semibold)
                         .frame(width: 44, alignment: .trailing)
-                    Text(detail(status))
+                    Text([detail(status), emptyYears(status)].compactMap { $0 }.joined(separator: "; "))
                         .font(.callout)
                         .foregroundStyle(status.state.isFailed ? AnyShapeStyle(Color.orange) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
                         .fixedSize(horizontal: false, vertical: true)
@@ -364,6 +364,12 @@ private struct OutletBreakdown: View {
         .frame(width: 460, alignment: .leading)
     }
 
+    /// "nimic semnat în 2022"
+    private func emptyYears(_ status: SourceHarvestStatus) -> String? {
+        guard search.query.mode == .author, !status.gaps.isEmpty else { return nil }
+        return "nimic semnat în " + status.gaps.map(\.label).joined(separator: ", ")
+    }
+
     private func detail(_ status: SourceHarvestStatus) -> String {
         if status.limitedUntil != nil, status.state != .loading { return "listele live sunt în pauză; arhiva locală și sitemap-urile, citite" }
         return switch status.state {
@@ -371,7 +377,7 @@ private struct OutletBreakdown: View {
         case .loading: ["se citește", status.note].compactMap { $0 }.joined(separator: ": ")
         case .hasMore: [status.note, "mai are arhivă"].compactMap { $0 }.joined(separator: ", ")
         case .complete: "citită până la capăt"
-        case .failed(let reason): reason
+        case .limited(let reason), .failed(let reason): reason
         }
     }
 }

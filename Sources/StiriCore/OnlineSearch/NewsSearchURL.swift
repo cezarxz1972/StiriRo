@@ -11,6 +11,16 @@ public enum NewsSearchURL {
         return "site:\(sourceDomain) \(query)"
     }
 
+    /// `"Ana Pop" (site:digi24.ro OR site:hotnews.ro)`: the name as one phrase, as typed and the other way
+    /// round. Two questions: with both orders in one, Google forgets the dates or most of the stories.
+    static func naming(_ name: String, sites: [String]) -> [String] {
+        let words = normalized(name.replacing("\"", with: " ")).split(separator: " ")
+        guard !words.isEmpty else { return [] }
+        let orders = words.count == 1 ? [words] : [words, words.suffix(1) + words.dropLast()]
+        let whereTo = sites.isEmpty ? "" : " (\(sites.map { "site:" + $0 }.joined(separator: " OR ")))"
+        return orders.map { "\"\($0.joined(separator: " "))\"\(whereTo)" }
+    }
+
     /// Outer and repeated spaces never make a different search.
     public static func normalized(_ query: String) -> String {
         query.split(whereSeparator: \.isWhitespace).joined(separator: " ")

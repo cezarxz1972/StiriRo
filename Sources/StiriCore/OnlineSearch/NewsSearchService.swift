@@ -83,7 +83,18 @@ public actor NewsSearchService {
         try await answer(query, sourceDomain: sourceDomain, window: window, isExplicit: true, now: now)
     }
 
-    private func answer(_ query: String, sourceDomain: String?, window: NewsSearchWindow?, isExplicit: Bool, now: Date) async throws -> Answer {
+    /// Stories of one year (nil: any) of these outlets whose text has this name, in one question for all of
+    /// them; a second one, with the name the other way round, only when that found nothing. Never asked
+    /// again after a refusal, and the answer stays in memory with the others.
+    func stories(naming name: String, sites: [String], year: Int?, now: Date = .now) async throws -> [NewsSearchResult] {
+        for question in NewsSearchURL.naming(name, sites: sites) {
+            let found = try await answer(question, sourceDomain: nil, window: year.map { NewsSearchWindow(years: $0...$0) }, isExplicit: false, isOnce: true, now: now).results
+            if !found.isEmpty { return found }
+        }
+        return []
+    }
+
+    private func answer(_ query: String, sourceDomain: String?, window: NewsSearchWindow?, isExplicit: Bool, isOnce: Bool = false, now: Date) async throws -> Answer {
         let key = Key(query: NewsSearchURL.normalized(query), sourceDomain: sourceDomain, window: window)
         cache = cache.filter { (0..<($0.key.window == nil ? Self.timeToLive : Self.windowTimeToLive)).contains(now.timeIntervalSince($0.value.at)) }
         if let hit = cache[key] { return hit.answer }
@@ -95,7 +106,7 @@ public actor NewsSearchService {
             answer = try await flights.run(url) { [pacer, retryPause, timeLimit, fetch] in
                 do {
                     return try await Self.ask(url, pacer: pacer, timeLimit: timeLimit, fetch: fetch)
-                } catch where Self.mayPass(error) {
+                } catch where !isOnce && Self.mayPass(error) {
                     try await Task.sleep(for: .seconds(Double.random(in: retryPause)))
                     return try await Self.ask(url, pacer: pacer, timeLimit: timeLimit, fetch: fetch)
                 }

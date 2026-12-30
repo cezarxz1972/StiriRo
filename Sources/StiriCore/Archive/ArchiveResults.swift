@@ -44,6 +44,8 @@ public struct ArchiveResults: Sendable {
                 guard query.mode != .title, article.author.map(AuthorNormalizer.isDesk) ?? true else { continue }
                 isUndecided = true
             }
+            // Its headline or a list of others may have the name; only its page says who signed it.
+            if article.pendingAuthorVerification == true, query.mode == .author { isUndecided = true }
             if query.videoOnly, !article.showsVideo {
                 guard article.hasVideo == nil else { continue }
                 isUndecided = true
@@ -92,6 +94,35 @@ public struct ArchiveResults: Sendable {
 
 /// What the search is reading: "Cercetare profundă Știrile ProTV · pagina 4 + arhiva 2021–2022 · 64 știri (28 video)".
 public enum ArchiveProgress {
+    /// While a journalist's stories are looked for: "Căutare autor „Adriana Stere” · 2021 · Știrile ProTV:
+    /// pagina 15 · verificare arhivă & semnături… · 64 știri". The years being read stand in the notes when
+    /// several are read side by side.
+    /// - Parameter isVerifying: stories wait for their own page to say who signed them.
+    public static func author(_ name: String, period: ArchiveDateFilter, statuses: [NewsSource: SourceHarvestStatus], order: [NewsSource], isVerifying: Bool, found: Int) -> String {
+        let busy = order.filter { statuses[$0]?.state == .loading }
+        var parts = ["Căutare autor „\(name)”"]
+        if period != .allTime { parts.append(period.label) }
+        parts += busy.prefix(2).map { source in [source.displayName, statuses[source]?.note].compactMap { $0 }.joined(separator: ": ") }
+        if busy.count > 2 { parts.append(busy.count == 3 ? "încă o sursă" : "încă \(busy.count - 2) surse") }
+        if isVerifying || busy.isEmpty { parts.append("verificare arhivă & semnături…") }
+        parts.append(RomanianCount.format(found, one: "știre", many: "știri"))
+        return parts.joined(separator: " · ")
+    }
+
+    /// Why a reporter has nothing in a year: "Pagina de autor de la Știrile ProTV trece de la 1 mar 2021 la
+    /// 9 mar 2023." nil when no page was read around it.
+    public static func gapText(_ gaps: [(source: NewsSource, gap: ArchiveGap)]) -> String? {
+        let known = gaps.filter { $0.gap.before != nil || $0.gap.after != nil }
+        guard let (source, gap) = known.first(where: { $0.gap.before != nil && $0.gap.after != nil }) ?? known.first else { return nil }
+        let page = "Pagina de autor de la \(source.displayName)"
+        return switch (gap.before, gap.after) {
+        case (let before?, let after?): "\(page) trece direct de la \(before.queryText) la \(after.queryText)."
+        case (nil, let after?): "\(page) începe cu \(after.queryText)."
+        case (let before?, nil): "\(page) se oprește la \(before.queryText)."
+        case (nil, nil): nil
+        }
+    }
+
     public static func line(_ statuses: [NewsSource: SourceHarvestStatus], order: [NewsSource], isDeep: Bool, results: ArchiveResults) -> String {
         let busy = order.filter { statuses[$0]?.state == .loading }
         func part(_ source: NewsSource) -> String {

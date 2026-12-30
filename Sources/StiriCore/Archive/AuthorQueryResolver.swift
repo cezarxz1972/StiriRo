@@ -44,9 +44,10 @@ public enum AuthorQueryResolver {
 
     /// The journalist's name as their author page prints it (`<h1>Sabrina Saghin</h1>`), so every
     /// story of a verified page carries the outlet's own spelling. nil when no heading names them.
+    /// Until 2024 Știrile ProTV wrote "Știri scrise de Sabrina Saghin".
     static func heading(authorPage html: String, query name: String) -> String? {
         MarkupScan.matches(of: /<h1\b[^>]*>(.*?)<\/h1>/.dotMatchesNewlines().ignoresCase(), startingWith: "<h1", in: html, limit: 4).lazy
-            .compactMap { AuthorNormalizer.normalize(String($0.output.1)) }
+            .compactMap { AuthorNormalizer.normalize(HTMLText.plainText(String($0.output.1)).replacing(/^\s*[^\s]+\s+(?:scrise|semnate|publicate)\s+de\s+/.ignoresCase(), with: "")) }
             .first { !AuthorNormalizer.isDesk($0) && matches($0, query: name) }
     }
 

@@ -18,6 +18,13 @@ extension ArchiveSearchService {
         /// extreme of the last three counts, not the page's last line.
         var oldest: Date? { dates.suffix(3).max() }
         var newest: Date? { dates.prefix(3).min() }
+        /// What tells the page from the others of its listing.
+        var ids: [String] = []
+
+        var span: ArchivePageSeeker.Span? {
+            guard let newest, let oldest else { return nil }
+            return .init(newest: newest, oldest: oldest, lastPage: lastPage)
+        }
     }
 
     enum PageOutcome: Sendable {
@@ -52,6 +59,7 @@ extension ArchiveSearchService {
 
         // Files already on this Mac cost the outlet nothing: they answer first.
         if let stored = await readStored(plan, cursor: &cursor, source: source, period: query.period, deep: deep, now: now) {
+            cursor.count(stored.articles, by: query.trimmed)
             return ArchiveStep(articles: stored.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: stored.note, isFree: true)
         }
 
@@ -69,24 +77,47 @@ extension ArchiveSearchService {
                 tries += 1
                 cursor.positions[index].found += result.articles.count
                 cursor.positions[index].reads += 1
-                await learnAuthorPage(at: index, of: plan, positions: cursor.positions, now: now)
+                cursor.count(result.articles, by: query.trimmed)
+                await learnAuthorPage(at: index, of: plan, source: source, positions: cursor.positions, now: now)
                 if result.hasNothing { continue }
-                return ArchiveStep(articles: result.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: result.note, limitedUntil: resting.values.max())
+                return ArchiveStep(articles: result.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: result.note, limitedUntil: resting.values.max(),
+                                   gaps: gaps(of: cursor, plan: plan))
             }
         }
-        guard let until = resting.values.max(), !Task.isCancelled else {
-            return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: nil, didRead: tries > 0, limitedUntil: plan.incompleteUntil)
-        }
-        if let found = await substitute(for: plan, cursor: &cursor, query: query, now: now) {
+        let until = resting.values.max()
+        if until != nil, !Task.isCancelled, let found = await substitute(for: plan, cursor: &cursor, query: query, now: now) {
+            cursor.count(found.articles, by: query.trimmed)
             return ArchiveStep(articles: found.articles, cursor: cursor, state: state(of: cursor, plan: plan), note: found.note, limitedUntil: until, isFree: found.isFree)
         }
-        return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: nil, didRead: false, limitedUntil: until)
+        // Four addresses that hold nothing are no reason to stop looking at the others.
+        let isAtEnd = Task.isCancelled || cursor.next(in: plan, deep: deep, except: Set(resting.keys)) == nil
+        if isAtEnd, deep, query.mode == .author, !Task.isCancelled, let found = await discover(source: source, plan: plan, cursor: &cursor, query: query, now: now) {
+            cursor.count(found.articles, by: query.trimmed)
+            return ArchiveStep(articles: found.articles, cursor: cursor, state: found.failure.map(SourceHarvestState.failed) ?? state(of: cursor, plan: plan), note: found.note,
+                               limitedUntil: until ?? plan.incompleteUntil, isFree: found.isFree, gaps: gaps(of: cursor, plan: plan))
+        }
+        return ArchiveStep(articles: [], cursor: cursor, state: state(of: cursor, plan: plan), note: nil, didRead: until == nil && tries > 0,
+                           limitedUntil: until ?? plan.incompleteUntil, gaps: gaps(of: cursor, plan: plan))
+    }
+
+    /// The stretches of a reporter's page that were looked for and hold nothing.
+    private func gaps(of cursor: ArchiveCursor, plan: ArchivePlan) -> [ArchiveGap] {
+        plan.routes.indices.compactMap { index in
+            let route = plan.routes[index], position = cursor.positions[index]
+            guard route.author != nil, position.isDone, !position.isMissing, position.found == 0, let first = route.since ?? plan.period?.start,
+                  let end = route.before ?? plan.period?.end else { return nil }
+            return ArchiveGap(first: CalendarDay(containing: first), last: CalendarDay(containing: end.addingTimeInterval(-1)),
+                              before: position.nearestBefore.map(CalendarDay.init(containing:)), after: position.nearestAfter.map(CalendarDay.init(containing:)))
+        }
     }
 
     /// Something is left to read, at whatever depth. A reporter whose page could not be looked up is
     /// not one without stories.
     private func state(of cursor: ArchiveCursor, plan: ArchivePlan) -> SourceHarvestState {
-        cursor.next(in: plan, deep: true, isWhole: true) == nil && plan.incompleteUntil == nil ? .complete : .hasMore
+        guard cursor.next(in: plan, deep: true, isWhole: true) == nil, plan.incompleteUntil == nil else { return .hasMore }
+        if !plan.years.isEmpty, discovers, cursor.discovery.hasMore(for: plan, foundYears: cursor.foundYears) { return .hasMore }
+        // Nobody can say that everything was read where there is no list to read.
+        return plan.limit.map(SourceHarvestState.limited) ?? .complete
     }
 
     /// Page `page` of the outlet's first route (tests, diagnostics). nil = failed.
@@ -123,35 +154,40 @@ extension ArchiveSearchService {
 
     // MARK: Listings
 
-    private func readListing(_ listing: ArchiveRoute.Listing, route: ArchiveRoute, source: NewsSource, period: ArchiveDateFilter,
+    func readListing(_ listing: ArchiveRoute.Listing, route: ArchiveRoute, source: NewsSource, period: ArchiveDateFilter,
                              position: inout ArchiveCursor.Position, now: Date) async -> ReadingResult {
+        let map = map(of: listing, endpoint: position.endpoint)
         // Where the period starts, when the first pages are all newer.
-        if let end = route.before ?? (period.isPast(now: now) ? period.end : nil), !position.isSeeked {
+        if let end = route.before ?? (route.since == nil && period.isPast(now: now) ? period.end : nil), !position.isSeeked {
             let endpoint = position.endpoint
             if !(listing.endpoints(1)[safe: endpoint ?? 0]?.isDateFiltered ?? false) {
                 let estimate = listing.estimate?(end, now) ?? listing.pagesPerDay.map { pace in
                     1 + Int(Double(DateArchiveProvider.daysBetween(CalendarDay(containing: end), CalendarDay(containing: now))) * pace)
                 }
                 // On the way there a page may already hold stories of the period. Where pages come one at a
-                // time they are shown at once; the pages read until then are kept, so the next step takes
-                // the same way without asking for them again.
+                // time they are shown at once; the pages read until then are remembered, so the next step
+                // goes on from them.
+                let isSlow = source == .protv || route.pause != nil
                 let known = position.glimpsed, glimpse = Mutex<(page: Int, articles: [Article])?>(nil)
-                let result = await ArchivePageSeeker.seek(before: end, estimate: estimate, begins: listing.begins?.start) { page in
+                let result = await ArchivePageSeeker.seek(before: end, estimate: estimate, begins: listing.begins?.start, known: listingMaps[map]?.spans(now: now) ?? [:]) { page in
                     switch await self.load(page, of: listing, route: route, source: source, endpoint: endpoint) {
                     case .missing: return .beyondEnd
                     case .failed: return .failed
                     case .paused(let until): return .paused(until: until)
                     case .page(let loaded):
-                        guard let newest = loaded.newest, let oldest = loaded.oldest else { return page == 1 ? .failed : .beyondEnd }
-                        if source == .protv, !known.contains(page) {
+                        guard var span = loaded.span else { return page == 1 ? .failed : .beyondEnd }
+                        if let same = await self.earlierPage(like: loaded, at: page, in: map) { return .repeats(page: same) }
+                        // A list without links to other pages has only this one.
+                        if source == .protv, !loaded.hasMore { span.lastPage = span.lastPage ?? page }
+                        await self.remember(page, loaded, span: span, in: map, now: now)
+                        if isSlow, !known.contains(page) {
                             let wanted = loaded.articles.filter { $0.hasVerifiedDate && $0.publishedAt < end && Self.isWithin(period, $0) }
                             if !wanted.isEmpty {
                                 glimpse.withLock { $0 = (page, wanted) }
                                 return .enough
                             }
                         }
-                        // A list without links to other pages has only this one.
-                        return .span(.init(newest: newest, oldest: oldest, lastPage: loaded.lastPage ?? (source == .protv && !loaded.hasMore ? page : nil)))
+                        return .span(span)
                     }
                 }
                 guard !Task.isCancelled else { return .failure(FetchOutcome.cancelledReason) }
@@ -162,6 +198,7 @@ extension ArchiveSearchService {
                 }
                 position.isSeeked = true
                 position.page = max(position.page, result.page)
+                position.note(listingMaps[map]?.dates ?? [], before: route.since ?? period.start, after: end)
                 if !result.reachesPeriod {
                     // All of it is newer: another route may reach that far.
                     position.isDone = true
@@ -190,8 +227,15 @@ extension ArchiveSearchService {
             case .page(let loaded):
                 position.endpoint = loaded.endpoint
                 position.page = page + 1
+                // The site answers a page past the end with its last one.
+                if page > 1, earlierPage(like: loaded, at: page, in: map) != nil {
+                    position.isDone = true
+                    break
+                }
+                if let span = loaded.span { remember(page, loaded, span: span, in: map, now: now) }
+                position.note(loaded.dates, before: route.since ?? period.start, after: route.before ?? period.end)
                 // Everything from here on is older than the period.
-                let isPastPeriod = if let start = period.start, let newest = loaded.dates.suffix(3).max() { newest < start } else { false }
+                let isPastPeriod = if let start = route.since ?? period.start, let newest = loaded.dates.suffix(3).max() { newest < start } else { false }
                 if !loaded.hasMore || isPastPeriod { position.isDone = true }
                 found += loaded.articles.filter { article in
                     guard period != .allTime, article.hasVerifiedDate else { return true }
@@ -199,11 +243,55 @@ extension ArchiveSearchService {
                 }
             }
         }
-        return .success(Reading(articles: found, note: note(route, first, position.page - 1)))
+        // A year without a single post: the next one is asked for at once.
+        let isEmpty = found.isEmpty && first == 1 && position.isDone && listing.endpoints(1)[safe: position.endpoint ?? 0]?.isDateFiltered == true
+        return .success(Reading(articles: found, note: note(route, first, position.page - 1), hasNothing: isEmpty && route.list != nil))
     }
 
-    /// "pagina 4", "arhiva video, paginile 4–6"
+    // MARK: Pages already seen
+
+    /// What the pages of one listing read so far said about their dates.
+    struct ListingMap: Sendable {
+        /// New stories push the old ones towards later pages; after this long the pages are read again.
+        static let life: TimeInterval = 1800
+
+        private var pages: [Int: (span: ArchivePageSeeker.Span, ids: [String], at: Date)] = [:]
+        /// Of every story seen, for saying what lies on either side of an empty year.
+        private(set) var dates: [Date] = []
+        fileprivate(set) var usedAt = Date.distantPast
+
+        func spans(now: Date) -> [Int: ArchivePageSeeker.Span] {
+            pages.filter { abs(now.timeIntervalSince($0.value.at)) < Self.life }.mapValues(\.span)
+        }
+
+        func earlierPage(like ids: [String], at page: Int) -> Int? {
+            ids.isEmpty ? nil : pages.filter { $0.key < page && $0.value.ids == ids }.keys.min()
+        }
+
+        mutating func add(_ page: Int, _ loaded: LoadedPage, span: ArchivePageSeeker.Span, now: Date) {
+            if pages[page]?.ids != loaded.ids { dates += loaded.dates }
+            pages[page] = (span, loaded.ids, now)
+            usedAt = now
+        }
+    }
+
+    private func map(of listing: ArchiveRoute.Listing, endpoint: Int?) -> String {
+        listing.endpoints(1)[safe: endpoint ?? 0]?.url.absoluteString ?? ""
+    }
+
+    private func earlierPage(like loaded: LoadedPage, at page: Int, in map: String) -> Int? { listingMaps[map]?.earlierPage(like: loaded.ids, at: page) }
+
+    private func remember(_ page: Int, _ loaded: LoadedPage, span: ArchivePageSeeker.Span, in map: String, now: Date) {
+        listingMaps[map, default: ListingMap()].add(page, loaded, span: span, now: now)
+        if listingMaps.count > 24, let oldest = listingMaps.min(by: { $0.value.usedAt < $1.value.usedAt })?.key { listingMaps[oldest] = nil }
+    }
+
+    /// "pagina 4", "arhiva video, paginile 4–6"; "2021, pagina 14" where the years are read side by side.
     private func note(_ route: ArchiveRoute, _ first: Int, _ last: Int) -> String {
+        if let since = route.since {
+            let year = CalendarDay(containing: since).year
+            return (year == ArchiveDateFilter.earliestYear ? "anii vechi" : String(year)) + ", pagina \(last)"
+        }
         guard case .listing(let listing) = route.kind, listing.isVideoArchive else { return "pagina \(last)" }
         return "\(route.label), " + (first < last ? "paginile \(first)–\(last)" : "pagina \(last)")
     }
@@ -295,7 +383,7 @@ extension ArchiveSearchService {
                 }
             }
             if let section = listing.agerpresSection {
-                articles = DateArchiveProvider.agerpresListing(html: html, section: section).map(\.article)
+                articles = DateArchiveProvider.agerpresListing(html: html, section: section, isWhole: listing.isWholeSection).map(\.article)
             } else if listing.isVideoArchive {
                 articles = ProTVArchiveService.videoArchiveArticles(html: html)
             } else {
@@ -318,10 +406,10 @@ extension ArchiveSearchService {
         } else {
             articles = ArchiveSearchProvider.parse(data, format: endpoint.format, source: source)
         }
-        let onPage = articles.count, dates = articles.filter(\.hasVerifiedDate).map(\.publishedAt)
+        let onPage = articles.count, ids = articles.map(\.id), dates = articles.filter(\.hasVerifiedDate).map(\.publishedAt)
         articles = claimed(articles, by: route, author: display)
         let fullPage = endpoint.format == .rss ? 8 : listing.fullPage
-        return LoadedPage(articles: articles, hasMore: hasMore ?? (onPage >= fullPage), lastPage: lastPage, endpoint: 0, dates: dates)
+        return LoadedPage(articles: articles, hasMore: hasMore ?? (onPage >= fullPage), lastPage: lastPage, endpoint: 0, dates: dates, ids: ids)
     }
 
     /// What a route's page says about the stories on it: only those with the words asked for count,

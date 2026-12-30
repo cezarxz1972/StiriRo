@@ -480,6 +480,12 @@ public actor ArticleHydrator {
            AuthorQueryResolver.matches(known, query: relevance.text), !AuthorQueryResolver.matches(updated.author, query: relevance.text) {
             updated.author = [known, updated.author.flatMap { AuthorNormalizer.isDesk($0) ? nil : $0 }].compactMap { $0 }.joined(separator: ", ")
         }
+        // Its page was read: what it says from here on stands.
+        updated.pendingAuthorVerification = nil
+        // Signed by the desk, with the reporter credited in the text.
+        if let relevance, relevance.mode == .author, updated.author.map(AuthorNormalizer.isDesk) ?? true, SignOff.credits(relevance.text, html: html, url: article.url) {
+            updated.author = AuthorQueryResolver.typedName(relevance.text)
+        }
         var mentions: Bool?
         if let relevance {
             mentions = RelevanceCheck.mentions(updated, pageText: PageMetadataParser.ownText(html: html, metadata: metadata), query: relevance)
