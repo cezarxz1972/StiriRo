@@ -112,6 +112,23 @@ func period(_ text: String) -> ArchiveDateFilter {
     let model = SearchModel(store: store, service: service, dateService: archive,
                             hydrator: ArticleHydrator(client: plain, maxConcurrent: 6, perArticleTimeout: .seconds(12), pacer: paced, pacesEverySite: true,
                                                       savedCopy: { try await wayback.data(from: $0) }))
+    if name == "saved" {
+        // Saved author pages, read by the app's own code.
+        for (source, address, year) in [(NewsSource.protv, "https://stirileprotv.ro/autor/adriana-stere-1-1-1/", 2021), (.protv, "https://stirileprotv.ro/autor/adriana-stere-1-1-1/", 2022),
+                                        (.protv, "https://stirileprotv.ro/autor/adriana-stere-1-1-1/", 2023), (.digi24, "https://www.digi24.ro/autor/ioana-coman", 2021)] {
+            let copies = await recovery.captures(of: URL(string: address)!, from: .literal(year, 1, 1), to: .literal(year, 12, 31).adding(days: 120), now: .now)
+            out("<<< saved \(address) \(year): \(copies.count) copies")
+            for copy in ArchiveSearchService.spread(copies, over: 4) {
+                guard let html = await recovery.page(copy, now: .now) else { out("      \(copy.timestamp): not given"); continue }
+                var route = ArchiveRoute(label: "x", kind: .sitemaps([], perStep: 1))
+                route.author = source == .protv ? "Adriana Stere" : "Ioana Coman"
+                let stories = ArchiveSearchService.savedStories(on: html, route: route, source: source)
+                let days = stories.map { CalendarDay(containing: $0.publishedAt).iso }
+                out("      \(copy.timestamp): \(stories.count) stories, \(days.min() ?? "-") to \(days.max() ?? "-"), \(stories.first?.author ?? "-"): \(stories.first?.title ?? "-")")
+            }
+        }
+        exit(0)
+    }
     if name == "session" {
         try await session(model, limit: limit, steps: Array(args.dropFirst(5)))
         exit(0)
