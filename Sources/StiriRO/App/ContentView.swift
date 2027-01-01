@@ -6,12 +6,10 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
-    private let columns = State<NavigationSplitViewVisibility>(initialValue: .automatic)
-    private let searchFocus = FocusState<Bool>()
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView(columnVisibility: columns.projectedValue) {
+        NavigationSplitView {
             SidebarView()
         } detail: {
             NavigationStack(path: $model.path) {
@@ -37,13 +35,6 @@ struct ContentView: View {
                 }
             }
             .animation(.default, value: model.refreshPill)
-        }
-        .searchable(text: $model.searchText, placement: .sidebar, prompt: "Caută (⌘K)")
-        .searchFocused(searchFocus.projectedValue)
-        .onChange(of: model.searchRequest) {
-            // The field lives in the sidebar, which may be collapsed (full screen, narrow window).
-            columns.wrappedValue = .all
-            searchFocus.wrappedValue = true
         }
         .toolbar(removing: .title)
         .clearToolbar()
@@ -110,6 +101,11 @@ struct MainWindowAnchor: NSViewRepresentable {
 struct MainToolbar: ToolbarContent {
     @Environment(AppModel.self) private var model
 
+    private var lastUpdate: String {
+        guard let last = model.lastRefresh else { return "" }
+        return " · Actualizat \(RomanianDate.clock(max(last, model.wireRefreshedAt ?? last)))"
+    }
+
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             if model.currentArticle == nil {
@@ -128,7 +124,7 @@ struct MainToolbar: ToolbarContent {
                     Label("Reîmprospătează", systemImage: "arrow.clockwise")
                         .symbolEffect(.rotate, options: .repeat(.continuous), isActive: (model.isRefreshing || model.isRefreshingWire) && model.allowsContinuousAnimation)
                 }
-                .help("Reîmprospătează acum, fără cache (⌘R)")
+                .help("Reîmprospătează acum, fără cache (⌘R)\(lastUpdate)")
                 .disabled(model.isRefreshing)
 
                 FilterMenu()

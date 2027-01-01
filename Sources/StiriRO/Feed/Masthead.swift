@@ -30,11 +30,28 @@ struct Masthead: View {
     }
 }
 
-/// The app's mark: white folded-paper glyph on a crimson rounded square.
+/// The app's mark: the one on its icon, else a white folded-paper glyph on a crimson rounded square.
 struct AppGlyph: View {
     var size: Double = 28
 
     var body: some View {
+        if let mark = AppMark.image {
+            // As tall as the title's capitals, like the apple of the Apple News masthead.
+            Image(nsImage: mark)
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .foregroundStyle(Theme.sidebarPink)
+                .frame(width: size * 0.86, height: size * 0.86)
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+        } else {
+            paper
+        }
+    }
+
+    private var paper: some View {
         RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
             .fill(
                 LinearGradient(colors: [Color(hex: 0xFF4D5E), Theme.accent, Color(hex: 0xD3112B)],

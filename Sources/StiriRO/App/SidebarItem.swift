@@ -2,6 +2,8 @@ import StiriCore
 
 /// Sidebar destinations.
 enum SidebarItem: Hashable, Identifiable {
+    /// "Caută" (⌘K): the search field, then its results.
+    case search
     case today
     case briefing
     /// "Ediție pe dată": any past day in the Astăzi layout.
@@ -19,6 +21,7 @@ enum SidebarItem: Hashable, Identifiable {
 
     var id: String {
         switch self {
+        case .search: "search"
         case .today: "today"
         case .briefing: "briefing"
         case .dateEdition: "dateEdition"
@@ -35,6 +38,7 @@ enum SidebarItem: Hashable, Identifiable {
 
     var title: String {
         switch self {
+        case .search: "Caută"
         case .today: "Astăzi"
         case .briefing: "Briefing"
         case .dateEdition: "Ediție pe dată"

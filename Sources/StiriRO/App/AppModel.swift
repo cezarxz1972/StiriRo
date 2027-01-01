@@ -13,6 +13,7 @@ final class AppModel {
     var selection: SidebarItem? = .today {
         didSet {
             guard oldValue != selection else { return }
+            if selection == .search { pageBeforeSearch = oldValue ?? .today }
             // An active search covers every page: picking another one leaves the search.
             if !searchText.isEmpty { searchText = "" }
             path.removeAll()
@@ -58,9 +59,27 @@ final class AppModel {
     func requestFind() {
         if currentArticle == nil { requestSearch() } else { findRequest += 1 }
     }
-    /// Bumped by ⌘K; the window shows its sidebar and focuses the search field.
+    /// Bumped by ⌘K; the page "Caută" puts the cursor in its field.
     private(set) var searchRequest = 0
-    func requestSearch() { searchRequest += 1 }
+    func requestSearch() {
+        showPage(.search)
+        searchRequest += 1
+    }
+    /// Where Escape leads from the results of a search.
+    @ObservationIgnored private var pageBeforeSearch: SidebarItem = .today
+
+    /// A click in the sidebar: that page, also when a story covers it.
+    func showPage(_ item: SidebarItem) {
+        guard selection == item else { return selection = item }
+        isWorkspaceVisible = false
+        if !path.isEmpty { path.removeAll() }
+    }
+
+    /// Ends the search and goes back to the page it was started from.
+    func leaveSearch() {
+        searchText = ""
+        if selection == .search { selection = pageBeforeSearch }
+    }
 
     // MARK: Reader tabs (see AppModel+Tabs)
 
@@ -1290,7 +1309,7 @@ final class AppModel {
         switch item {
         case .today, .top:
             Array(visibleStories.prefix(60))
-        case .briefing, .dateEdition, .onlineSearch, .smartFolder:
+        case .search, .briefing, .dateEdition, .onlineSearch, .smartFolder:
             []
         case .latest:
             visibleWire.map { RankedStory(article: $0.article) }
@@ -1364,12 +1383,13 @@ final class AppModel {
         path.removeAll()
         isWorkspaceVisible = false
         editorialSheet = nil
+        selection = .search
         search.showAuthor(name)
         searchText = name
     }
 
     func clearAuthorFilter() {
-        searchText = ""
+        leaveSearch()
     }
 
     var authorFilter: String? {
