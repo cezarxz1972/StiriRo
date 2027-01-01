@@ -72,6 +72,9 @@ test('authors: journalist beats desk, prefixes stripped', () => {
   assert.equal(normalizeAuthor('De Ion Popescu'), 'Ion Popescu');
   assert.equal(normalizeAuthor('Autor: Ana Ionescu | 12.12.2026'), 'Ana Ionescu');
   assert.equal(normalizeAuthor('Decebal Mihai'), 'Decebal Mihai');
+  // Digi24's pages without a reporter have the date where a name would be.
+  assert.equal(normalizeAuthor('Data publicării: 27.11.2023 13:57'), null);
+  assert.equal(normalizeAuthor('Data actualizării: 27.11.2023 13:57'), null);
   assert.equal(bestAuthor(['Redacția Digi24', 'Maria Pop']), 'Maria Pop');
 });
 
