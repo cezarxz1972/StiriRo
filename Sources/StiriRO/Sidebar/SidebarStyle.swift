@@ -2,44 +2,59 @@ import AppKit
 import StiriCore
 import SwiftUI
 
-/// Apple News' sidebar in numbers, measured on its window on macOS 27 (sizes) and on Display P3
-/// screenshots of it (colours).
+/// Apple News' sidebar in numbers, measured on its window on macOS 27: each distance is taken from
+/// the left edge of the selection.
 struct SidebarMetrics {
     let rowHeight: CGFloat
     let textSize: CGFloat
+    /// Height of a section's title with the space around it.
+    let headerHeight: CGFloat
+    /// Left edge of logos, tiles and section titles.
+    let tileStart: CGFloat
+    /// Start of the title beside a logo or tile.
+    let tileTitle: CGFloat
+    let symbolCentre: CGFloat
+    /// Start of the title beside a symbol.
+    let symbolTitle: CGFloat
     let symbolSize: CGFloat
     /// Side of an outlet's logo or a section's tile.
     let tileSize: CGFloat
-    /// Height of a section's title with the space around it.
-    let headerHeight: CGFloat
 
     /// Apple News follows "Sidebar icon size" in System Settings › Appearance, so NewsRo does too.
     init(_ size: SidebarRowSize) {
         switch size {
-        case .small: (rowHeight, textSize, symbolSize, tileSize, headerHeight) = (24, 11, 13, 16, 38)
-        case .large: (rowHeight, textSize, symbolSize, tileSize, headerHeight) = (40, 15, 18, 20, 50)
-        default: (rowHeight, textSize, symbolSize, tileSize, headerHeight) = (32, 13, 15.5, 20, 42)
+        case .small:
+            (rowHeight, textSize, headerHeight, symbolSize, tileSize) = (24, 11, 34, 14, 16)
+            (tileStart, tileTitle, symbolCentre, symbolTitle) = (6, 28, 15, 32)
+        case .large:
+            (rowHeight, textSize, headerHeight, symbolSize, tileSize) = (40, 15, 50, 18, 20)
+            (tileStart, tileTitle, symbolCentre, symbolTitle) = (9, 36.5, 23, 43.5)
+        default:
+            (rowHeight, textSize, headerHeight, symbolSize, tileSize) = (32, 13, 42, 18, 20)
+            (tileStart, tileTitle, symbolCentre, symbolTitle) = (6, 32, 18.5, 38)
         }
     }
 
     /// Space between the selection and the sidebar's edges.
     static let inset: CGFloat = 10
-    /// Centre of a symbol, and start of its title, from the selection's left edge.
-    static let symbolCentre: CGFloat = 23
-    static let symbolTitle: CGFloat = 44
-    /// The same for rows with a tile; section titles start where tiles do.
-    static let tileStart: CGFloat = 9
-    static let tileTitle: CGFloat = 37
     static let selectionRadius: CGFloat = 8
+    /// Folding a section: Apple News slides its rows under the title in a quarter of a second.
+    static let fold = Animation.easeInOut(duration: 0.25)
 }
 
-extension Theme {
-    /// Apple News' pink: every sidebar symbol, and the selected row.
-    static let sidebarPink = Color(nsColor: NSColor(name: nil) { appearance in
+/// Apple News' sidebar colours, as its window shows them in Dark and Light Mode.
+enum SidebarColors {
+    /// Every symbol, and the selected row.
+    static let pink = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(displayP3Red: 1, green: 79 / 255, blue: 119 / 255, alpha: 1)
             : NSColor(srgbRed: 1, green: 45 / 255, blue: 85 / 255, alpha: 1)
     })
+    /// The selected row while a story covers its page, or another app is in front.
+    static let quietSelection = Color.primary.opacity(0.07)
+    static let sectionTitle = Color.primary.opacity(0.36)
+    /// Symbols and titles while another app is in front.
+    static let inactive = Color.primary.opacity(0.55)
 }
 
 /// The mark of the app icon installed on this Mac (see `AppIconMark`), read once.

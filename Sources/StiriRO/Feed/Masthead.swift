@@ -42,7 +42,7 @@ struct AppGlyph: View {
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .foregroundStyle(Theme.sidebarPink)
+                .foregroundStyle(SidebarColors.pink)
                 .frame(width: size * 0.86, height: size * 0.86)
                 .padding(.bottom, 4)
                 .accessibilityHidden(true)

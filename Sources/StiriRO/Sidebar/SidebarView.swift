@@ -18,8 +18,7 @@ struct SidebarView: View {
         ScrollViewReader { scroller in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) { rows }
-                    .padding(.horizontal, SidebarMetrics.inset)
-                    .padding(.bottom, SidebarMetrics.inset)
+                    .padding(SidebarMetrics.inset)
             }
             .focusable()
             .focusEffectDisabled()
@@ -47,7 +46,7 @@ struct SidebarView: View {
             }
         }
 
-        section(.library) {
+        section(.library, rows: Self.libraryPages.count) {
             ForEach(Self.libraryPages) { item in
                 SidebarRow(title: item.title, item: item, count: item == .saved ? model.saved.count : 0) {
                     Image(systemName: item.symbol)
@@ -55,7 +54,7 @@ struct SidebarView: View {
             }
         }
 
-        section(.folders) {
+        section(.folders, rows: model.smartFolders.count) {
             ForEach(model.smartFolders) { folder in
                 SidebarRow(title: folder.name, item: .smartFolder(folder.id), count: model.smartFolderUnread[folder.id] ?? 0) {
                     Image(systemName: folder.icon)
@@ -66,7 +65,7 @@ struct SidebarView: View {
             }
         }
 
-        section(.sources) {
+        section(.sources, rows: model.allSources.count) {
             ForEach(model.allSources) { source in
                 SidebarRow(title: source.displayName, item: .source(source), hasTile: true,
                            problem: (model.sourceStatus[source] ?? .unknown).sidebarProblem) {
@@ -75,7 +74,7 @@ struct SidebarView: View {
             }
         }
 
-        section(.categories) {
+        section(.categories, rows: NewsCategory.sidebarCategories.count) {
             ForEach(NewsCategory.sidebarCategories) { category in
                 SidebarRow(title: category.displayName, item: .category(category), hasTile: true) {
                     SidebarTile(symbol: category.symbolName)
@@ -86,11 +85,11 @@ struct SidebarView: View {
 
     // MARK: Sections
 
-    private func section(_ section: SidebarSection, @ViewBuilder content: () -> some View) -> some View {
+    private func section(_ section: SidebarSection, rows: Int, @ViewBuilder content: () -> some View) -> some View {
         let isFolded = foldedState.wrappedValue.contains(section)
         return VStack(alignment: .leading, spacing: 0) {
             SidebarSectionHeader(title: section.title, isFolded: isFolded) {
-                withAnimation(Motion.standard(reduceMotion: reduceMotion)) {
+                withAnimation(reduceMotion ? nil : SidebarMetrics.fold) {
                     foldedState.wrappedValue.formSymmetricDifference([section])
                 }
             } accessory: {
@@ -98,17 +97,17 @@ struct SidebarView: View {
                     Button("Dosar inteligent nou", systemImage: "plus") { model.newSmartFolder() }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
-                        .foregroundStyle(Theme.sidebarPink)
+                        .foregroundStyle(SidebarColors.pink)
                         .help("Dosar inteligent nou: o căutare, un jurnalist sau o sursă + temă, actualizat local")
                 }
             }
-            if !isFolded {
-                VStack(alignment: .leading, spacing: 0, content: content)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
+            // Held at the bottom while the height changes, so the rows slide under their title.
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .frame(height: isFolded ? 0 : CGFloat(rows) * SidebarMetrics(rowSize).rowHeight, alignment: .bottom)
+                .clipped()
+                .allowsHitTesting(!isFolded)
+                .accessibilityHidden(isFolded)
         }
-        // Rows slide under their title, not over the section above.
-        .clipped()
     }
 
     // MARK: Smart folders
@@ -210,21 +209,22 @@ struct SidebarRow<Icon: View>: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.sidebarRowSize) private var rowSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
         let metrics = SidebarMetrics(rowSize)
         let isSelected = model.selection == item
         // Pink while its page is in front, grey while a story covers it.
-        let isFilled = isSelected && model.currentArticle == nil
+        let isFilled = isSelected && appearsActive && model.currentArticle == nil
         HStack(spacing: 0) {
             icon
                 .font(.system(size: metrics.symbolSize, weight: .medium))
                 .symbolRenderingMode(.monochrome)
-                .foregroundStyle(isFilled ? .white : Theme.sidebarPink)
-                .frame(width: hasTile ? metrics.tileSize : 2 * (SidebarMetrics.symbolCentre - SidebarMetrics.tileStart))
-                .padding(.leading, SidebarMetrics.tileStart)
-                .frame(width: hasTile ? SidebarMetrics.tileTitle : SidebarMetrics.symbolTitle, alignment: .leading)
+                .foregroundStyle(isFilled ? .white : appearsActive ? SidebarColors.pink : SidebarColors.inactive)
+                .opacity(hasTile && !appearsActive ? 0.5 : 1)
+                .frame(width: hasTile ? metrics.tileSize : 2 * (metrics.symbolCentre - metrics.tileStart))
+                .padding(.leading, metrics.tileStart)
+                .frame(width: hasTile ? metrics.tileTitle : metrics.symbolTitle, alignment: .leading)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.system(size: metrics.textSize, weight: isSelected ? .semibold : .regular))
@@ -232,16 +232,15 @@ struct SidebarRow<Icon: View>: View {
             Spacer(minLength: 4)
             extras(isFilled: isFilled)
         }
-        .foregroundStyle(isFilled ? .white : .primary)
+        .foregroundStyle(isFilled ? .white : appearsActive ? .primary : SidebarColors.inactive)
         .padding(.trailing, 10)
         .frame(height: metrics.rowHeight)
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: SidebarMetrics.selectionRadius, style: .continuous)
-                    .fill(isFilled ? AnyShapeStyle(Theme.sidebarPink) : AnyShapeStyle(Color.primary.opacity(0.08)))
+                    .fill(isFilled ? SidebarColors.pink : SidebarColors.quietSelection)
             }
         }
-        .animation(Motion.press(reduceMotion: reduceMotion), value: isFilled)
         .contentShape(.rect)
         .onTapGesture { model.showPage(item) }
         .id(item)
@@ -275,7 +274,7 @@ struct SidebarAppMark: View {
     @Environment(\.sidebarRowSize) private var rowSize
 
     var body: some View {
-        let side = SidebarMetrics(rowSize).symbolSize
+        let side = SidebarMetrics(rowSize).symbolSize - 0.5
         Image(nsImage: image)
             .renderingMode(.template)
             .resizable()
@@ -315,8 +314,10 @@ private struct SidebarSectionHeader<Accessory: View>: View {
     let toggle: () -> Void
     @ViewBuilder let accessory: Accessory
     @Environment(\.sidebarRowSize) private var rowSize
+    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
+        let metrics = SidebarMetrics(rowSize)
         HStack(spacing: 8) {
             Button(action: toggle) {
                 Text(title)
@@ -337,10 +338,11 @@ private struct SidebarSectionHeader<Accessory: View>: View {
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
-        .foregroundStyle(.secondary)
-        .padding(.leading, SidebarMetrics.tileStart)
+        .foregroundStyle(appearsActive ? SidebarColors.sectionTitle : SidebarColors.inactive)
+        .padding(.leading, metrics.tileStart)
         .padding(.trailing, 6)
-        .padding(.top, 8)
-        .frame(height: SidebarMetrics(rowSize).headerHeight)
+        // The title stands nearer to its own rows than to those above.
+        .padding(.top, 10)
+        .frame(height: metrics.headerHeight)
     }
 }
