@@ -95,6 +95,26 @@ extension TitleArchive {
         return protv + quick + long
     }
 
+    /// Fast offline Știrile ProTV archive (2008–present) without crawling "Ultimele știri":
+    /// monthly sitemaps for 2017–present (paced via `ProTVRequestPacer`) and Wayback Machine CDX
+    /// for 2008–2016 (zero requests to `stirileprotv.ro`). Shares progress keys with `jobs(now:)`
+    /// so runs are resumable and never duplicate work.
+    static func protvFastOfflineJobs(now: Date) -> [Job] {
+        let sitemaps = ProTVArchiveService.sitemapVolumes(for: .allTime, now: now).map { volume in
+            Job(key: "sitemap-\(NewsSource.protv.id)-\(volume.first.year)-\(volume.first.month)", source: .protv,
+                label: ArchiveSearchService.span(volume.first, volume.last), kind: .sitemaps(volume),
+                isLong: false, closed: volume.closedSince(now: now))
+        }
+        let lastPreSitemapYear = ProTVArchiveService.firstSitemapMonth.year - 1
+        let wayback = (firstWaybackYear...max(firstWaybackYear, lastPreSitemapYear)).map { year in
+            Job(key: "wayback-\(NewsSource.protv.id)-\(year)", source: .protv, label: "Wayback Machine \(year)",
+                kind: .wayback(year: year), isLong: false,
+                closed: CalendarDay(year: year, month: 12, day: 31).flatMap { $0.nextStart <= now ? $0.nextStart : nil },
+                pause: .seconds(4))
+        }
+        return sitemaps + wayback
+    }
+
     /// The site a job asks, for leaving it alone after a refusal.
     private static func site(of job: Job) -> String {
         if case .wayback = job.kind { return "web.archive.org" }
@@ -125,43 +145,8 @@ extension TitleArchive {
         defer { status.current = nil }
         for round in 0..<rounds {
             let now = Date.now, jobs = Self.jobs(now: now)
-            status.total = jobs.count
-            status.done = jobs.count { isDone($0, now: now) }
-            var isComplete = true, isHeldBack = false
-            var left = jobs.filter { !isDone($0, now: now) }
-            while !left.isEmpty {
-                guard !Task.isCancelled else { return }
-                // The first list whose site may be asked now, a quick one if there is any.
-                var waits: [String: TimeInterval] = [:], next: Int?
-                for (index, job) in left.enumerated() {
-                    let site = Self.site(of: job)
-                    if waits[site] == nil { waits[site] = await turn(job) }
-                    guard waits[site, default: 0] <= Self.patience else { continue }
-                    if next == nil || !job.isLong { next = index }
-                    if !job.isLong { break }
-                }
-                guard let next else {
-                    status.current = "\(left[0].source.displayName), își așteaptă rândul"
-                    try? await Task.sleep(for: .seconds(waits.values.min() ?? Self.patience))
-                    continue
-                }
-                let job = left.remove(at: next), site = Self.site(of: job)
-                guard pausedUntil[site].map({ $0 <= .now }) ?? true else { isComplete = false; continue }
-                guard await mayRun(job.isLong) else {
-                    isComplete = false
-                    if !job.isLong { isHeldBack = true }
-                    continue
-                }
-                switch await read(job, mayRun: mayRun) {
-                case .finished: status.done += 1
-                case .stopped: isComplete = false
-                case .waiting: left.insert(job, at: next)
-                case .refused:
-                    isComplete = false
-                    pausedUntil[site] = Date.now.addingTimeInterval(1800)
-                }
-            }
-            status.current = nil
+            let (isComplete, isHeldBack) = await runJobs(jobs, now: now, mayRun: mayRun)
+            guard !Task.isCancelled else { return }
             guard round + 1 < rounds else { return }
             if isHeldBack {
                 // The person searched: on with it soon after they finish.
@@ -173,6 +158,56 @@ extension TitleArchive {
             }
             guard !Task.isCancelled else { return }
         }
+    }
+
+    /// Builds the complete Știrile ProTV offline archive (2008–present) in one resumable pass:
+    /// monthly sitemaps for 2017–present (paced via `ProTVRequestPacer`) and Wayback Machine CDX
+    /// for 2008–2016 (zero requests to `stirileprotv.ro`), skipping "Ultimele știri".
+    public func buildProTVOfflineArchive(now: Date = .now, mayRun: @Sendable () async -> Bool = { true }) async {
+        defer { status.current = nil }
+        let jobs = Self.protvFastOfflineJobs(now: now)
+        _ = await runJobs(jobs, now: now) { _ in await mayRun() }
+    }
+
+    private func runJobs(_ jobs: [Job], now: Date, mayRun: @Sendable (_ isLong: Bool) async -> Bool) async -> (isComplete: Bool, isHeldBack: Bool) {
+        status.total = jobs.count
+        status.done = jobs.count { isDone($0, now: now) }
+        var isComplete = true, isHeldBack = false
+        var left = jobs.filter { !isDone($0, now: now) }
+        while !left.isEmpty {
+            guard !Task.isCancelled else { return (false, isHeldBack) }
+            // The first list whose site may be asked now, a quick one if there is any.
+            var waits: [String: TimeInterval] = [:], next: Int?
+            for (index, job) in left.enumerated() {
+                let site = Self.site(of: job)
+                if waits[site] == nil { waits[site] = await turn(job) }
+                guard waits[site, default: 0] <= Self.patience else { continue }
+                if next == nil || !job.isLong { next = index }
+                if !job.isLong { break }
+            }
+            guard let next else {
+                status.current = "\(left[0].source.displayName), își așteaptă rândul"
+                try? await Task.sleep(for: .seconds(waits.values.min() ?? Self.patience))
+                continue
+            }
+            let job = left.remove(at: next), site = Self.site(of: job)
+            guard pausedUntil[site].map({ $0 <= .now }) ?? true else { isComplete = false; continue }
+            guard await mayRun(job.isLong) else {
+                isComplete = false
+                if !job.isLong { isHeldBack = true }
+                continue
+            }
+            switch await read(job, mayRun: mayRun) {
+            case .finished: status.done += 1
+            case .stopped: isComplete = false
+            case .waiting: left.insert(job, at: next)
+            case .refused:
+                isComplete = false
+                pausedUntil[site] = Date.now.addingTimeInterval(1800)
+            }
+        }
+        status.current = nil
+        return (isComplete, isHeldBack)
     }
 
     func read(_ job: Job, mayRun: @Sendable (Bool) async -> Bool = { _ in true }) async -> Outcome {

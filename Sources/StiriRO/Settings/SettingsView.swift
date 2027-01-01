@@ -82,15 +82,20 @@ struct SettingsView: View {
 
             Section("Arhivă de titluri") {
                 Toggle("Adună titlurile din toți anii", isOn: $model.isTitleArchiveOn)
+                if model.isBuildingProTVOfflineArchive {
+                    Button("Oprește descărcarea arhivei ProTV", action: model.stopProTVOfflineArchive)
+                } else {
+                    Button("Descarcă arhiva Știrile ProTV (2008–prezent)", action: model.startProTVOfflineArchive)
+                }
                 LabeledContent("Titluri", value: titleSummary)
-                if model.isTitleArchiveOn {
+                if model.isTitleArchiveOn || model.isBuildingProTVOfflineArchive {
                     LabeledContent("Citit", value: "\(model.titleArchiveStatus.done) din \(model.titleArchiveStatus.total) liste")
                     if let current = model.titleArchiveStatus.current { LabeledContent("Acum", value: current) }
                 }
                 if model.titleArchiveStatus.stories > 0 {
                     Button("Șterge arhiva de titluri", role: .destructive, action: model.deleteTitleArchive)
                 }
-                Text("Caută găsește știrile vechi și fără ea: întreabă direct site-urile. Pornită, adună pe acest Mac titlul, linkul și data știrilor din toți anii, ca să apară imediat. Citește încet și doar cât NewsRo e aplicația din față, iar listele lungi doar la priză.")
+                Text("Caută găsește știrile vechi și fără ea: întreabă direct site-urile. „Descarcă arhiva Știrile ProTV” adună rapid pe acest Mac toate titlurile ProTV (sitemapuri lunare 2017–prezent în ritmul site-ului + Wayback Machine 2008–2016, fără „Ultimele știri”), ca să cauți instant offline.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -109,7 +114,7 @@ struct SettingsView: View {
                 while !Task.isCancelled {
                     await model.refreshNameIndexStatus()
                     await model.refreshTitleArchiveStatus()
-                    try? await Task.sleep(for: .seconds(10))
+                    try? await Task.sleep(for: .seconds(model.isBuildingProTVOfflineArchive ? 2 : 10))
                 }
             }
 
