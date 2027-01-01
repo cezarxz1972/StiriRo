@@ -50,11 +50,16 @@ enum SidebarColors {
             ? NSColor(displayP3Red: 1, green: 79 / 255, blue: 119 / 255, alpha: 1)
             : NSColor(srgbRed: 1, green: 45 / 255, blue: 85 / 255, alpha: 1)
     })
+    /// Titles: pure white and black, a little stronger than the system's label colour.
+    static let title = Color(light: 0x000000, dark: 0xFFFFFF)
     /// The selected row while a story covers its page, or another app is in front.
-    static let quietSelection = Color.primary.opacity(0.07)
-    static let sectionTitle = Color.primary.opacity(0.36)
+    static let quietSelection = title.opacity(0.07)
+    static let sectionTitle = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.33) : NSColor(white: 0, alpha: 0.41)
+    })
     /// Symbols and titles while another app is in front.
-    static let inactive = Color.primary.opacity(0.55)
+    static let inactive = title.opacity(0.55)
 }
 
 /// The mark of the app icon installed on this Mac (see `AppIconMark`), read once.

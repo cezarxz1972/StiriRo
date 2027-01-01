@@ -1,4 +1,5 @@
 OUT=$1; mkdir -p "$OUT"
+swift .github/probe/c.swift | tee "$OUT/colors.txt"
 scripts/package.sh || exit 1
 (sleep 1; defaults write -g NSTableViewDefaultSizeMode -int 2)
 scripts/mac-check/sidebar.sh *.app "$OUT"

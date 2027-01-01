@@ -10,6 +10,7 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sidebarRowSize) private var rowSize
+    @Environment(\.appearsActive) private var appearsActive
     // `@State` is a macro in the macOS 27.2 SDK whose plugin ships only with Xcode, so state
     // is declared with the `State` property-wrapper type directly (see README).
     private let foldedState = State<Set<SidebarSection>>(initialValue: [])
@@ -18,7 +19,8 @@ struct SidebarView: View {
         ScrollViewReader { scroller in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) { rows }
-                    .padding(SidebarMetrics.inset)
+                    .padding(.horizontal, SidebarMetrics.inset)
+                    .padding(.vertical, 9)
             }
             .focusable()
             .focusEffectDisabled()
@@ -28,9 +30,11 @@ struct SidebarView: View {
                 scroller.scrollTo(item)
             }
         }
-        .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 320)
         // As in Apple News, the sidebar has no button of its own: View › Hide Sidebar (⌃⌘S).
         .toolbar(removing: .sidebarToggle)
+        .frame(minWidth: 200)
+        // Last: the split view does not see a width set under `toolbar(removing:)`.
+        .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 320)
     }
 
     @ViewBuilder
@@ -97,7 +101,7 @@ struct SidebarView: View {
                     Button("Dosar inteligent nou", systemImage: "plus") { model.newSmartFolder() }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
-                        .foregroundStyle(SidebarColors.pink)
+                        .foregroundStyle(appearsActive ? SidebarColors.pink : SidebarColors.inactive)
                         .help("Dosar inteligent nou: o căutare, un jurnalist sau o sursă + temă, actualizat local")
                 }
             }
@@ -232,7 +236,7 @@ struct SidebarRow<Icon: View>: View {
             Spacer(minLength: 4)
             extras(isFilled: isFilled)
         }
-        .foregroundStyle(isFilled ? .white : appearsActive ? .primary : SidebarColors.inactive)
+        .foregroundStyle(isFilled ? .white : appearsActive ? SidebarColors.title : SidebarColors.inactive)
         .padding(.trailing, 10)
         .frame(height: metrics.rowHeight)
         .background {
@@ -322,6 +326,7 @@ private struct SidebarSectionHeader<Accessory: View>: View {
             Button(action: toggle) {
                 Text(title)
                     .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
             }
