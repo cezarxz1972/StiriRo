@@ -7,8 +7,6 @@ PID=$(pgrep -x News | head -1)
 ui() { /tmp/ui "$PID" "$@" }
 ui press "Continue"; sleep 5
 ui place 0 30 1020 700; sleep 1
-for try in 1 2 3; do /tmp/ui "$PID" press "Cancel"; sleep 1; for p in AMSUIPaymentViewService_macOS AuthKitUIService; do q=$(pgrep -x $p | head -1); [[ -n $q ]] && /tmp/ui $q press "Cancel"; done; sleep 2; done
-ps ax -o pid,comm | grep -i "viewservice\|uiservice" | head
 screencapture -x "$OUT/1.png"
 # the Cancel button of the sign-in sheet, then the round close button
 cat > /tmp/c.swift <<'S'
@@ -20,7 +18,7 @@ S
 swiftc /tmp/c.swift -o /tmp/c
 /tmp/c 524 637; sleep 3; screencapture -x "$OUT/2.png"
 /tmp/c 266 111; sleep 3; screencapture -x "$OUT/3.png"
-ui dump > "$OUT/dump.txt" 2>&1
+/tmp/c 379 641; sleep 4; screencapture -x "$OUT/3b.png"; ui dump > "$OUT/dump.txt" 2>&1
 screencapture -x "$OUT/4-dark.png"
 screencapture -x -v -V 11 "$OUT/anim.mov" & sleep 2.5
 /tmp/c 197 215; sleep 1.6; /tmp/c 197 215; sleep 1.6; /tmp/c 80 172; sleep 1.5; /tmp/c 80 140; wait
