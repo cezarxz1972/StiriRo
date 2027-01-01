@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSource, latestFromRSS, mergeWire, searchEndpoints } from '../lib/services.js';
+import { buildSource, latestFromRSS, mergeWire } from '../lib/services.js';
 import { rank } from '../lib/ranking.js';
 import { listingItems } from '../lib/parse.js';
 import { extractArticle, normalizeVideoURL } from '../lib/extract.js';
@@ -72,6 +72,9 @@ test('authors: journalist beats desk, prefixes stripped', () => {
   assert.equal(normalizeAuthor('De Ion Popescu'), 'Ion Popescu');
   assert.equal(normalizeAuthor('Autor: Ana Ionescu | 12.12.2026'), 'Ana Ionescu');
   assert.equal(normalizeAuthor('Decebal Mihai'), 'Decebal Mihai');
+  // Digi24's pages without a reporter have the date where a name would be.
+  assert.equal(normalizeAuthor('Data publicării: 27.11.2023 13:57'), null);
+  assert.equal(normalizeAuthor('Data actualizării: 27.11.2023 13:57'), null);
   assert.equal(bestAuthor(['Redacția Digi24', 'Maria Pop']), 'Maria Pop');
 });
 
@@ -95,12 +98,6 @@ test('latest wire keeps the most precise copy, newest first', () => {
   assert.deepEqual(items.map((i) => i.id), ['b', 'a']);
   assert.equal(items[1].publishedAt, 1500);
   assert.equal(items[1].author, 'Ion Pop');
-});
-
-test('search endpoints match the verified archive URLs', () => {
-  assert.equal(searchEndpoints('digi24', 'Nicușor Dan', 2)[0].url, 'https://www.digi24.ro/cautare?q=Nicu%C8%99or%20Dan&p=2');
-  assert.equal(searchEndpoints('observator', 'Nicușor Dan', 1)[0].url, 'https://observatornews.ro/articole-despre/nicusor+dan/');
-  assert.match(searchEndpoints('hotnews', 'x', 1)[0].url, /wp-json\/wp\/v2\/posts\?search=x/);
 });
 
 test('an article written in one <p> with double <br> is split into paragraphs (Agerpres)', () => {

@@ -116,6 +116,8 @@ export function normalizeAuthor(raw) {
   }
   const cut = name.search(/[|•]/);
   if (cut >= 0) name = name.slice(0, cut);
+  // Where a name would stand on pages without one (Digi24).
+  if (/^data (public|actualiz)/i.test(name)) return null;
   const pub = name.toLowerCase().indexOf(' publicat');
   if (pub >= 0) name = name.slice(0, pub);
   name = collapseWhitespace(name.replace(/^[\s,.;:\-–—]+|[\s,.;:\-–—]+$/g, ''));

@@ -1,13 +1,13 @@
-// Feed, Latest wire and archive search, ported from FeedService, LatestWireService and ArchiveSearchService.
+// Feed and Latest wire, ported from FeedService and LatestWireService. Archive search is in archive.js.
 import { SOURCES, SOURCE_IDS } from './sources.js';
 import {
   parseRSS, articlesFromItems, orderedSlugs, homepageImages, homepageItems, listingItems,
   articlesFromListing, wordpressArticles, articleSpans, withPublicationTimes,
 } from './parse.js';
 import { rank } from './ranking.js';
-import { slug, normalize, isDesk } from './text.js';
+import { slug, isDesk } from './text.js';
 import { tryText, withTimeout } from './http.js';
-import { feedDateHasSeconds, PRECISION, parseFeedDate } from './dates.js';
+import { feedDateHasSeconds, PRECISION } from './dates.js';
 import { canonical } from './text.js';
 
 /** Builds one outlet's articles and homepage order from its RSS feed and homepage HTML. */
@@ -142,85 +142,3 @@ export async function loadLatest({ budget = 5000 } = {}) {
   }));
   return { generatedAt: now, failed, items: mergeWire(results.flat(), now).slice(0, 250) };
 }
-
-// ---------- Archive search ----------
-
-const encode = (q) => encodeURIComponent(q).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-const topicSlug = (q) => normalize(q).trim().split(/\s+/).join('+');
-
-export function searchEndpoints(source, query, page = 1) {
-  const q = query.trim();
-  if (!q) return [];
-  page = Math.max(1, page | 0);
-  const e = encode(q);
-  const t = topicSlug(q);
-  switch (source) {
-    case 'digi24': return [{ url: `https://www.digi24.ro/cautare?q=${e}${page > 1 ? `&p=${page}` : ''}`, format: 'html' }];
-    case 'hotnews': return [{
-      url: `https://hotnews.ro/wp-json/wp/v2/posts?search=${e}&page=${page}&per_page=20&orderby=relevance&_fields=date,date_gmt,modified_gmt,link,title,excerpt,jetpack_featured_media_url,parsely,yoast_head_json`,
-      format: 'json',
-    }];
-    case 'observator': return [{ url: `https://observatornews.ro/articole-despre/${t}/${page > 1 ? `?p=${page}` : ''}`, format: 'html' }];
-    case 'protv': return [
-      { url: `https://stirileprotv.ro/cautare/?q=${e}${page > 1 ? `&page=${page}` : ''}`, format: 'html' },
-      { url: `https://stirileprotv.ro/stiri-despre/${t.replace(/\+/g, '-')}/${page > 1 ? `?page=${page}` : ''}`, format: 'html' },
-    ];
-    case 'agerpres': return [{ url: `https://agerpres.ro/search?q=${e}${page > 1 ? `&page=${page}` : ''}`, format: 'html' }];
-    case 'kanald': return [{ url: `${page > 1 ? `https://www.kanald.ro/page/${page}/` : 'https://www.kanald.ro/'}?s=${e}`, format: 'html' }];
-    default: return [];
-  }
-}
-
-function parseSearch(text, format, source, now) {
-  if (format === 'json') {
-    try { return wordpressArticles(JSON.parse(text), source, now); } catch { return []; }
-  }
-  return articlesFromListing(listingItems(text, source), source, now);
-}
-
-export const terms = (text) => normalize(text).trim().split(/\s+/).filter(Boolean);
-
-export function searchScore(a, query) {
-  const t = terms(query);
-  if (!t.length) return 0;
-  const title = normalize(a.title), author = normalize(a.author ?? ''), summary = normalize(a.summary);
-  const phrase = t.join(' ');
-  let score = 0;
-  if (title.includes(phrase)) score += 6;
-  if (author.includes(phrase)) score += 5;
-  for (const term of t) {
-    if (title.includes(term)) score += 2;
-    if (author.includes(term)) score += 1.5;
-    if (summary.includes(term)) score += 0.5;
-  }
-  return score;
-}
-
-export async function searchArchives(query, { page = 1, sources = SOURCE_IDS, budget = 7000 } = {}) {
-  const now = Date.now();
-  const failed = [], withMore = [];
-  const results = await Promise.all(sources.map(async (source) => {
-    const work = (async () => {
-      let ok = false;
-      for (const ep of searchEndpoints(source, query, page)) {
-        const text = await tryText(ep.url, { timeout: budget });
-        if (text == null) continue;
-        ok = true;
-        const articles = parseSearch(text, ep.format, source, now);
-        if (articles.length) return articles;
-      }
-      return ok ? [] : null;
-    })();
-    const articles = await withTimeout(work, budget + 500);
-    if (articles == null) { failed.push(source); return []; }
-    if (articles.length >= 8) withMore.push(source);
-    return articles;
-  }));
-  const seen = new Set();
-  const articles = results.flat().filter((a) => !seen.has(a.id) && seen.add(a.id))
-    .map((a) => ({ ...a, score: searchScore(a, query) }))
-    .sort((a, b) => b.score - a.score || b.publishedAt - a.publishedAt);
-  return { query, page, failed, withMore, articles };
-}
-
-export { parseFeedDate };

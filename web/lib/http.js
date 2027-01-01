@@ -1,10 +1,11 @@
 // Server-side fetching (the outlets do not allow cross-origin requests from the browser).
+import { protvPacer } from './pace.js';
 
 export const USER_AGENT =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 
-/** GET text with a hard timeout; force-refresh bypasses intermediary caches. Throws on failure. */
-export async function getText(url, { timeout = 8000, force = false } = {}) {
+/** GET with a hard timeout → { status, ok, body }. Throws only when there is no answer. */
+export async function fetchRaw(url, { timeout = 8000, force = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -18,11 +19,18 @@ export async function getText(url, { timeout = 8000, force = false } = {}) {
       headers.Pragma = 'no-cache';
     }
     const res = await fetch(url, { headers, signal: controller.signal, redirect: 'follow', cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    return { status: res.status, ok: res.ok, body: Buffer.from(await res.arrayBuffer()) };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** GET text; force-refresh bypasses intermediary caches. Throws on failure. */
+export async function getText(url, options) {
+  if (url.startsWith('https://stirileprotv.ro')) protvPacer.note();
+  const res = await fetchRaw(url, options);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.body.toString('utf8');
 }
 
 /** Resolves to null instead of throwing. */
