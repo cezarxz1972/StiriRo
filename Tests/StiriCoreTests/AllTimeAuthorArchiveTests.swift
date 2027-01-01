@@ -165,10 +165,11 @@ struct AllTimeAuthorArchiveTests {
         // Reversed name order.
         let query = SearchQuery(text: "saghin sabrina", mode: .author)
         let found = Collector()
-        var ledger = await service.harvest(query, sources: [.protv], maxPages: 2) { await found.add($0) }
+        // The listed stories end in December 2026: in any later year that year comes first, and is empty.
+        var ledger = await service.harvest(query, sources: [.protv], maxPages: 2, now: Self.now) { await found.add($0) }
         #expect(await found.articles.count == 96)
         #expect(ledger.status(.protv).state == .hasMore)
-        ledger = await service.harvest(query, sources: [.protv], ledger: ledger, maxPages: 10, deep: true) { await found.add($0) }
+        ledger = await service.harvest(query, sources: [.protv], ledger: ledger, maxPages: 10, deep: true, now: Self.now) { await found.add($0) }
         let articles = await found.articles
         #expect(articles.count == 240)
         #expect(Set(articles.map(\.id)).count == 240)
