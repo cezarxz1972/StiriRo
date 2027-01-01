@@ -122,6 +122,7 @@ function parseHranaResult(result) {
   return {
     rows,
     affectedRowCount: result.affected_row_count ?? 0,
+    rowsWritten: Number(result.rows_written ?? 0),
   };
 }
 
@@ -146,12 +147,29 @@ function articleToArgs(a) {
   ];
 }
 
+const SIZE_SQL = 'SELECT c.page_count * s.page_size AS bytes FROM pragma_page_count() AS c, pragma_page_size() AS s';
+
+/** Removes the rows of the January 1 2027 trial, whose titles and dates were read wrongly. */
+const TRIAL_SQL = "DELETE FROM articles_archive WHERE origin = 'commoncrawl' AND indexed_at < '2027-01-02T00:00:00Z'";
+
+/** Splits a list, because one statement takes a limited number of values. */
+function chunked(list, size) {
+  const out = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+function existingSql(n) {
+  return `SELECT url FROM articles_archive WHERE url IN (${Array(n).fill('?').join(',')})`;
+}
+
 class TursoHttpStore {
   constructor(url, token) {
     this.baseUrl = normalizeTursoUrl(url);
     this.endpoint = `${this.baseUrl}/v2/pipeline`;
     this.token = token;
     this.mode = 'turso';
+    this.rowsWritten = 0; // as counted by Turso, so the free plan's monthly limit can be kept
   }
 
   async pipeline(statements, maxRetries = 4) {
@@ -193,7 +211,9 @@ class TursoHttpStore {
             throw new Error(`Turso SQL error: ${item.error?.message || JSON.stringify(item.error)}`);
           }
           if (item.response?.type === 'execute') {
-            out.push(parseHranaResult(item.response.result));
+            const parsed = parseHranaResult(item.response.result);
+            this.rowsWritten += parsed.rowsWritten;
+            out.push(parsed);
           }
         }
         return out;
@@ -292,6 +312,31 @@ class TursoHttpStore {
     };
   }
 
+  async existingUrls(urls) {
+    const parts = chunked(urls, 200);
+    const found = new Set();
+    for (const group of chunked(parts, 10)) {
+      const res = await this.pipeline(group.map((part) => ({ sql: existingSql(part.length), args: part })));
+      for (const r of res) for (const row of r.rows) found.add(row.url);
+    }
+    return found;
+  }
+
+  async sizeBytes() {
+    try {
+      const [res] = await this.pipeline([{ sql: SIZE_SQL, args: [] }]);
+      if (res?.rows?.[0]?.bytes) return Number(res.rows[0].bytes);
+    } catch {
+      // Not every server answers this question; the estimate below errs on the large side.
+    }
+    const [res] = await this.pipeline([{ sql: 'SELECT COUNT(*) AS total FROM articles_archive', args: [] }]);
+    return Number(res?.rows?.[0]?.total || 0) * 11000;
+  }
+
+  async removeTrialRows() {
+    await this.pipeline([{ sql: TRIAL_SQL, args: [] }]);
+  }
+
   async close() {}
 }
 
@@ -380,6 +425,19 @@ class NodeSqliteStore {
       .prepare('SELECT year, COUNT(*) AS cnt FROM articles_archive GROUP BY year ORDER BY year ASC')
       .all();
     return { total, bySource, byYear };
+  }
+
+  async existingUrls(urls) {
+    const stmt = this.db.prepare('SELECT url FROM articles_archive WHERE url = ?');
+    return new Set(urls.filter((u) => stmt.get(u)));
+  }
+
+  async sizeBytes() {
+    return Number(this.db.prepare(SIZE_SQL).get().bytes);
+  }
+
+  async removeTrialRows() {
+    this.db.exec(TRIAL_SQL);
   }
 
   async close() {
@@ -489,6 +547,23 @@ class CliSqliteStore {
       true
     );
     return { total, bySource, byYear };
+  }
+
+  async existingUrls(urls) {
+    const found = new Set();
+    for (const part of chunked(urls, 200)) {
+      const rows = this.exec(`SELECT url FROM articles_archive WHERE url IN (${part.map(sqlLiteral).join(',')});`, true);
+      for (const row of rows) found.add(row.url);
+    }
+    return found;
+  }
+
+  async sizeBytes() {
+    return Number(this.exec(`${SIZE_SQL};`, true)[0]?.bytes || 0);
+  }
+
+  async removeTrialRows() {
+    this.exec(`${TRIAL_SQL};`);
   }
 
   async close() {}

@@ -144,7 +144,7 @@ async function main() {
         crawls: splitCsvPreserveCase(opts.crawl || opts.crawls),
         maxArticles: Number(opts['max-articles'] || 0),
         maxBlocks: Number(opts['max-blocks'] || 0),
-        delayMs: opts['delay-ms'] !== undefined ? Number(opts['delay-ms']) : 100,
+        delayMs: opts['delay-ms'] !== undefined ? Number(opts['delay-ms']) : 150,
         dryRun: Boolean(opts['dry-run']),
         resume: !opts['no-resume'],
       });

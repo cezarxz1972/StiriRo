@@ -4,16 +4,16 @@
 // Zero native or external dependencies (Node 20+ ESM).
 
 import { gunzipSync } from 'node:zlib';
-import { extractArticleFromHtml } from './text.mjs';
+import { readOldPage } from './old-pages.mjs';
 
 const CC_DATA_BASE = 'https://data.commoncrawl.org';
 const USER_AGENT = 'StiriRo-ArchiveIndexer/1.0 (+https://github.com/cezarxz1972/StiriRo)';
 
 export const CC_DOMAINS = [
-  { id: 'adevarul', name: 'Adevărul', domain: 'adevarul.ro' },
+  { id: 'adevarul', name: 'Adevărul', domain: 'adevarul.ro', article: /_0_\d+\.html|-1_[0-9a-f]{24}(\/index\.html)?\/?$/ },
   { id: 'protv', name: 'Știrile ProTV', domain: 'stirileprotv.ro' },
   { id: 'digi24', name: 'Digi24', domain: 'digi24.ro' },
-  { id: 'ziare', name: 'Ziare.com', domain: 'ziare.com' },
+  { id: 'ziare', name: 'Ziare.com', domain: 'ziare.com', article: /-\d{5,}(\.html)?$/ },
   { id: 'zf', name: 'Ziarul Financiar', domain: 'zf.ro' },
   { id: 'antena3', name: 'Antena 3', domain: 'antena3.ro' },
   { id: 'jurnalul', name: 'Jurnalul', domain: 'jurnalul.ro' },
@@ -63,44 +63,88 @@ export function domainToSurtBase(domain) {
     .join(',');
 }
 
-async function fetchBufferWithRetry(url, headers = {}, maxRetries = 4) {
-  let lastErr;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+// Common Crawl asks to stay under 10 small requests a second and to wait at least 10 s after a
+// refusal (commoncrawl.org/blog/oct-nov-2023-performance-issues). One pace for the whole run.
+const pace = { interval: 150, next: 0, refusals: 0, waits: [20000, 60000, 180000, 300000] };
+
+/** For tests and for --delay-ms: the time between two requests. */
+export function setPace(interval, waits = pace.waits) {
+  Object.assign(pace, { interval, waits, next: 0, refusals: 0 });
+}
+
+class RefusedError extends Error {}
+
+async function myTurn() {
+  const now = Date.now();
+  const at = Math.max(now, pace.next);
+  pace.next = at + pace.interval;
+  if (at > now) await sleep(at - now);
+}
+
+/** One request at the common pace; a refusal makes every request wait, and many end the run. */
+async function ask(url, init = {}) {
+  let failures = 0;
+  for (;;) {
+    await myTurn();
+    const sent = Date.now();
+    let res = null;
+    let error = null;
     try {
-      const res = await fetch(url, {
-        headers: { 'User-Agent': USER_AGENT, ...headers },
+      res = await fetch(url, {
+        ...init,
+        headers: { 'User-Agent': USER_AGENT, ...init.headers },
         signal: AbortSignal.timeout(30000),
       });
-      if (res.status === 404) return { status: 404, buffer: null };
-      if (res.status === 429 || res.status >= 500) {
-        if (attempt < maxRetries) {
-          await sleep(Math.min(1000 * 2 ** attempt + Math.random() * 400, 15000));
-          continue;
-        }
-        throw new Error(`HTTP ${res.status} for ${url}`);
+      if (res.ok) {
+        const buffer = Buffer.from(await res.arrayBuffer());
+        pace.refusals = 0;
+        return { status: res.status, headers: res.headers, buffer };
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} for ${url}`);
-      const ab = await res.arrayBuffer();
-      return { status: res.status, buffer: Buffer.from(ab) };
+      if (res.status === 404) return { status: 404, headers: res.headers, buffer: null };
     } catch (err) {
-      lastErr = err;
-      if (attempt === maxRetries) throw err;
-      await sleep(Math.min(800 * 2 ** attempt + Math.random() * 300, 12000));
+      error = err;
     }
+    if (res && [403, 429, 503].includes(res.status)) {
+      // Requests sent before the pause began belong to the same refusal.
+      if (sent >= (pace.pausedAt || 0)) {
+        if (pace.refusals >= pace.waits.length) throw new RefusedError(`HTTP ${res.status} again and again`);
+        pace.pausedAt = Date.now() + pace.waits[pace.refusals];
+        pace.next = Math.max(pace.next, pace.pausedAt);
+        pace.refusals++;
+        console.log(`[pace] HTTP ${res.status}, waiting ${pace.waits[pace.refusals - 1] / 1000} s`);
+      }
+      continue;
+    }
+    if (++failures > 4) throw error || new Error(`HTTP ${res.status} for ${url}`);
+    await sleep(Math.min(1000 * 2 ** failures, 15000));
   }
-  throw lastErr;
+}
+
+async function fetchBufferWithRetry(url, headers = {}) {
+  return ask(url, { headers });
 }
 
 async function getContentLength(url) {
-  const res = await fetch(url, {
-    method: 'HEAD',
-    headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!res.ok) throw new Error(`HEAD ${url} -> HTTP ${res.status}`);
+  const res = await ask(url, { method: 'HEAD' });
   const len = Number(res.headers.get('content-length') || 0);
   if (!len) throw new Error(`HEAD ${url} returned missing/zero Content-Length`);
   return len;
+}
+
+/** One address per story: no tracking parameters, no fragment. */
+export function storyUrl(rawUrl) {
+  const u = new URL(rawUrl);
+  u.hash = '';
+  for (const key of [...u.searchParams.keys()]) {
+    if (/^(utm_|fb_|fbclid|gclid|ref$|ref_|comm_ref|displayAjax$|c$)/i.test(key)) u.searchParams.delete(key);
+  }
+  return u.toString();
+}
+
+/** The same story under http/https, with and without www. */
+function urlVariants(url) {
+  const bare = url.replace(/^https?:\/\/(www\.)?/, '');
+  return ['http://', 'https://', 'http://www.', 'https://www.'].map((p) => p + bare);
 }
 
 function parseClusterLine(line) {
@@ -283,8 +327,10 @@ export function isLikelyArticleUrl(rawUrl) {
   if (/^\/(tag|tags|eticheta|categorie|category|author|autor|cautare|cauta|search|feed|rss|wp-content|wp-includes|wp-admin|wp-json|login|register|arhiva\/?$|ultimele-stiri\/?$|video\/?$|foto\/?$)/i.test(path)) {
     return false;
   }
-  if (/\/(page|pagina|pag)\/\d+/i.test(path)) return false;
-  if (u.search && /[?&](s|q|page|p|paged|utm_|replytocom)=/i.test(u.search)) return false;
+  if (/\/(page|pagina|pag)[/-]\d+/i.test(path)) return false;
+  // Comments, print copies, company listings, webcams and subject pages are not stories.
+  if (/\/(comment|comentarii|catalog|webcam|cautare|emisiuni\/read|continut\/stiri)\/|-imprima-\d+/i.test(path)) return false;
+  if (u.search && /[?&](s|q|page|p|paged|replytocom)=/i.test(u.search)) return false;
   // Require at least one hyphen or numeric ID in the last path segment
   const lastSeg = path.replace(/\/+$/, '').split('/').pop() || '';
   if (!lastSeg.includes('-') && !/\d{4,}/.test(lastSeg)) return false;
@@ -292,7 +338,7 @@ export function isLikelyArticleUrl(rawUrl) {
 }
 
 /** Parse CDX lines from a decompressed gzip block for the target domain. */
-function parseCdxBlock(buf, surtBase) {
+export function parseCdxBlock(buf, surtBase, article = null) {
   const text = gunzipSync(buf).toString('utf8');
   const records = [];
   for (const line of text.split('\n')) {
@@ -319,6 +365,7 @@ function parseCdxBlock(buf, surtBase) {
     if (mime && !mime.includes('html')) continue;
     if (!meta.url || !meta.filename || meta.offset == null || meta.length == null) continue;
     if (!isLikelyArticleUrl(meta.url)) continue;
+    if (article && !article.test(meta.url.split(/[?#]/)[0])) continue;
 
     records.push({
       url: meta.url,
@@ -332,7 +379,7 @@ function parseCdxBlock(buf, surtBase) {
 }
 
 /** Extract HTML body string from a decompressed WARC or legacy ARC record buffer. */
-function extractHtmlFromWarcOrArc(rawBuf) {
+export function extractHtmlFromWarcOrArc(rawBuf) {
   const sepCrLf = Buffer.from('\r\n\r\n');
   const sepLf = Buffer.from('\n\n');
 
@@ -382,7 +429,44 @@ function extractHtmlFromWarcOrArc(rawBuf) {
       // fall through to utf-8
     }
   }
-  return bodyBuf.toString('utf8');
+  const text = bodyBuf.toString('utf8');
+  // Some old pages say UTF-8 but are not; Romanian sites of the time used windows-1250.
+  if ((text.match(/\uFFFD/g) || []).length > 20) return new TextDecoder('windows-1250').decode(bodyBuf);
+  return text;
+}
+
+/** One archived page as a row for the store, or null when it is not a dated story. */
+async function readRecord(rec, dom, skipped) {
+  const { buffer } = await fetchBufferWithRetry(`${CC_DATA_BASE}/${rec.filename}`, {
+    Range: `bytes=${rec.offset}-${rec.offset + rec.length - 1}`,
+  });
+  const skip = (why) => {
+    skipped[why] = (skipped[why] || 0) + 1;
+    return null;
+  };
+  if (!buffer) return skip('missing');
+  let html;
+  try {
+    html = extractHtmlFromWarcOrArc(gunzipSync(buffer));
+  } catch {
+    return skip('unreadable');
+  }
+  if (html.length < 200) return skip('empty');
+  const story = readOldPage(html, rec.url, rec.timestamp, skip);
+  return story && {
+    url: rec.url,
+    source_id: dom.id,
+    source_name: dom.name,
+    title: story.title,
+    title_folded: story.titleFolded,
+    snippet: story.snippet,
+    body_folded: story.bodyFolded,
+    author: story.author,
+    published_at: story.publishedAt,
+    year: story.year,
+    origin: 'commoncrawl',
+    wayback_url: '',
+  };
 }
 
 /**
@@ -396,11 +480,17 @@ export async function harvestCc(store, options = {}) {
     crawls = null,    // array of crawl IDs (e.g. ['CC-MAIN-2014-10'])
     maxArticles = 0,  // 0 = unlimited (per domain+crawl)
     maxBlocks = 0,    // 0 = unlimited CDX blocks per domain+crawl
-    delayMs = 100,
+    delayMs = 150,
+    concurrency = 6,
+    // Turso's free plan: 5 GB stored and 10 million rows written a month.
+    maxBytes = 4.5e9,
+    maxRowsWritten = 9e6,
     dryRun = false,
     resume = true,
     log = console.log,
   } = options;
+
+  setPace(delayMs);
 
   const selectedDomains = domains && domains.length > 0
     ? CC_DOMAINS.filter((d) => domains.includes(d.id) || domains.includes(d.domain))
@@ -426,22 +516,53 @@ export async function harvestCc(store, options = {}) {
     cdxMatched: 0,
     articlesExtracted: 0,
     articlesIndexed: 0,
+    alreadyIndexed: 0,
     skippedOutOfRange: 0,
     errors: 0,
     details: [],
   };
 
+  const month = `usage:${new Date().toISOString().slice(0, 7)}`;
+  let writtenBefore = 0;
+  if (!dryRun) {
+    if (!(await store.getCheckpoint('cc2:trial-removed'))) {
+      await store.removeTrialRows();
+      await store.saveCheckpoint('cc2:trial-removed', 'DONE', 0);
+    }
+    writtenBefore = Number((await store.getCheckpoint(month))?.cursor || 0);
+  }
+
+  /** Why the run must stop now, or '' to go on. Turso blocks the whole database past its free limits. */
+  async function limitReached() {
+    if (dryRun) return '';
+    const written = writtenBefore + (store.rowsWritten || 0);
+    await store.saveCheckpoint(month, String(written), 0);
+    if (written >= maxRowsWritten) return `rows written this month: ${written}`;
+    const bytes = await store.sizeBytes();
+    log(`[limits] ${(bytes / 1e9).toFixed(2)} GB stored, ${written} rows written this month`);
+    return bytes >= maxBytes ? `storage: ${(bytes / 1e9).toFixed(2)} GB` : '';
+  }
+
+  function refused(err) {
+    summary.stopped = `Common Crawl refuses requests (${err.message})`;
+    log(`[limits] ${summary.stopped}. The next run continues from here.`);
+    return summary;
+  }
+
   for (const crawl of selectedCrawls) {
     for (const dom of selectedDomains) {
-      const jobKey = `cc:${crawl.id}:${dom.id}`;
+      // "cc2": the first version read wrong dates and could skip pages, so its marks do not count.
+      const jobKey = `cc2:${crawl.id}:${dom.id}`;
+      const tag = `[cc:${crawl.id}:${dom.id}]`;
       const checkpoint = resume && !dryRun ? await store.getCheckpoint(jobKey) : null;
       if (checkpoint?.cursor === 'DONE') {
-        log(`[cc:${crawl.id}:${dom.id}] Already DONE (${checkpoint.rows_indexed} rows), skipping`);
+        log(`${tag} Already DONE (${checkpoint.rows_indexed} rows), skipping`);
         continue;
       }
 
       const startBlockIdx = checkpoint?.cursor ? Number(checkpoint.cursor) || 0 : 0;
       let totalDomainRows = checkpoint?.rows_indexed || 0;
+      const skipped = {};
       let extractedHere = 0;
       let indexedHere = 0;
 
@@ -449,145 +570,115 @@ export async function harvestCc(store, options = {}) {
       try {
         blocks = await findClusterBlocks(crawl.id, dom.domain);
       } catch (err) {
+        if (err instanceof RefusedError) return refused(err);
         summary.errors++;
-        log(`[cc:${crawl.id}:${dom.id}] cluster.idx error: ${err.message}`);
+        log(`${tag} cluster.idx error: ${err.message}`);
         continue;
       }
 
-      if (blocks.length === 0) {
-        log(`[cc:${crawl.id}:${dom.id}] 0 CDX blocks found`);
-        if (!dryRun) await store.saveCheckpoint(jobKey, 'DONE', totalDomainRows);
-        continue;
-      }
-
-      log(`[cc:${crawl.id}:${dom.id}] Found ${blocks.length} CDX block(s), starting at #${startBlockIdx}`);
+      log(`${tag} Found ${blocks.length} CDX block(s), starting at #${startBlockIdx}`);
       const surtBase = domainToSurtBase(dom.domain);
       const seenUrls = new Set();
-      const batch = [];
-      let reachedCap = false;
-
       const blockLimit = maxBlocks > 0 ? Math.min(blocks.length, startBlockIdx + maxBlocks) : blocks.length;
+      let next = startBlockIdx;
 
       for (let bi = startBlockIdx; bi < blockLimit; bi++) {
-        const blk = blocks[bi];
-        const cdxUrl = `${CC_DATA_BASE}/cc-index/collections/${crawl.id}/indexes/${blk.cdxFile}`;
-        let cdxResp;
-        try {
-          cdxResp = await fetchBufferWithRetry(cdxUrl, {
-            Range: `bytes=${blk.offset}-${blk.offset + blk.length - 1}`,
-          });
-        } catch (err) {
-          summary.errors++;
-          log(`[cc:${crawl.id}:${dom.id}] CDX block #${bi} error: ${err.message}`);
-          continue;
+        const stop = await limitReached();
+        if (stop) {
+          summary.stopped = stop;
+          log(`[limits] Stopped before the free plan runs out (${stop}). The next run continues from here.`);
+          return summary;
         }
-        if (!cdxResp.buffer) continue;
 
+        const blk = blocks[bi];
         let records;
         try {
-          records = parseCdxBlock(cdxResp.buffer, surtBase);
+          const { buffer } = await fetchBufferWithRetry(
+            `${CC_DATA_BASE}/cc-index/collections/${crawl.id}/indexes/${blk.cdxFile}`,
+            { Range: `bytes=${blk.offset}-${blk.offset + blk.length - 1}` }
+          );
+          if (!buffer) throw new Error('missing');
+          records = parseCdxBlock(buffer, surtBase, dom.article);
         } catch (err) {
+          if (err instanceof RefusedError) return refused(err);
+          // Leave the mark here, so the next run asks for this block again.
           summary.errors++;
-          log(`[cc:${crawl.id}:${dom.id}] CDX gunzip/parse error on #${bi}: ${err.message}`);
-          continue;
+          log(`${tag} CDX block #${bi} error: ${err.message}`);
+          break;
         }
-
         summary.cdxMatched += records.length;
 
+        let todo = [];
         for (const rec of records) {
-          if (maxArticles > 0 && extractedHere >= maxArticles) {
-            reachedCap = true;
-            break;
-          }
-          if (seenUrls.has(rec.url)) continue;
-          seenUrls.add(rec.url);
-
-          const warcUrl = `${CC_DATA_BASE}/${rec.filename}`;
-          let warcResp;
-          try {
-            warcResp = await fetchBufferWithRetry(warcUrl, {
-              Range: `bytes=${rec.offset}-${rec.offset + rec.length - 1}`,
-            });
-          } catch (err) {
-            summary.errors++;
-            continue;
-          }
-          if (!warcResp.buffer) continue;
-
-          let html;
-          try {
-            const raw = gunzipSync(warcResp.buffer);
-            html = extractHtmlFromWarcOrArc(raw);
-          } catch {
-            continue;
-          }
-          if (!html || html.length < 200) continue;
-
-          const extracted = extractArticleFromHtml(html, rec.url, rec.timestamp);
-          if (!extracted) continue;
-          if (extracted.year < fromYear || extracted.year > toYear) {
-            summary.skippedOutOfRange++;
-            continue;
-          }
-
-          batch.push({
-            url: rec.url,
-            source_id: dom.id,
-            source_name: dom.name,
-            title: extracted.title,
-            title_folded: extracted.titleFolded,
-            snippet: extracted.snippet,
-            body_folded: extracted.bodyFolded,
-            author: extracted.author,
-            published_at: extracted.publishedAt,
-            year: extracted.year,
-            origin: 'commoncrawl',
-            wayback_url: '',
-          });
-          extractedHere++;
-          summary.articlesExtracted++;
-
-          if (batch.length >= 50) {
-            if (!dryRun) {
-              const written = await store.upsertArticles(batch.splice(0, batch.length), { batchSize: 50 });
-              indexedHere += written;
-              totalDomainRows += written;
-              summary.articlesIndexed += written;
-            } else {
-              batch.length = 0;
-            }
-          }
-
-          if (delayMs > 0) await sleep(delayMs);
+          const url = storyUrl(rec.url);
+          const key = urlVariants(url)[0];
+          if (seenUrls.has(key)) continue;
+          seenUrls.add(key);
+          todo.push({ ...rec, url });
+        }
+        if (!dryRun && todo.length > 0) {
+          const have = await store.existingUrls(todo.flatMap((r) => urlVariants(r.url)));
+          const before = todo.length;
+          todo = todo.filter((r) => !urlVariants(r.url).some((u) => have.has(u)));
+          summary.alreadyIndexed += before - todo.length;
         }
 
-        if (batch.length > 0) {
-          if (!dryRun) {
-            const written = await store.upsertArticles(batch.splice(0, batch.length), { batchSize: 50 });
+        let failed = 0;
+        let reachedCap = false;
+        let refusal = null;
+        const size = Math.max(1, concurrency);
+        for (let i = 0; i < todo.length && !reachedCap; i += 50) {
+          const queue = todo.slice(i, i + 50);
+          const batch = [];
+          await Promise.all(Array.from({ length: size }, async () => {
+            for (let rec = queue.shift(); rec; rec = queue.shift()) {
+              const row = await readRecord(rec, dom, skipped).catch((err) => {
+                if (err instanceof RefusedError) refusal = err;
+                failed++;
+                return null;
+              });
+              if (row && (row.year < fromYear || row.year > toYear)) summary.skippedOutOfRange++;
+              else if (row) batch.push(row);
+              if (refusal) queue.length = 0;
+            }
+          }));
+
+          if (maxArticles > 0 && extractedHere + batch.length >= maxArticles) {
+            batch.length = maxArticles - extractedHere;
+            reachedCap = true;
+          }
+          extractedHere += batch.length;
+          summary.articlesExtracted += batch.length;
+          if (!dryRun && batch.length > 0) {
+            const written = await store.upsertArticles(batch, { batchSize: 50 });
             indexedHere += written;
             totalDomainRows += written;
             summary.articlesIndexed += written;
-          } else {
-            batch.length = 0;
           }
+          if (refusal) return refused(refusal);
         }
+        summary.errors += failed;
 
+        // A capped block, or one where many pages did not arrive, is read again by the next run.
+        const complete = !reachedCap && failed <= todo.length * 0.02;
+        if (complete) next = bi + 1;
         if (!dryRun) {
-          const nextCursor = !reachedCap && bi + 1 >= blocks.length ? 'DONE' : String(bi + 1);
-          await store.saveCheckpoint(jobKey, nextCursor, totalDomainRows);
+          await store.saveCheckpoint(jobKey, next >= blocks.length ? 'DONE' : String(next), totalDomainRows);
         }
-
-        if (reachedCap) break;
+        log(`${tag} Block ${bi + 1}/${blocks.length}: ${todo.length} pages, ${extractedHere} stories so far`);
+        if (!complete) break;
       }
 
+      if (blocks.length === 0 && !dryRun) await store.saveCheckpoint(jobKey, 'DONE', totalDomainRows);
       summary.domainsProcessed++;
       summary.details.push({
         crawl: crawl.id,
         domain: dom.domain,
         extracted: extractedHere,
         indexed: dryRun ? 0 : indexedHere,
+        skipped,
       });
-      log(`[cc:${crawl.id}:${dom.id}] Done: extracted=${extractedHere}, indexed=${dryRun ? '0 (dry-run)' : indexedHere}`);
+      log(`${tag} Done: extracted=${extractedHere}, indexed=${dryRun ? '0 (dry-run)' : indexedHere}, skipped=${JSON.stringify(skipped)}`);
     }
     summary.crawlsProcessed++;
   }
