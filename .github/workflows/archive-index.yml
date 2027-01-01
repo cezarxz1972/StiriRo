@@ -1,0 +1,94 @@
+name: Archive Indexer (2008-2017)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Indexing source mode'
+        required: true
+        default: 'wp'
+        type: choice
+        options:
+          - wp
+          - cc
+          - both
+      from_year:
+        description: 'Start year (2008-2017)'
+        required: false
+        default: '2008'
+        type: string
+      to_year:
+        description: 'End year (2008-2017)'
+        required: false
+        default: '2017'
+        type: string
+      sources:
+        description: 'Optional comma-separated source IDs (e.g. hotnews,mediafax or adevarul,evz)'
+        required: false
+        default: ''
+        type: string
+      max_pages_per_month:
+        description: 'Optional cap on WP pages per month (100 posts/page; 0 = unlimited) or CC max articles per crawl+domain (when mode=cc)'
+        required: false
+        default: '0'
+        type: string
+
+concurrency:
+  group: archive-indexer-${{ inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate Turso secrets
+        run: |
+          if [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_AUTH_TOKEN" ]; then
+            echo "::error::Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN repository secrets. See docs/ARCHIVE-2008-2017.md."
+            exit 1
+          fi
+
+      - name: Initialize Turso FTS5 schema
+        run: node web/scripts/archive-indexer/cli.mjs init-schema
+
+      - name: Run WordPress REST bulk harvester (2008-2017)
+        if: ${{ inputs.mode == 'wp' || inputs.mode == 'both' }}
+        run: |
+          ARGS="--from-year ${{ inputs.from_year }} --to-year ${{ inputs.to_year }}"
+          if [ -n "${{ inputs.sources }}" ]; then
+            ARGS="$ARGS --sources ${{ inputs.sources }}"
+          fi
+          if [ -n "${{ inputs.max_pages_per_month }}" ] && [ "${{ inputs.max_pages_per_month }}" != "0" ]; then
+            ARGS="$ARGS --max-pages ${{ inputs.max_pages_per_month }}"
+          fi
+          node web/scripts/archive-indexer/cli.mjs wp $ARGS
+
+      - name: Run Common Crawl harvester (data.commoncrawl.org)
+        if: ${{ inputs.mode == 'cc' || inputs.mode == 'both' }}
+        run: |
+          ARGS="--from-year ${{ inputs.from_year }} --to-year ${{ inputs.to_year }}"
+          if [ -n "${{ inputs.sources }}" ]; then
+            ARGS="$ARGS --domain ${{ inputs.sources }}"
+          fi
+          if [ -n "${{ inputs.max_pages_per_month }}" ] && [ "${{ inputs.max_pages_per_month }}" != "0" ]; then
+            ARGS="$ARGS --max-articles ${{ inputs.max_pages_per_month }}"
+          fi
+          node web/scripts/archive-indexer/cli.mjs cc $ARGS
+
+      - name: Print archive index stats
+        if: always()
+        run: node web/scripts/archive-indexer/cli.mjs search-test
