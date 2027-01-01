@@ -1,4 +1,5 @@
 // NewsRo for iPhone: home-screen web app. Mirrors the macOS app (feed, reader, video, search, Latest, authors).
+import { fold, hasAllWords, mergeFound, parseQuery, sortFound, terms, wordMatches } from './search-core.js';
 
 const SOURCES = {
   digi24: { name: 'Digi24', logo: 'digi24.png', mark: 'digi24.png', square: true, h: 28, markFit: 'bleed', color: '#2B3FC4' },
@@ -14,7 +15,6 @@ const CATEGORIES = { politica: 'Politică', economie: 'Economie', extern: 'Exter
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fold = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem('newsro.' + key)) ?? fallback; } catch { return fallback; } },
@@ -41,6 +41,7 @@ const longFmt = new Intl.DateTimeFormat('ro-RO', { weekday: 'long', day: 'numeri
 const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function ago(ms) {
+  if (ms == null) return 'fără dată';
   const diff = Date.now() - ms;
   const min = Math.round(diff / 60000);
   if (min < 1) return 'acum';
@@ -330,7 +331,7 @@ function renderReader(article, story, content) {
   $('#reader-body').innerHTML = `${media}
     <div class="reader-text">
       <h1>${esc(title)}</h1>
-      <div class="reader-byline">${author ? `<span class="author">${esc(author)}</span>` : ''}<span>${esc(capitalize(longFmt.format(new Date(published))))}</span></div>
+      <div class="reader-byline">${author ? `<span class="author">${esc(author)}</span>` : ''}<span>${published ? esc(capitalize(longFmt.format(new Date(published)))) : ''}</span></div>
       ${body}
     </div>
     <div class="reader-actions"><a class="btn" href="${esc(article.url)}" target="_blank" rel="noopener">Deschide pe ${esc(SOURCES[article.source]?.name ?? 'site')} ↗</a></div>
@@ -502,48 +503,20 @@ function scheduleLatest() {
 
 // ---------- Search ----------
 
-const searchState = { query: '', page: 1, results: [], remote: [], local: [], withMore: [], failed: [], loading: false, sources: new Set(), controller: null };
+const searchState = { query: '', page: 1, results: [], remote: [], local: [], withMore: [], trouble: {}, notes: {}, waiting: new Set(), sources: new Set(), asked: 'all', controller: null };
 let searchDebounce = null;
-
-const terms = (text) => fold(text).split(' ').filter(Boolean);
 
 function highlightTerms(text, query) {
   const t = terms(query);
   if (!t.length) return esc(text);
-  return String(text).split(/(\s+)/).map((w) => {
-    const f = fold(w);
-    return f && t.some((term) => f.split(' ').some((p) => p.startsWith(term))) ? `<mark class="hl">${esc(w)}</mark>` : esc(w);
-  }).join('');
+  return String(text).split(/(\s+)/).map((w) => (terms(w).some((p) => t.some((term) => wordMatches(p, term))) ? `<mark class="hl">${esc(w)}</mark>` : esc(w))).join('');
 }
 
 function matches(a, query, mode) {
-  const t = terms(query);
-  if (!t.length) return false;
-  const field = mode === 'title' ? a.title : mode === 'author' ? (a.author ?? '') : `${a.title} ${a.summary} ${a.author ?? ''} ${SOURCES[a.source]?.name ?? ''}`;
-  const words = fold(field).split(' ');
-  return t.every((term) => words.some((w) => w.startsWith(term)));
-}
-
-function score(a, query) {
-  const t = terms(query);
-  const title = fold(a.title), author = fold(a.author ?? ''), summary = fold(a.summary);
-  const phrase = t.join(' ');
-  let s = 0;
-  if (title.includes(phrase)) s += 6;
-  if (author.includes(phrase)) s += 5;
-  for (const term of t) {
-    if (title.includes(term)) s += 2;
-    if (author.includes(term)) s += 1.5;
-    if (summary.includes(term)) s += 0.5;
-  }
-  return s;
-}
-
-function sortResults(list, query, sort) {
-  const copy = [...list];
-  if (sort === 'newest') return copy.sort((a, b) => b.publishedAt - a.publishedAt);
-  if (sort === 'oldest') return copy.sort((a, b) => a.publishedAt - b.publishedAt);
-  return copy.sort((a, b) => score(b, query) - score(a, query) || b.publishedAt - a.publishedAt);
+  const { words } = parseQuery(query);
+  if (mode === 'title') return hasAllWords(a.title, words);
+  if (mode === 'author') return hasAllWords(a.author, words);
+  return hasAllWords(`${a.title} ${a.summary} ${a.author ?? ''} ${SOURCES[a.source]?.name ?? ''}`, query);
 }
 
 function renderSearchSources() {
@@ -558,70 +531,101 @@ function localPool() {
   return [...map.values()];
 }
 
+/** What the server is asked: a reporter's own pages, or everything. */
+const askedMode = () => ($('#search-mode').value === 'author' ? 'author' : 'all');
+
 function runSearch() {
   const q = $('#search-input').value.trim();
-  searchState.query = q;
-  searchState.page = 1;
-  searchState.remote = [];
-  searchState.withMore = [];
-  searchState.failed = [];
+  Object.assign(searchState, { query: q, page: 1, remote: [], withMore: [], trouble: {}, notes: {}, asked: askedMode() });
+  searchState.waiting.clear();
   searchState.controller?.abort();
   clearTimeout(searchDebounce);
-  if (!q) { renderSearch(); return; }
-  searchState.loading = true;
+  if (!fold(q)) { renderSearch(); return; }
+  wantedSources().forEach((s) => searchState.waiting.add(s));
   renderSearch();
-  searchDebounce = setTimeout(() => fetchRemote(1), 400);
+  // ProTV answers only so many pages a minute: half-typed words should not spend them.
+  searchDebounce = setTimeout(() => fetchRemote(1), 700);
 }
 
+const wantedSources = () => (searchState.sources.size ? [...searchState.sources] : SOURCE_IDS);
+
+/** One request per outlet, each shown as soon as it answers. */
 async function fetchRemote(page) {
   const q = searchState.query;
   if (!q) return;
   searchState.controller?.abort();
   const controller = new AbortController();
   searchState.controller = controller;
-  searchState.loading = true;
+  const targets = page > 1 ? wantedSources().filter((s) => searchState.withMore.includes(s)) : wantedSources();
+  searchState.page = page;
+  searchState.waiting = new Set(targets);
+  searchState.withMore = [];
   renderSearch();
-  const sources = searchState.sources.size ? [...searchState.sources] : SOURCE_IDS;
-  const targets = page > 1 ? sources.filter((s) => searchState.withMore.includes(s)) : sources;
+  await Promise.all(targets.map((source) => fetchSource(source, page, controller.signal)));
+}
+
+async function fetchSource(source, page, signal, tries = 2) {
+  let data;
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&page=${page}&sources=${targets.join(',')}`, { signal: controller.signal });
-    const data = await res.json();
-    if (q !== searchState.query) return;
-    const seen = new Set(searchState.remote.map((a) => a.id));
-    searchState.remote.push(...(data.articles ?? []).filter((a) => !seen.has(a.id)));
-    searchState.withMore = data.withMore ?? [];
-    searchState.failed = data.failed ?? [];
-    searchState.page = page;
-  } catch (e) {
-    if (e.name === 'AbortError') return;
-    searchState.failed = targets;
+    const res = await fetch(`/api/search?q=${encodeURIComponent(searchState.query)}&page=${page}&mode=${searchState.asked}&sources=${source}`, { signal });
+    if (!res.ok) throw new Error(res.status);
+    data = await res.json();
+  } catch {
+    data = { failed: [source] };
   }
-  searchState.loading = false;
+  if (signal.aborted) return;
+  searchState.waiting.delete(source);
+  searchState.remote = mergeFound([...searchState.remote, ...(data.articles ?? [])]);
+  searchState.withMore = [...new Set([...searchState.withMore, ...(data.withMore ?? [])])];
+  searchState.trouble[source] = ['failed', 'refused', 'paused'].find((kind) => data[kind]?.length) ?? null;
+  if (data.notes?.[source]) searchState.notes[source] = data.notes[source];
   renderSearch();
+  // The outlet's pages of this minute are spent: the rest comes by itself when it answers again.
+  if (searchState.trouble[source] === 'paused' && data.retryIn <= 120 && tries > 0) {
+    setTimeout(() => { if (!signal.aborted && document.visibilityState === 'visible') fetchSource(source, page, signal, tries - 1); }, (data.retryIn + 1) * 1000);
+  }
+}
+
+const TROUBLE = {
+  failed: 'Nu au răspuns complet',
+  refused: 'Au refuzat cererea (nu insist)',
+  paused: 'Limitează paginile pe minut, completez singur în cel mult un minut',
+};
+
+/** What is missing from the results, and which part of each archive was read. */
+function searchNotes() {
+  const names = (list) => list.map((s) => SOURCES[s]?.name).join(', ');
+  const lines = Object.entries(TROUBLE).flatMap(([kind, label]) => {
+    const list = Object.keys(searchState.trouble).filter((s) => searchState.trouble[s] === kind);
+    return list.length ? [`${label}: ${names(list)}`] : [];
+  });
+  const covered = Object.entries(searchState.notes).map(([s, note]) => `${SOURCES[s]?.name}: ${note}`);
+  return [...lines, ...covered].map((line) => `<div class="notice">${esc(line)}.</div>`).join('');
 }
 
 function renderSearch() {
   const el = $('#search-content');
   const q = searchState.query;
-  if (!q) {
-    el.innerHTML = `<div class="empty"><strong>Caută în toate arhivele</strong>Digi24, Știrile ProTV, Observator, Agerpres, Kanal D și HotNews, fără limită de dată. Poți căuta și după autor.</div>`;
+  if (!fold(q)) {
+    el.innerHTML = `<div class="empty"><strong>Caută în arhive</strong>Digi24, Știrile ProTV, Observator, Agerpres, Kanal D și HotNews. Poți scrie și un an („buget în 2023”) sau poți căuta după autor.</div>`;
     searchState.results = [];
     return;
   }
   const mode = $('#search-mode').value, sort = $('#search-sort').value;
+  const loading = searchState.waiting.size > 0;
   const inSources = (a) => !searchState.sources.size || searchState.sources.has(a.source);
-  const local = sortResults(localPool().filter((a) => inSources(a) && matches(a, q, mode)), q, sort).slice(0, 30);
+  const local = sortFound(localPool().filter((a) => inSources(a) && matches(a, q, mode)), q, sort).slice(0, 30);
   const localIds = new Set(local.map((a) => a.id));
-  const remote = sortResults(searchState.remote.filter((a) => inSources(a) && !localIds.has(a.id) && (mode === 'all' || matches(a, q, mode))), q, sort);
+  const remote = sortFound(searchState.remote.filter((a) => inSources(a) && !localIds.has(a.id) && (mode === 'all' || matches(a, q, mode))), q, sort);
   searchState.results = [...local, ...remote];
   let html = '';
   if (local.length) html += `<div class="search-section"><span>Din știrile de azi și Bibliotecă</span><span>${local.length}</span></div>` + group(local.map((a) => row(a, state.index.get(a.id)?.story, q)).join(''));
-  html += `<div class="search-section"><span>Din arhivele publicațiilor</span><span>${searchState.loading ? 'se caută…' : remote.length}</span></div>`;
+  html += `<div class="search-section"><span>Din arhivele publicațiilor</span><span>${loading ? 'se caută…' : remote.length}</span></div>`;
   if (remote.length) html += group(remote.map((a) => row(a, null, q)).join(''));
-  else if (!searchState.loading) html += `<div class="notice">Niciun rezultat în arhive${mode !== 'all' ? ' pentru acest filtru' : ''}.</div>`;
-  if (searchState.loading) html += '<div class="skeleton sk-line"></div><div class="skeleton sk-line"></div>';
-  if (searchState.failed.length && !searchState.loading) html += `<div class="notice">Nu au răspuns: ${searchState.failed.map((s) => SOURCES[s]?.name).join(', ')}</div>`;
-  if (!searchState.loading && searchState.withMore.length) html += `<button class="more-btn" id="search-more">Mai multe rezultate</button>`;
+  else if (!loading) html += `<div class="notice">Niciun rezultat în arhive${mode !== 'all' ? ' pentru acest filtru' : ''}.</div>`;
+  if (loading) html += '<div class="skeleton sk-line"></div><div class="skeleton sk-line"></div>';
+  if (!loading && searchState.withMore.length) html += `<button class="more-btn" id="search-more">${remote.length ? 'Mai multe rezultate' : 'Caută mai departe în arhivă'}</button>`;
+  if (!loading) html += searchNotes();
   el.innerHTML = html;
 }
 
@@ -713,7 +717,7 @@ function bind() {
   $('#reader-text').addEventListener('click', toggleTextMenu);
   $('#search-input').addEventListener('input', runSearch);
   $('#search-form').addEventListener('submit', (e) => { e.preventDefault(); $('#search-input').blur(); });
-  $('#search-mode').addEventListener('change', renderSearch);
+  $('#search-mode').addEventListener('change', () => (askedMode() === searchState.asked ? renderSearch() : runSearch()));
   $('#search-sort').addEventListener('change', renderSearch);
   window.addEventListener('popstate', () => closeReader({ fromPop: true }));
   document.addEventListener('visibilitychange', () => {

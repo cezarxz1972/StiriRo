@@ -426,7 +426,9 @@ export function wordpressArticles(json, source, now = Date.now()) {
     const title = plainText(post?.title?.rendered ?? '');
     if (!link || !title) return [];
     const summary = plainText(post?.excerpt?.rendered ?? '');
-    let published = post.date_gmt ? parseRomanianDate(post.date_gmt + 'Z')?.date : null;
+    // Posts HotNews moved in 2024 carry the Romanian time in `date_gmt` too.
+    const isGMT = post.date_gmt && !(source === 'hotnews' && post.date_gmt === post.date);
+    let published = isGMT ? parseRomanianDate(post.date_gmt + 'Z')?.date : null;
     published ??= parseRomanianDate(post.date ?? '')?.date ?? now;
     const meta = post?.parsely?.meta ?? {};
     const author = bestAuthor([nameFrom(meta.author), nameFrom(meta.creator), post?.yoast_head_json?.author]);

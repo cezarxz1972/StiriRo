@@ -15,8 +15,30 @@ outlet URL patterns, CSS rules and ranking weights), checked against the same sa
   - `GET /api/feed`: all feeds and homepages, deduplicated, clustered and ranked (cached at the edge for 2 minutes).
   - `GET /api/article?url=`: the clean article (text, images, author, video). Only URLs on the six outlets are fetched.
   - `GET /api/latest`: RSS plus each outlet's listing page, newest first, to the second when the outlet gives seconds.
-  - `GET /api/search?q=&page=&sources=`: each outlet's archive search, with no date limit.
-- `lib/`: the port of StiriCore (`text`, `dates`, `parse`, `ranking`, `extract`, `services`).
+  - `GET /api/search?q=&page=&sources=&mode=`: each outlet's archive. `mode=author` reads reporters' pages. A year in the
+    query ("buget 2023") searches that year. The app asks one request per outlet and shows each answer as it arrives.
+- `lib/`: the port of StiriCore (`text`, `dates`, `parse`, `ranking`, `extract`, `services`) and the archive search (below).
+
+## Archive search
+
+`lib/archive.js` asks each outlet only through addresses its robots.txt allows, the same ones as the Mac app:
+
+| Outlet | Subject | Year in the query | Reporter |
+| --- | --- | --- | --- |
+| Știrile ProTV | subject pages picked from `sitemap-tags.xml` | monthly sitemaps (2017+), subject pages before | `/autor/` |
+| Digi24 | `/cautare` (allowed) | monthly sitemaps | author page |
+| Observator | subject pages | subject pages | author page (`lib/observator-authors.js`) |
+| HotNews | WordPress REST | REST with dates | REST |
+| Kanal D | yearly sitemaps | yearly sitemaps (2017+) | author page |
+| Agerpres | recent section pages only | not available | not available |
+
+- **Never use** `stirileprotv.ro/cautare`, `agerpres.ro/search`, `observatornews.ro` search or `kanald.ro/cauta`: robots.txt
+  disallows them. A refusal (403, 429, browser check) is reported as `refused` and is not worked around.
+- `lib/pace.js` keeps stirileprotv.ro at 16 pages per 62 seconds, 2 at a time, for each running server. When they are spent the
+  answer says `paused` and `retryIn`, and the app asks again by itself.
+- 404 means "no results". Observator and Kanal D answer an unknown subject with their front page; `isFrontPage` recognises it.
+- `lib/cards.js` reads a listing page, `lib/sitemaps.js` a sitemap. A story without a date stays without one.
+- `public/search-core.js` (words, endings, years, order, duplicates) is shared by the server and the phone.
 
 ## Deploy (Vercel, free)
 
