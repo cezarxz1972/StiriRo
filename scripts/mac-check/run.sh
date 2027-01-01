@@ -203,11 +203,13 @@ if launch; then
   shot 10-cautare
   ui dump > "$REPORT/ui-search.txt" 2>&1
   check "filtrele căutării apar" eval 'ui exists "Doar video" && ui exists "Cercetare profundă" && ui exists "Oricând" && ui exists "Interval de date…"'
-  ui press "2022"
+  # The oldest of the five year buttons: a fixed year moves into "Alt an…" when a new year starts.
+  year=$(( $(date +%Y) - 4 ))
+  ui press "$year"
   sleep 45
-  shot 11-cautare-2022
+  shot 11-cautare-an
   ui dump > "$REPORT/ui-search-year.txt" 2>&1
-  check "căutarea pe anul 2022 găsește știri din 2022" grep -qE "[0-9]+ (de )?(articole|articol) .*2022" "$REPORT/ui-search-year.txt"
+  check "căutarea pe anul $year găsește doar știri din $year" grep -qE "[0-9]+ (de )?(articole|articol) .*· ([^ ]+ $year – )?[^ ]+ $year\"" "$REPORT/ui-search-year.txt"
   memory "în timpul unei cercetări profunde" search
   ui press "Doar video"; sleep 20
   shot 12-doar-video
