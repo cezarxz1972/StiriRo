@@ -60,7 +60,7 @@ struct PressArchiveIndex: Sendable {
         var errorDescription: String? {
             switch self {
             case .refusedKey: "Turso nu acceptă cheia. Verifică dacă ai copiat-o întreagă."
-            case .noArchive: "Baza de date a răspuns, dar arhiva nu e în ea. Verifică adresa."
+            case .noArchive: "La această adresă nu e arhiva. Verifică dacă ai copiat-o întreagă."
             case .unavailable(let status): "Turso nu răspunde acum (\(status)). Încearcă mai târziu."
             }
         }
