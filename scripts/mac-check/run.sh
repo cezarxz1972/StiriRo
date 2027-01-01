@@ -69,6 +69,21 @@ sql "SELECT json_extract(json,'\$.source'), count(*) FROM articles GROUP BY 1" >
 memory "după un minut" start
 ui dump > "$REPORT/ui-start.txt" 2>&1
 
+ui press "Căutare online"; sleep 3
+shot p1-online
+ui press "Arhivă 2008–2017"; sleep 3
+shot p2-arhiva-goala
+ui dump > "$REPORT/ui-p2.txt" 2>&1
+ui type "Caută în presa 2008–2017" "cutremur vrancea 2009-2012"; ui key 36; sleep 14
+shot p3-rezultate
+ui dump > "$REPORT/ui-p3.txt" 2>&1
+check "arhiva găsește știri" grep -qE "Mediafax.*[1-9]" "$REPORT/ui-p3.txt"
+ui click 50 70; sleep 14
+shot p4-articol
+ui dump > "$REPORT/ui-p4.txt" 2>&1
+check "aplicația rămâne deschisă" running
+exit $FAILED
+
 echo "Smart folder…"
 ui press-end "Dosar inteligent nou" && eventually 10 ui exists "Salvează dosarul"
 sleep 1
