@@ -12,15 +12,21 @@ struct OnlineSearchView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Căutare online")
-                        .font(.system(size: 34, weight: .heavy))
-                        .accessibilityAddTraits(.isHeader)
-                    OnlineSearchBar(search: search)
+                    HStack {
+                        Text("Căutare online")
+                            .font(.system(size: 34, weight: .heavy))
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 12)
+                        PressArchiveToggle()
+                    }
+                    if !model.pressArchive.isOn { OnlineSearchBar(search: search) }
                 }
                 .padding(.top, 22)
                 .padding(.bottom, 6)
 
-                if search.isEmptyAnswer {
+                if model.pressArchive.isOn {
+                    PressArchiveView()
+                } else if search.isEmptyAnswer {
                     nothingFound(search)
                     allYearsRow(search)
                 } else if search.shown != nil || search.isWorking {
@@ -42,7 +48,10 @@ struct OnlineSearchView: View {
         .background(Theme.canvas)
         .onAppear { search.keepSource(in: model.allSources) }
         // Another page of the sidebar: nothing is asked for a page nobody looks at.
-        .onDisappear { search.stop() }
+        .onDisappear {
+            search.stop()
+            model.pressArchive.stop()
+        }
     }
 
     // MARK: Sections
