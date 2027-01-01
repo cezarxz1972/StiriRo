@@ -8,13 +8,40 @@ extension AppModel {
     func updateTitleArchive() {
         titleTask?.cancel()
         titleTask = nil
-        guard isTitleArchiveOn, isBackgroundWorkAllowed, let titleArchive else { return }
+        guard isTitleArchiveOn, isBackgroundWorkAllowed, !isBuildingProTVOfflineArchive, let titleArchive else { return }
         titleTask = Task(priority: .background) { [weak self] in
             // The first screen comes first.
             try? await Task.sleep(for: .seconds(20))
             guard !Task.isCancelled else { return }
             await titleArchive.build { [weak self] isLong in await self?.mayReadTitles(isLong: isLong) ?? false }
         }
+    }
+
+    /// Starts the fast offline Știrile ProTV archive build (2017–present monthly sitemaps via
+    /// `ProTVRequestPacer` + 2008–2016 Wayback Machine CDX, skipping "Ultimele știri").
+    func startProTVOfflineArchive() {
+        guard !isBuildingProTVOfflineArchive, let titleArchive else { return }
+        titleTask?.cancel()
+        titleTask = nil
+        isBuildingProTVOfflineArchive = true
+        protvOfflineTask = Task(priority: .utility) { [weak self] in
+            await titleArchive.buildProTVOfflineArchive { [weak self] in
+                await self?.mayBuildProTVOfflineArchive() ?? false
+            }
+            guard let self else { return }
+            self.isBuildingProTVOfflineArchive = false
+            self.protvOfflineTask = nil
+            await self.refreshTitleArchiveStatus()
+            self.updateTitleArchive()
+        }
+    }
+
+    func stopProTVOfflineArchive() {
+        protvOfflineTask?.cancel()
+        protvOfflineTask = nil
+        isBuildingProTVOfflineArchive = false
+        Task { await refreshTitleArchiveStatus() }
+        updateTitleArchive()
     }
 
     /// Never while the person
@@ -27,11 +54,19 @@ extension AppModel {
         return !isLong || IOPSGetTimeRemainingEstimate() == kIOPSTimeRemainingUnlimited
     }
 
+    /// Explicitly requested fast ProTV archive build: pauses only while an interactive search is running.
+    private func mayBuildProTVOfflineArchive() -> Bool {
+        !search.isSearchingRemote && !search.isLoadingMore
+    }
+
     func refreshTitleArchiveStatus() async {
         titleArchiveStatus = await titleArchive?.currentStatus() ?? TitleArchiveStatus()
     }
 
     func deleteTitleArchive() {
+        protvOfflineTask?.cancel()
+        protvOfflineTask = nil
+        isBuildingProTVOfflineArchive = false
         isTitleArchiveOn = false
         Task {
             await titleArchive?.delete()

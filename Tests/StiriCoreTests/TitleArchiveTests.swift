@@ -234,4 +234,104 @@ struct TitleArchiveTests {
         let volume = SitemapVolume(urls: [URL(string: "https://hotnews.ro/x?page=99")!], first: .literal(2012, 6, 1), last: .literal(2012, 6, 30))
         #expect(await archive.read(.init(key: "s", source: .hotnews, label: "x", kind: .sitemaps(volume), isLong: false, closed: .distantPast)) == .finished)
     }
+
+    @Test("Fast offline ProTV plan uses monthly sitemaps (2017–present) and Wayback CDX (2008–2016), skipping Ultimele știri")
+    func protvFastOfflinePlan() {
+        let now = CalendarDay.literal(2026, 12, 25).start
+        let fast = TitleArchive.protvFastOfflineJobs(now: now)
+        let fullKeys = Set(TitleArchive.jobs(now: now).map(\.key))
+
+        #expect(fast.allSatisfy { $0.source == .protv })
+        #expect(fast.allSatisfy { !$0.isLong })
+        #expect(Set(fast.map(\.key)).count == fast.count)
+        #expect(Set(fast.map(\.key)).isSubset(of: fullKeys))
+
+        // No Ultimele știri listing job.
+        #expect(!fast.contains { if case .listing = $0.kind { true } else { false } })
+
+        // Monthly sitemaps from 2017–2026 (10 years * 12 months = 120) and Wayback for 2008–2016 (9 years).
+        let sitemapCount = fast.count { if case .sitemaps = $0.kind { true } else { false } }
+        let waybackYears = fast.compactMap { job -> Int? in
+            if case .wayback(let year) = job.kind { return year }
+            return nil
+        }
+        #expect(sitemapCount == 120)
+        #expect(waybackYears == Array(2008...2016))
+    }
+
+    @Test("Fast offline ProTV build gathers sitemaps + Wayback, interleaves while ProTV paces, and resumes without repeating closed lists")
+    func protvFastOfflineBuild() async throws {
+        let now = CalendarDay.literal(2017, 2, 15).start
+        let waybackAsked = Mutex<[String]>([])
+        let site = Site { address in
+            if address.contains("2017.01.xml") {
+                return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                    <url><loc>https://stirileprotv.ro/stiri/actualitate/zapada-mare-in-ianuarie-2017.html</loc><lastmod>2017-01-12T10:00:00+02:00</lastmod></url>
+                </urlset>
+                """
+            }
+            if address.contains("2017.02.xml") {
+                return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                    <url><loc>https://stirileprotv.ro/stiri/actualitate/proteste-mari-in-februarie-2017.html</loc><lastmod>2017-02-05T18:00:00+02:00</lastmod></url>
+                </urlset>
+                """
+            }
+            throw HTTPClient.HTTPError.status(404)
+        }
+        // First two pacer checks make ProTV wait, so Wayback CDX runs immediately while ProTV rests.
+        site.busy.withLock { $0 = 1 }
+
+        let archive = try Self.archive(client: site) { url in
+            waybackAsked.withLock { $0.append(url.absoluteString) }
+            if url.absoluteString.contains("from=2010") {
+                return Data("http://stirileprotv.ro/stiri/social/inundatii-puternice-in-vara-2010.html 20100701120000\n".utf8)
+            }
+            return Data()
+        }
+
+        await archive.buildProTVOfflineArchive(now: now)
+
+        let askedSite = site.asked.withLock { $0 }
+        let askedWayback = waybackAsked.withLock { $0 }
+        #expect(askedSite.count == 2)
+        #expect(!askedSite.contains { $0.contains("ultimele-stiri") })
+        #expect(askedWayback.count == 9)
+
+        #expect(await archive.search(SearchQuery(text: "zapada ianuarie")).count == 1)
+        #expect(await archive.search(SearchQuery(text: "proteste februarie")).count == 1)
+        #expect(await archive.search(SearchQuery(text: "inundatii 2010")).count == 1)
+        #expect(await archive.currentStatus().counts == [.protv: 3])
+
+        // Running again skips all completed lists without making new requests.
+        await archive.buildProTVOfflineArchive(now: now)
+        #expect(site.asked.withLock { $0.count } == 2)
+        #expect(waybackAsked.withLock { $0.count } == 9)
+    }
+
+    @Test("Any keyword in 2008–2016 finds Știrile ProTV stories via Wayback Machine CDX without crawling Ultimele știri")
+    func protvWaybackKeywordSearch2008_2016() async throws {
+        let site = Site { _ in throw HTTPClient.HTTPError.status(404) }
+        let cdxAsked = Mutex<[String]>([])
+        let recovery = ProTVRecovery(pages: site) { url in
+            cdxAsked.withLock { $0.append(url.absoluteString) }
+            return Data("""
+            http://stirileprotv.ro/stiri/social/reteta-cozonac-traditional-din-vrancea.html 20120415103000
+            http://stirileprotv.ro/stiri/social/reteta-cozonac-simplu-de-casa.html 20120416120000
+            """.utf8)
+        }
+        let service = ArchiveSearchService(client: site, recovery: recovery)
+        let query = SearchQuery(text: "cozonac vrancea", period: .year(2012))
+        let step = await service.step(source: .protv, query: query, cursor: ArchiveCursor(), now: CalendarDay.literal(2026, 12, 25).start)
+
+        let articles = try #require(step.articles)
+        #expect(articles.map(\.url.absoluteString) == ["https://stirileprotv.ro/stiri/social/reteta-cozonac-traditional-din-vrancea.html"])
+        #expect(step.note == "Wayback Machine 2012")
+        #expect(cdxAsked.withLock { $0.count } == 1)
+        #expect(cdxAsked.withLock { $0.first?.contains("from=20120101&to=20121231") } == true)
+        #expect(!site.asked.withLock { $0.contains { $0.contains("ultimele-stiri") } })
+    }
 }

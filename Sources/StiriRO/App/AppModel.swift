@@ -327,6 +327,8 @@ final class AppModel {
     let titleArchive: TitleArchive?
     var titleArchiveStatus = TitleArchiveStatus()
     @ObservationIgnored var titleTask: Task<Void, Never>?
+    var isBuildingProTVOfflineArchive = false
+    @ObservationIgnored var protvOfflineTask: Task<Void, Never>?
     var isTitleArchiveOn = false {
         didSet {
             guard isTitleArchiveOn != oldValue else { return }

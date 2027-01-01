@@ -50,7 +50,10 @@ public enum WaybackCatalog {
     /// - Parameter words: folded words the address must have (it is the headline without diacritics).
     static func url(domain: String, from day: CalendarDay, days: Int, words: [String] = [], limit: Int = 3000) -> URL? {
         func stamp(_ day: CalendarDay) -> String { String(format: "%04d%02d%02d", day.year, day.month, day.day) }
-        let filters = words.prefix(3).map { "&filter=original:.*\(WaybackService.percentEncoded($0)).*" }.joined()
+        let filters = words.compactMap { word -> String? in
+            let clean = word.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            return clean.isEmpty ? nil : "&filter=original:.*\(WaybackService.percentEncoded(clean)).*"
+        }.prefix(3).joined()
         return URL(string: "https://web.archive.org/cdx/search/cdx?url=\(domain)&matchType=domain&from=\(stamp(day))&to=\(stamp(day.adding(days: max(0, days - 1))))"
             + "&fl=original,timestamp&collapse=urlkey&filter=statuscode:200&filter=mimetype:text/html&filter=original:.*%5C.html.*\(filters)&limit=\(limit)")
     }

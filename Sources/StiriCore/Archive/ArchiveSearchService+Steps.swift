@@ -149,7 +149,55 @@ extension ArchiveSearchService {
             guard let volumes = await observatorArchive(now: now) else { return .failure(Self.noAnswer) }
             let wanted = volumes.filter { query.period.overlaps($0.first, $0.last) }
             return await readSitemaps(wanted, perStep: 2, words: route.words, source: source, period: query.period, position: &position, now: now)
+        case .wayback(let years):
+            return await readWayback(years, words: route.words, source: source, period: query.period, position: &position, now: now)
         }
+    }
+
+    // MARK: Wayback CDX keyword search (2008–2016)
+
+    private func readWayback(_ years: [Int], words: [String], source: NewsSource, period: ArchiveDateFilter,
+                             position: inout ArchiveCursor.Position, now: Date) async -> ReadingResult {
+        guard let recovery else {
+            position.isDone = true
+            return .success(Reading(articles: [], hasNothing: true))
+        }
+        let index = position.page - 1
+        guard years.indices.contains(index) else {
+            position.isDone = true
+            return .success(Reading(articles: [], hasNothing: true))
+        }
+        let year = years[index]
+        let yearStart = CalendarDay.literal(year, 1, 1)
+        let yearEnd = CalendarDay.literal(year, 12, 31)
+        let first = period.start.map { max(yearStart, CalendarDay(containing: $0)) } ?? yearStart
+        let last = period.end.map { min(yearEnd, CalendarDay(containing: $0.addingTimeInterval(-1))) } ?? yearEnd
+        guard first <= last else {
+            position.page += 1
+            if position.page > years.count { position.isDone = true }
+            return .success(Reading(articles: [], hasNothing: true))
+        }
+        let domain = NewsSearchURL.domain(of: source)
+        guard let captures = await recovery.searchURLs(domain: domain, from: first, to: last, words: words, source: source, now: now) else {
+            return .failure(Self.noAnswer)
+        }
+        position.page += 1
+        if position.page > years.count { position.isDone = true }
+        var seen = Set<String>()
+        let articles: [Article] = captures.compactMap { capture in
+            let slug = capture.url.deletingPathExtension().lastPathComponent.lowercased()
+            let parts = slug.split(whereSeparator: { $0 == "-" || $0 == "_" })
+            guard words.allSatisfy({ word in parts.contains { $0.hasPrefix(word) } }),
+                  seen.insert(URLCanonicalizer.canonical(capture.url)).inserted else { return nil }
+            let day = DateArchiveProvider.urlDay(capture.url)
+            let article = ArticleListingParser.article(
+                url: capture.url, title: nil, summary: "", imageURL: nil,
+                published: day.map(DateArchiveProvider.noon) ?? capture.savedAt, author: nil,
+                source: source, precision: day == nil ? .unknown : .day
+            )
+            return Self.isWithin(period, article) ? article : nil
+        }
+        return .success(Reading(articles: articles, note: "Wayback Machine \(year)", hasNothing: articles.isEmpty))
     }
 
     // MARK: Listings

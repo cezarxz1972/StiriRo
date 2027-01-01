@@ -9,6 +9,8 @@ struct ArchiveRoute: Sendable {
         case sitemaps([SitemapVolume], perStep: Int)
         /// Observator's numbered files; what each covers is read from the files themselves.
         case observatorSitemaps
+        /// Wayback Machine CDX server-side keyword search by year (2008–2016, zero requests to the outlet).
+        case wayback(years: [Int])
     }
 
     struct Listing: Sendable {
@@ -426,6 +428,21 @@ enum ArchivePlanner {
             route.turns = 3
             route.allowance = 3
             routes.append(route)
+        }
+        // Before 2017 (no monthly sitemaps): Wayback Machine CDX searches every stirileprotv.ro URL
+        // slug server-side by keyword, with zero requests to stirileprotv.ro.
+        if !words.isEmpty {
+            let lastPreSitemapYear = ProTVArchiveService.firstSitemapMonth.year - 1
+            let years = (TitleArchive.firstWaybackYear...lastPreSitemapYear).reversed().filter { year in
+                guard let first = CalendarDay(year: year, month: 1, day: 1),
+                      let last = CalendarDay(year: year, month: 12, day: 31) else { return false }
+                return period.overlaps(first, last)
+            }
+            if !years.isEmpty {
+                let isOnlyAllTime = period == .allTime && !volumes.isEmpty
+                routes.append(ArchiveRoute(label: "Wayback 2008–2016", kind: .wayback(years: years), words: words,
+                                           isDeep: isOnlyAllTime, turns: 2, allowance: isOnlyAllTime ? 3 : nil))
+            }
         }
         // The month files begin in 2017; before that "Ultimele știri" holds every headline, 700 to 1,000
         // pages a year. A few days of it are read at once, a longer period with "Cercetare profundă".

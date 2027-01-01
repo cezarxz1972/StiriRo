@@ -80,6 +80,28 @@ public actor ProTVRecovery {
         return []
     }
 
+    /// Searches the Wayback Machine CDX index for `domain` in `[first, last]` matching `words` in
+    /// the URL slug (up to 3,000 hits in one request, zero requests to the news site itself).
+    /// Returns `nil` when the archive did not answer.
+    func searchURLs(domain: String, from first: CalendarDay, to last: CalendarDay, words: [String], source: NewsSource, now: Date = .now) async -> [WaybackCatalog.Capture]? {
+        guard now >= max(pausedUntil, listsPausedUntil),
+              let list = WaybackCatalog.url(domain: domain, from: first, days: DateArchiveProvider.daysBetween(first, last) + 1, words: words)
+        else { return nil }
+        for isLast in [false, true] {
+            do {
+                guard let captures = WaybackCatalog.captures(try await wayback(list), source: source)?.captures else { break }
+                return captures
+            } catch {
+                if Task.isCancelled { return nil }
+                if HTTPClient.isGone(error) { return [] }
+                guard case HTTPClient.HTTPError.status(500...599) = error, !isLast else { break }
+                try? await Task.sleep(for: Self.listRetry)
+            }
+        }
+        if !Task.isCancelled { listsPausedUntil = now.addingTimeInterval(Self.listPause) }
+        return nil
+    }
+
     /// One saved page as it was; nil when the archive does not give it.
     func page(_ capture: WaybackCatalog.Capture, now: Date) async -> String? {
         guard now >= pausedUntil else { return nil }
