@@ -66,8 +66,10 @@ public struct PressArchiveQuery: Hashable, Sendable {
     func matches(folded: String) -> Bool {
         let text = " \(folded) "
         return phrases.allSatisfy { text.contains(" \($0) ") }
-            && words.allSatisfy { text.contains($0.count < 4 || $0.allSatisfy(\.isNumber) ? " \($0) " : " \($0)") }
+            && words.allSatisfy { text.contains(Self.isWhole($0) ? " \($0) " : " \($0)") }
     }
+
+    static func isWhole(_ word: String) -> Bool { word.count < 4 || word.allSatisfy(\.isNumber) }
 
     /// Phrases and words of the headline first.
     func relevance(ofTitle title: String) -> Int {

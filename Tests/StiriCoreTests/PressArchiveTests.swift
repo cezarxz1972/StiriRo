@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Synchronization
 import Testing
 @testable import StiriCore
@@ -131,6 +134,88 @@ struct PressArchiveTests {
         #expect(count.withLock { $0 } == first)
         model.turnOff()
         #expect(!model.isOn)
+    }
+
+    // MARK: The Turso index
+
+    static let key = PressArchiveKey(address: " libsql://arhiva-ana.turso.io/ ", token: "cheie\n")!
+
+    static func answer(_ rows: [[String]]) -> Data {
+        let cols = ["url", "source_id", "source_name", "title", "snippet", "author", "published_at"].map { ["name": $0] }
+        let cells = rows.map { $0.map { ["type": "text", "value": $0] } }
+        return try! JSONSerialization.data(withJSONObject: ["results": [
+            ["type": "ok", "response": ["type": "execute", "result": ["cols": cols, "rows": cells]]], ["type": "ok", "response": ["type": "close"]],
+        ]])
+    }
+
+    static let row = ["http://www.zf.ro/criza-1", "zf", "Ziarul Financiar", "Criza", "Bugetul", "", "2010-05-04T12:00:00Z"]
+
+    @Test("Only a secure address and a whole key are taken")
+    func keys() {
+        #expect(Self.key.address.absoluteString == "https://arhiva-ana.turso.io" && Self.key.token == "cheie")
+        #expect(PressArchiveKey(address: "http://a.turso.io", token: "x") == nil)
+        #expect(PressArchiveKey(address: "arhiva", token: "x") == nil)
+        #expect(PressArchiveKey(address: "libsql://a.turso.io", token: "x y") == nil)
+    }
+
+    @Test("The key file is readable only by its owner")
+    func keyFile() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "cheie-\(UUID().uuidString)/k.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let file = PressArchiveKeyFile(url: url)
+        #expect(file.load() == nil)
+        try file.save(Self.key)
+        try file.save(Self.key)
+        #expect(file.load() == Self.key)
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o600)
+        try file.remove()
+        #expect(file.load() == nil)
+    }
+
+    @Test("The index is asked with the same rules, and its stories keep their outlet and day")
+    func index() async throws {
+        let asked = Mutex<URLRequest?>(nil)
+        let index = PressArchiveIndex(key: Self.key) { request in
+            asked.withLock { $0 = request }
+            return (Self.answer([Self.row]), 200)
+        }
+        let page = try await index.page(2, for: PressArchiveQuery("OUG 34/2009 alegeri OR 2010"))
+        let request = try #require(asked.withLock { $0 })
+        #expect(request.url?.absoluteString == "https://arhiva-ana.turso.io/v2/pipeline")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer cheie")
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+        let statement = try #require((body["requests"] as? [[String: Any]])?.first?["stmt"] as? [String: Any])
+        #expect((statement["sql"] as? String)?.contains("LIMIT 51 OFFSET 50") == true)
+        #expect((statement["args"] as? [[String: String]])?.map { $0["value"] } == ["\"34 2009\" \"oug\" \"alegeri\"* \"or\"", "2009-12-31T22:00:00Z", "2010-12-31T22:00:00Z"])
+        let story = try #require(page.stories.first)
+        #expect(!page.hasMore && story.outlet.name == "Ziarul Financiar" && story.article.author == nil)
+        #expect(story.article.url.absoluteString == "https://www.zf.ro/criza-1" && story.article.datePrecision == .day)
+    }
+
+    @Test("A wrong key or another database is explained")
+    func wrongKey() async {
+        await #expect(throws: PressArchiveIndex.Failure.refusedKey) { try await PressArchiveIndex(key: Self.key) { _ in (Data(), 401) }.check() }
+        let missing = Data(#"{"results":[{"type":"error","error":{"message":"SQLite error: no such table: articles_archive"}},{"type":"ok"}]}"#.utf8)
+        await #expect(throws: PressArchiveIndex.Failure.noArchive) { try await PressArchiveIndex(key: Self.key) { _ in (missing, 200) }.check() }
+    }
+
+    @Test("Connected, the index is searched beside the six outlets")
+    @MainActor
+    func connected() async throws {
+        let model = PressArchiveModel(service: PressArchiveService { _ in Self.json([Self.post("Criza", "buget")]) }, debounce: .zero)
+        model.turnOn(typed: "criza")
+        try await settled(model)
+        #expect(model.total == 1 && !model.hasIndex && model.status["index"] == nil)
+        await #expect(throws: PressArchiveIndex.Failure.refusedKey) { try await model.connect(PressArchiveIndex(key: Self.key) { _ in (Data(), 403) }) }
+        #expect(!model.hasIndex)
+        try await model.connect(PressArchiveIndex(key: Self.key) { _ in (Self.answer([Self.row]), 200) })
+        try await settled(model)
+        #expect(model.total == 2 && model.status["index"] == .found(1))
+        #expect(model.outlets.map(\.outlet.name).contains("Ziarul Financiar"))
+        try model.disconnect()
+        try await settled(model)
+        #expect(model.total == 1 && model.status["index"] == nil)
     }
 
     // MARK: Reading

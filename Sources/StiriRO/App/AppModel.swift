@@ -54,7 +54,7 @@ final class AppModel {
     /// "Căutare online": the local index and Google News (see AppModel+OnlineSearch).
     let onlineSearch: OnlineSearchModel
     /// "Arhivă 2008–2017" on that page, off at first (see AppModel+PressArchive).
-    let pressArchive = PressArchiveModel()
+    let pressArchive = PressArchiveModel(keyFile: .standard)
     /// Bumped by ⌘F; the Reader on top of the stack opens its find bar.
     private(set) var findRequest = 0
     /// ⌘F: in the open article, or the app's search when no article is open.

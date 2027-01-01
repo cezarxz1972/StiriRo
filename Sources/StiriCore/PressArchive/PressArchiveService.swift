@@ -23,6 +23,9 @@ public struct PressArchiveOutlet: Identifiable, Hashable, Sendable {
         PressArchiveOutlet(id: "ziuaveche", name: "Ziua Veche", host: "www.ziuaveche.ro", start: .literal(2010, 1, 22), ignoresQuotes: false),
         PressArchiveOutlet(id: "prosport", name: "ProSport", host: "www.prosport.ro", start: .literal(2008, 1, 31), ignoresQuotes: true),
     ]
+
+    /// The person's own Turso index, asked beside the six; its stories carry the outlet that wrote them.
+    public static let index = PressArchiveOutlet(id: "index", name: "Indexul mare", host: "", start: PressArchiveQuery.firstDay, ignoresQuotes: false)
 }
 
 /// One story of the archive; its summary is the passage where the words were found.
@@ -32,8 +35,8 @@ public struct PressArchiveStory: Identifiable, Hashable, Sendable {
     public var id: String { article.id }
 }
 
-/// Asks the six outlets' own public search for 2008-2017, one page of 50 at a time and only for what the
-/// person searches. Nothing is stored.
+/// Asks the six outlets' own public search for 2008-2017, and the Turso index when it is connected, one
+/// page of 50 at a time and only for what the person searches. Nothing is stored.
 public struct PressArchiveService: Sendable {
     public typealias Fetch = @Sendable (URL) async throws -> Data
 
@@ -47,6 +50,8 @@ public struct PressArchiveService: Sendable {
 
     private let timeLimit: Duration
     private let fetch: Fetch
+    /// nil until the person gives the app their key.
+    var index: PressArchiveIndex?
 
     public init() {
         let client = HTTPClient(timeout: 10)
@@ -59,7 +64,9 @@ public struct PressArchiveService: Sendable {
     }
 
     func page(_ page: Int, of outlet: PressArchiveOutlet, for query: PressArchiveQuery) async throws -> Page {
-        guard !query.isEmpty, outlet.start <= query.to, let url = Self.url(outlet, query: query, page: page) else { return Page() }
+        guard !query.isEmpty, outlet.start <= query.to else { return Page() }
+        if outlet == .index { return try await index?.page(page, for: query) ?? Page() }
+        guard let url = Self.url(outlet, query: query, page: page) else { return Page() }
         let data: Data
         do {
             data = try await Deadline.run(timeLimit) { [fetch] in try await fetch(url) }

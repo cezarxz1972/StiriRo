@@ -49,6 +49,8 @@ public final class PressArchiveModel {
     public private(set) var failure: (id: PressArchiveStory.ID, message: String)?
 
     private var found: [PressArchiveStory] = []
+    /// How many of them came from each place asked.
+    private var counts: [String: Int] = [:]
     /// The page each outlet is asked for next; outlets read to the end are not in it.
     private var nextPage: [String: Int] = [:]
     @ObservationIgnored private var known: Set<String> = []
@@ -58,18 +60,48 @@ public final class PressArchiveModel {
     /// Waiting for the typing to pause.
     @ObservationIgnored private var isPausing = false
 
-    private let service: PressArchiveService
+    private var service: PressArchiveService
     private let debounce: Duration
+    @ObservationIgnored private let keyFile: PressArchiveKeyFile?
 
-    public init(service: PressArchiveService = PressArchiveService(), debounce: Duration = .milliseconds(500)) {
+    public init(service: PressArchiveService = PressArchiveService(), debounce: Duration = .milliseconds(500), keyFile: PressArchiveKeyFile? = nil) {
         self.service = service
         self.debounce = debounce
+        self.keyFile = keyFile
+        if let key = keyFile?.load() { self.service.index = PressArchiveIndex(key: key) }
+    }
+
+    // MARK: The Turso index
+
+    public var hasIndex: Bool { service.index != nil }
+    /// Everything asked by a search.
+    public var asked: [PressArchiveOutlet] { PressArchiveOutlet.all + (hasIndex ? [.index] : []) }
+
+    /// Keeps the key only after the index answered with it.
+    public func connect(_ key: PressArchiveKey) async throws { try await connect(PressArchiveIndex(key: key)) }
+
+    func connect(_ index: PressArchiveIndex) async throws {
+        try await index.check()
+        try keyFile?.save(index.key)
+        service.index = index
+        searchAgain()
+    }
+
+    public func disconnect() throws {
+        try keyFile?.remove()
+        service.index = nil
+        searchAgain()
+    }
+
+    private func searchAgain() {
+        guard isOn, shown != nil else { return }
+        shown = nil
+        search()
     }
 
     /// How many stories each outlet gave, the most first.
     public var outlets: [(outlet: PressArchiveOutlet, count: Int)] {
-        let counts = Dictionary(grouping: found, by: \.outlet).mapValues(\.count)
-        return PressArchiveOutlet.all.compactMap { outlet in counts[outlet].map { (outlet, $0) } }.sorted { $0.count > $1.count }
+        Dictionary(grouping: found, by: \.outlet).map { ($0, $1.count) }.sorted { ($1.1, $0.0.name) < ($0.1, $1.0.name) }
     }
 
     public var total: Int { found.count }
@@ -183,13 +215,14 @@ public final class PressArchiveModel {
     private func reset(to query: PressArchiveQuery?) {
         shown = query
         found = []
+        counts = [:]
         known = []
         outlet = nil
         failure = nil
         status = [:]
         nextPage = [:]
         guard let query else { return }
-        for outlet in PressArchiveOutlet.all {
+        for outlet in asked {
             if outlet.start > query.to { status[outlet.id] = .startsLater(outlet.start.year) } else { nextPage[outlet.id] = 1 }
         }
     }
@@ -198,10 +231,10 @@ public final class PressArchiveModel {
         run += 1
         let run = run, pages = nextPage
         isWorking = true
-        for id in pages.keys where foundCount(id) == 0 { status[id] = .waiting }
-        searching = Task { [weak self, service] in
+        for id in pages.keys where counts[id, default: 0] == 0 { status[id] = .waiting }
+        searching = Task { [weak self, service, asked] in
             await withTaskGroup(of: (PressArchiveOutlet, Result<PressArchiveService.Page, any Error>).self) { group in
-                for outlet in PressArchiveOutlet.all {
+                for outlet in asked {
                     guard let page = pages[outlet.id] else { continue }
                     group.addTask {
                         do { return (outlet, .success(try await service.page(page, of: outlet, for: query))) } catch { return (outlet, .failure(error)) }
@@ -221,20 +254,20 @@ public final class PressArchiveModel {
     private func note(_ result: Result<PressArchiveService.Page, any Error>, of outlet: PressArchiveOutlet, page: Int) {
         switch result {
         case .success(let answer):
-            found += answer.stories.filter { known.insert($0.id).inserted }
+            let new = answer.stories.filter { known.insert($0.id).inserted }
+            found += new
+            counts[outlet.id, default: 0] += new.count
             nextPage[outlet.id] = answer.hasMore ? page + 1 : nil
-            status[outlet.id] = .found(foundCount(outlet.id))
+            status[outlet.id] = .found(counts[outlet.id, default: 0])
             arrange()
         case .failure(let error):
             status[outlet.id] = switch error {
-            case HTTPClient.HTTPError.browserCheck, HTTPClient.HTTPError.status(403), HTTPClient.HTTPError.status(429): .refused
+            case HTTPClient.HTTPError.browserCheck, HTTPClient.HTTPError.status(403), HTTPClient.HTTPError.status(429), PressArchiveIndex.Failure.refusedKey: .refused
             case let error as URLError where error.code == .timedOut: .timedOut
             default: .failed
             }
         }
     }
-
-    private func foundCount(_ id: String) -> Int { found.count { $0.outlet.id == id } }
 
     private func arrange() {
         guard let shown else { return listed = [] }

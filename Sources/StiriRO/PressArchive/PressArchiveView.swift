@@ -9,6 +9,7 @@ struct PressArchiveView: View {
     var body: some View {
         let archive = model.pressArchive
         PressArchiveControls(archive: archive)
+        PressArchiveIndexButton(archive: archive)
         if let shown = archive.shown {
             PressArchiveStatusRow(archive: archive)
             header(archive, shown)
@@ -175,13 +176,93 @@ private struct PressArchiveControls: View {
     }
 }
 
+/// Connects the person's Turso index: the address and the key are typed here once.
+private struct PressArchiveIndexButton: View {
+    let archive: PressArchiveModel
+    private let isOpenState = State<Bool>(initialValue: false)
+
+    var body: some View {
+        Button(archive.hasIndex ? "Indexul mare e conectat" : "Conectează indexul mare…",
+               systemImage: archive.hasIndex ? "checkmark.circle" : "externaldrive.badge.plus") { isOpenState.wrappedValue = true }
+            .controlSize(.small)
+            .popover(isPresented: isOpenState.projectedValue, arrowEdge: .bottom) {
+                PressArchiveIndexForm(archive: archive) { isOpenState.wrappedValue = false }
+            }
+    }
+}
+
+private struct PressArchiveIndexForm: View {
+    let archive: PressArchiveModel
+    let close: () -> Void
+    private let addressState = State<String>(initialValue: "")
+    private let tokenState = State<String>(initialValue: "")
+    private let isCheckingState = State<Bool>(initialValue: false)
+    private let problemState = State<String?>(initialValue: nil)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Indexul mare").font(.headline)
+            if archive.hasIndex {
+                Text("Căutarea citește și știrile adunate în baza ta de date Turso.").foregroundStyle(.secondary)
+                Button("Deconectează", role: .destructive, action: disconnect)
+            } else {
+                Text("Lipește adresa și cheia bazei tale de date Turso. Ajunge o cheie doar pentru citire. Rămân numai pe acest Mac.")
+                    .foregroundStyle(.secondary)
+                TextField("Adresa (libsql://…)", text: addressState.projectedValue)
+                SecureField("Cheia", text: tokenState.projectedValue).onSubmit(connect)
+                HStack(spacing: 8) {
+                    Button("Conectează", action: connect)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isCheckingState.wrappedValue || addressState.wrappedValue.isEmpty || tokenState.wrappedValue.isEmpty)
+                    if isCheckingState.wrappedValue { Spinner(.small) }
+                }
+            }
+            if let problem = problemState.wrappedValue {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 340, alignment: .leading)
+        .padding(16)
+    }
+
+    private func connect() {
+        guard !isCheckingState.wrappedValue else { return }
+        guard let key = PressArchiveKey(address: addressState.wrappedValue, token: tokenState.wrappedValue) else {
+            problemState.wrappedValue = "Adresa trebuie să înceapă cu libsql://, iar cheia să fie fără spații."
+            return
+        }
+        problemState.wrappedValue = nil
+        isCheckingState.wrappedValue = true
+        Task {
+            do {
+                try await archive.connect(key)
+                close()
+            } catch {
+                problemState.wrappedValue = error.localizedDescription
+            }
+            isCheckingState.wrappedValue = false
+        }
+    }
+
+    private func disconnect() {
+        do {
+            try archive.disconnect()
+            close()
+        } catch {
+            problemState.wrappedValue = error.localizedDescription
+        }
+    }
+}
+
 /// What each outlet answered.
 private struct PressArchiveStatusRow: View {
     let archive: PressArchiveModel
 
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(PressArchiveOutlet.all) { outlet in
+            ForEach(archive.asked) { outlet in
                 let status = archive.status[outlet.id]
                 HStack(spacing: 5) {
                     Circle().fill(color(status)).frame(width: 6, height: 6)
