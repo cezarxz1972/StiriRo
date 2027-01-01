@@ -1,5 +1,5 @@
 // NewsRo for iPhone: home-screen web app. Mirrors the macOS app (feed, reader, video, search, Latest, authors).
-import { fold, hasAllWords, mergeFound, parseQuery, sortFound, terms, wordMatches } from './search-core.js';
+import { fold, hasAllWords, isHistoricalRange, mergeFound, normalizeDateBound, parseDateRange, parseQuery, sortFound, stripStandaloneYear, terms, wordMatches } from './search-core.js';
 
 const SOURCES = {
   digi24: { name: 'Digi24', logo: 'digi24.png', mark: 'digi24.png', square: true, h: 28, markFit: 'bleed', color: '#2B3FC4' },
@@ -10,6 +10,36 @@ const SOURCES = {
   hotnews: { name: 'HotNews', logo: 'hotnews.png', mark: 'hotnews-mark.png', h: 17, plate: true, markFit: 'pad', color: '#2145AC' },
 };
 const SOURCE_IDS = Object.keys(SOURCES);
+const ARCHIVE_SOURCES = {
+  mediafax: { name: 'Mediafax', color: '#0066B3' },
+  gandul: { name: 'Gândul', color: '#B91C1C' },
+  economica: { name: 'Economica.net', color: '#0F766E' },
+  ziuaveche: { name: 'Ziua Veche', color: '#4338CA' },
+  prosport: { name: 'ProSport', color: '#D97706' },
+  adevarul: { name: 'Adevărul', color: '#DC2626' },
+  ziare: { name: 'Ziare.com', color: '#2563EB' },
+  zf: { name: 'Ziarul Financiar', color: '#1D4ED8' },
+  antena3: { name: 'Antena 3', color: '#991B1B' },
+  jurnalul: { name: 'Jurnalul', color: '#7C2D12' },
+  realitatea: { name: 'Realitatea', color: '#0369A1' },
+  evz: { name: 'EVZ', color: '#B45309' },
+  libertatea: { name: 'Libertatea', color: '#E11D48' },
+  romanialibera: { name: 'România Liberă', color: '#1E3A8A' },
+  wallstreet: { name: 'Wall-Street.ro', color: '#047857' },
+  'wall-street': { name: 'Wall-Street.ro', color: '#047857' },
+  capital: { name: 'Capital', color: '#334155' },
+  cotidianul: { name: 'Cotidianul', color: '#475569' },
+  profit: { name: 'Profit.ro', color: '#15803D' },
+  dcnews: { name: 'DCNews', color: '#6D28D9' },
+  b1tv: { name: 'B1 TV', color: '#1E40AF' },
+  stiripesurse: { name: 'Știripesurse', color: '#0E7490' },
+  cursdeguvernare: { name: 'CursDeGuvernare', color: '#3730A3' },
+  a1: { name: 'Antena 1', color: '#DC2626' },
+  news: { name: 'News.ro', color: '#0284C7' },
+  g4media: { name: 'G4Media', color: '#111827' },
+  spotmedia: { name: 'SpotMedia', color: '#EA580C' },
+  romaniatv: { name: 'România TV', color: '#9A3412' },
+};
 const CATEGORIES = { politica: 'Politică', economie: 'Economie', extern: 'Extern', actualitate: 'Actualitate', sport: 'Sport', techStiinta: 'Tech & Știință' };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -64,6 +94,29 @@ function logo(source, scale = 1) {
   return `<span class="logo ${s.square ? 'square' : ''} ${s.plate ? 'plate' : ''}" style="height:${h + (s.plate ? 4 : 0)}px">${pic}</span>`;
 }
 
+function sourceName(source, fallback = '') {
+  return SOURCES[source]?.name ?? ARCHIVE_SOURCES[source]?.name ?? (fallback || source || 'site');
+}
+
+function sourceBadge(source, fallbackName = '', scale = 1) {
+  if (SOURCES[source]) return logo(source, scale);
+  const info = ARCHIVE_SOURCES[source];
+  const label = info?.name ?? (fallbackName || source || 'Arhivă');
+  const color = info?.color ?? '#64748b';
+  return `<span class="source-badge" style="--src-color:${esc(color)}">${esc(label)}</span>`;
+}
+
+function isoDateOf(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') {
+    const m = value.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+  }
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 function mark(source, cls = '') {
   const s = SOURCES[source];
   return s ? `<span class="mark ${s.markFit} ${cls}" role="img" aria-label="${esc(s.name)}" style="background-image:url(/logos/${s.mark})"></span>` : '';
@@ -103,7 +156,7 @@ function card(a, story, hero = false) {
 function row(a, story, highlight) {
   const title = highlight ? highlightTerms(a.title, highlight) : esc(a.title);
   return `<button class="row ${a.imageURL ? '' : 'no-thumb'}" data-id="${esc(a.id)}">
-    <div>${logo(a.source, 0.75)}<h3 class="title">${title}</h3>${metaLine(a, story)}</div>
+    <div>${sourceBadge(a.source, a.sourceName, 0.75)}<h3 class="title">${title}</h3>${metaLine(a, story)}</div>
     ${a.imageURL ? `<div class="thumb">${image(a.imageURL, a.source)}${a.video ? `<span class="video-badge">${PLAY}</span>` : ''}</div>` : ''}
   </button>`;
 }
@@ -208,7 +261,7 @@ function lookup(id) {
 }
 
 function findInLists(id) {
-  const pools = [state.latest?.items ?? [], searchState.results, store.get('saved', []), store.get('history', [])];
+  const pools = [state.latest?.items ?? [], searchState.results, searchState.archiveItems, store.get('saved', []), store.get('history', [])];
   for (const pool of pools) {
     const a = pool.find((x) => x.id === id);
     if (a) return { article: a, story: state.index.get(id)?.story ?? null };
@@ -227,7 +280,7 @@ function openArticle(id, { push = true } = {}) {
   reader.hidden = false;
   requestAnimationFrame(() => requestAnimationFrame(() => reader.classList.add('open')));
   if (push) history.pushState({ reader: id }, '');
-  $('#reader-logo').innerHTML = logo(article.source, 0.9);
+  $('#reader-logo').innerHTML = sourceBadge(article.source, article.sourceName, 0.9);
   updateSaveButton();
   $('#reader-scroll').scrollTop = 0;
   renderReader(article, story, null);
@@ -237,12 +290,15 @@ function openArticle(id, { push = true } = {}) {
 }
 
 async function loadArticle(article) {
-  if (articleCache.has(article.url)) return articleCache.get(article.url);
+  const published = article.publishedDate || isoDateOf(article.publishedAt);
+  const cacheKey = published ? `${article.url}|${published}` : article.url;
+  if (articleCache.has(cacheKey)) return articleCache.get(cacheKey);
   try {
-    const res = await fetch(`/api/article?url=${encodeURIComponent(article.url)}`);
+    const qs = `url=${encodeURIComponent(article.url)}${published ? `&published=${encodeURIComponent(published)}` : ''}`;
+    const res = await fetch(`/api/article?${qs}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
-    articleCache.set(article.url, data);
+    articleCache.set(cacheKey, data);
     return data;
   } catch {
     return { error: true };
@@ -302,6 +358,11 @@ function renderReader(article, story, content) {
   if (content?.video) media = playerHTML(content.video, lead, article);
   else if (lead) media = `<img class="reader-hero" src="${esc(lead)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`;
 
+  const archiveUrl = content?.archiveUrl || article.waybackUrl || null;
+  const waybackBanner = content?.archived
+    ? `<div class="wayback-banner" role="note"><span><strong>Recuperat din Wayback Machine</strong> · versiune istorică arhivată</span>${archiveUrl ? `<a href="${esc(archiveUrl)}" target="_blank" rel="noopener">Vezi captura ↗</a>` : ''}</div>`
+    : '';
+
   let body = '';
   if (loading) {
     body = (article.summary ? `<p class="lead">${esc(article.summary)}</p>` : '') +
@@ -328,13 +389,18 @@ function renderReader(article, story, content) {
     ${others.map((a) => `<button class="coverage-item" data-id="${esc(a.id)}">${mark(a.source)}<div><div class="t">${esc(a.title)}</div><div class="m">${esc(SOURCES[a.source]?.name)} · ${ago(a.publishedAt)}${a.author ? ' · ' + esc(a.author) : ''}</div></div></button>`).join('')}
   </section>` : '';
 
+  const outletLabel = sourceName(article.source, article.sourceName);
   $('#reader-body').innerHTML = `${media}
     <div class="reader-text">
       <h1>${esc(title)}</h1>
       <div class="reader-byline">${author ? `<span class="author">${esc(author)}</span>` : ''}<span>${published ? esc(capitalize(longFmt.format(new Date(published)))) : ''}</span></div>
+      ${waybackBanner}
       ${body}
     </div>
-    <div class="reader-actions"><a class="btn" href="${esc(article.url)}" target="_blank" rel="noopener">Deschide pe ${esc(SOURCES[article.source]?.name ?? 'site')} ↗</a></div>
+    <div class="reader-actions">
+      <a class="btn" href="${esc(article.url)}" target="_blank" rel="noopener">Deschide pe ${esc(outletLabel)} ↗</a>
+      ${archiveUrl ? `<a class="btn" href="${esc(archiveUrl)}" target="_blank" rel="noopener">Wayback Machine ↗</a>` : ''}
+    </div>
     ${coverage}`;
   $('#play-btn')?.addEventListener('click', () => startVideo(content.video));
   // Show the byline in cards once the reader has found it.
@@ -503,8 +569,48 @@ function scheduleLatest() {
 
 // ---------- Search ----------
 
-const searchState = { query: '', page: 1, results: [], remote: [], local: [], withMore: [], trouble: {}, notes: {}, waiting: new Set(), sources: new Set(), asked: 'all', controller: null };
+const ARCHIVE_DEFAULT_FROM = '2008-01-01';
+const ARCHIVE_DEFAULT_TO = '2017-12-31';
+
+const PROVIDER_LABELS = {
+  turso: 'Turso FTS5',
+  mediafax: 'Mediafax',
+  hotnews: 'HotNews',
+  gandul: 'Gândul',
+  economica: 'Economica.net',
+  ziuaveche: 'Ziua Veche',
+  prosport: 'ProSport',
+  serper: 'Serper',
+  wp: 'WP REST',
+};
+
+const searchState = {
+  query: '',
+  page: 1,
+  results: [],
+  remote: [],
+  local: [],
+  withMore: [],
+  trouble: {},
+  notes: {},
+  waiting: new Set(),
+  sources: new Set(),
+  asked: 'all',
+  controller: null,
+  archiveMode: false,
+  archiveAuto: false,
+  from: ARCHIVE_DEFAULT_FROM,
+  to: ARCHIVE_DEFAULT_TO,
+  archiveLoading: false,
+  archiveItems: [],
+  archiveProviders: [],
+  archiveHasMore: false,
+  archiveError: null,
+  archiveSourceFilter: '',
+};
 let searchDebounce = null;
+
+const isArchiveActive = () => searchState.archiveMode || searchState.archiveAuto;
 
 function highlightTerms(text, query) {
   const t = terms(query);
@@ -516,11 +622,57 @@ function matches(a, query, mode) {
   const { words } = parseQuery(query);
   if (mode === 'title') return hasAllWords(a.title, words);
   if (mode === 'author') return hasAllWords(a.author, words);
-  return hasAllWords(`${a.title} ${a.summary} ${a.author ?? ''} ${SOURCES[a.source]?.name ?? ''}`, query);
+  return hasAllWords(`${a.title} ${a.summary} ${a.author ?? ''} ${sourceName(a.source, a.sourceName)}`, query);
+}
+
+function syncArchiveUI() {
+  const active = isArchiveActive();
+  const toggle = $('#archive-toggle');
+  const panel = $('#archive-panel');
+  const fromInput = $('#archive-from');
+  const toInput = $('#archive-to');
+  const input = $('#search-input');
+  if (toggle) {
+    toggle.classList.toggle('active', active);
+    toggle.setAttribute('aria-pressed', String(active));
+  }
+  if (panel) panel.hidden = !active;
+  if (fromInput && fromInput.value !== searchState.from) fromInput.value = searchState.from;
+  if (toInput && toInput.value !== searchState.to) toInput.value = searchState.to;
+  $$('.preset-chip').forEach((btn) => {
+    const [y1, y2] = String(btn.dataset.preset ?? '').split(':');
+    const isMatch = searchState.from === `${y1}-01-01` && searchState.to === `${y2}-12-31`;
+    btn.classList.toggle('active', isMatch);
+  });
+  if (input) {
+    input.placeholder = active
+      ? 'Caută în presa 2008–2017 (ex: „Legea 1/2011”, forfetar)'
+      : 'Subiect, persoană sau autor';
+  }
 }
 
 function renderSearchSources() {
-  $('#search-sources').innerHTML = `<button class="chip ${searchState.sources.size ? '' : 'active'}" data-ssrc="all">Toate sursele</button>` +
+  const nav = $('#search-sources');
+  if (!nav) return;
+  if (isArchiveActive()) {
+    const counts = new Map();
+    for (const a of searchState.archiveItems) {
+      const id = a.source || 'archive';
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    if (!counts.size) {
+      nav.innerHTML = '';
+      return;
+    }
+    const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    nav.innerHTML = `<button class="chip ${searchState.archiveSourceFilter ? '' : 'active'}" data-asrc="">Toate (${searchState.archiveItems.length})</button>` +
+      entries.map(([id, count]) => {
+        const label = sourceName(id);
+        return `<button class="chip ${searchState.archiveSourceFilter === id ? 'active' : ''}" data-asrc="${esc(id)}">${SOURCES[id] ? mark(id) : ''}${esc(label)} · ${count}</button>`;
+      }).join('');
+    return;
+  }
+  nav.innerHTML = `<button class="chip ${searchState.sources.size ? '' : 'active'}" data-ssrc="all">Toate sursele</button>` +
     SOURCE_IDS.map((s) => `<button class="chip ${searchState.sources.has(s) ? 'active' : ''}" data-ssrc="${s}">${mark(s)}${esc(SOURCES[s].name)}</button>`).join('');
 }
 
@@ -534,17 +686,172 @@ function localPool() {
 /** What the server is asked: a reporter's own pages, or everything. */
 const askedMode = () => ($('#search-mode').value === 'author' ? 'author' : 'all');
 
-function runSearch() {
+function runSearch({ immediate = false } = {}) {
   const q = $('#search-input').value.trim();
-  Object.assign(searchState, { query: q, page: 1, remote: [], withMore: [], trouble: {}, notes: {}, asked: askedMode() });
+  const parsed = parseQuery(q);
+  const inlineRange = parseDateRange(q);
+
+  if (!searchState.archiveMode) {
+    if (fold(q) && isHistoricalRange(inlineRange.from, inlineRange.to, parsed.year)) {
+      searchState.archiveAuto = true;
+      if (inlineRange.from && inlineRange.to) {
+        searchState.from = inlineRange.from;
+        searchState.to = inlineRange.to;
+      } else if (parsed.year) {
+        searchState.from = `${parsed.year}-01-01`;
+        searchState.to = `${parsed.year}-12-31`;
+      }
+    } else {
+      searchState.archiveAuto = false;
+    }
+  } else if (inlineRange.inline && inlineRange.from && inlineRange.to) {
+    searchState.from = inlineRange.from;
+    searchState.to = inlineRange.to;
+  }
+
+  syncArchiveUI();
+  Object.assign(searchState, {
+    query: q,
+    page: 1,
+    remote: [],
+    withMore: [],
+    trouble: {},
+    notes: {},
+    asked: askedMode(),
+    archiveItems: [],
+    archiveProviders: [],
+    archiveHasMore: false,
+    archiveError: null,
+    archiveSourceFilter: '',
+  });
   searchState.waiting.clear();
   searchState.controller?.abort();
   clearTimeout(searchDebounce);
-  if (!fold(q)) { renderSearch(); return; }
+
+  if (!fold(q)) {
+    searchState.archiveLoading = false;
+    renderSearchSources();
+    renderSearch();
+    return;
+  }
+
+  if (isArchiveActive()) {
+    searchState.archiveLoading = true;
+    renderSearchSources();
+    renderSearch();
+    if (immediate) fetchArchive(1);
+    else searchDebounce = setTimeout(() => fetchArchive(1), 500);
+    return;
+  }
+
   wantedSources().forEach((s) => searchState.waiting.add(s));
+  renderSearchSources();
   renderSearch();
   // ProTV answers only so many pages a minute: half-typed words should not spend them.
-  searchDebounce = setTimeout(() => fetchRemote(1), 700);
+  if (immediate) fetchRemote(1);
+  else searchDebounce = setTimeout(() => fetchRemote(1), 700);
+}
+
+function normalizeArchiveItem(raw) {
+  const url = raw.url || raw.link || raw.id || '';
+  const source = String(raw.source || raw.sourceId || raw.source_id || 'archive').toLowerCase();
+  const sName = raw.sourceName || raw.source_name || sourceName(source);
+  const pubRaw = raw.publishedAt ?? raw.published_at ?? raw.published ?? raw.date ?? null;
+  let publishedAt = null;
+  if (typeof pubRaw === 'number' && Number.isFinite(pubRaw)) publishedAt = pubRaw;
+  else if (typeof pubRaw === 'string' && pubRaw) {
+    const parsed = Date.parse(pubRaw);
+    if (Number.isFinite(parsed)) publishedAt = parsed;
+  }
+  const publishedDate = isoDateOf(raw.published) || isoDateOf(pubRaw) || isoDateOf(publishedAt);
+  return {
+    id: raw.id || url,
+    url,
+    source,
+    sourceName: sName,
+    title: raw.title || '',
+    summary: raw.summary || raw.snippet || '',
+    author: raw.author || null,
+    publishedAt,
+    publishedDate,
+    imageURL: raw.imageURL || raw.image || null,
+    origin: raw.origin || raw.provider || null,
+    waybackUrl: raw.waybackUrl || raw.wayback_url || null,
+  };
+}
+
+function normalizeProviders(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw)
+    ? raw
+    : Object.entries(raw).map(([id, info]) => ({ id, ...(typeof info === 'object' && info ? info : { count: Number(info) || 0 }) }));
+  return list.map((p) => {
+    const id = String(p.id || p.name || '').toLowerCase();
+    const label = p.label || PROVIDER_LABELS[id] || sourceName(id, p.name || id);
+    const status = String(p.status || '').toLowerCase() || (p.error ? 'error' : p.configured === false ? 'unconfigured' : 'ok');
+    const configured = p.configured !== false && status !== 'unconfigured' && status !== 'disabled';
+    const optional = Boolean(p.optional || (!configured && (id === 'turso' || id === 'serper')));
+    const count = typeof p.count === 'number' ? p.count : (typeof p.hits === 'number' ? p.hits : 0);
+    const error = p.error || (status === 'error' || status === 'timeout' || status === 'refused' ? (p.note || status) : null);
+    return { id, label, configured, optional, count, error, status, note: p.note || '' };
+  });
+}
+
+function archiveQueryText(q) {
+  const inlineRange = parseDateRange(q);
+  if (inlineRange.inline && inlineRange.stripped) return inlineRange.stripped;
+  const parsed = parseQuery(q);
+  if (parsed.year && isHistoricalRange(null, null, parsed.year)) {
+    const matchesBounds = searchState.archiveAuto ||
+      (searchState.from === `${parsed.year}-01-01` && searchState.to === `${parsed.year}-12-31`);
+    if (matchesBounds) {
+      const stripped = stripStandaloneYear(q, parsed.year);
+      if (stripped) return stripped;
+    }
+  }
+  return q;
+}
+
+async function fetchArchive(page) {
+  const q = searchState.query;
+  if (!q) return;
+  searchState.controller?.abort();
+  const controller = new AbortController();
+  searchState.controller = controller;
+  searchState.page = page;
+  searchState.archiveLoading = true;
+  searchState.archiveError = null;
+  renderSearch();
+
+  const sendQ = archiveQueryText(q);
+  const from = normalizeDateBound(searchState.from, 'start') || ARCHIVE_DEFAULT_FROM;
+  const to = normalizeDateBound(searchState.to, 'end') || ARCHIVE_DEFAULT_TO;
+
+  try {
+    const qs = new URLSearchParams({ q: sendQ, from, to, mode: 'archive2008', page: String(page) });
+    const res = await fetch(`/api/search?${qs.toString()}`, { signal: controller.signal });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (controller.signal.aborted) return;
+
+    const incoming = (data.items ?? data.articles ?? []).map(normalizeArchiveItem).filter((a) => a.url && a.title);
+    const mergedMap = new Map((page > 1 ? searchState.archiveItems : []).map((a) => [a.url, a]));
+    for (const item of incoming) {
+      if (!mergedMap.has(item.url)) mergedMap.set(item.url, item);
+    }
+    searchState.archiveItems = [...mergedMap.values()];
+    searchState.archiveProviders = normalizeProviders(data.providers);
+    searchState.archiveHasMore = Boolean(data.hasMore ?? (data.withMore?.length > 0));
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    searchState.archiveError = err?.message || 'Căutarea în arhivă nu a putut fi finalizată.';
+  } finally {
+    if (!controller.signal.aborted) {
+      searchState.archiveLoading = false;
+      renderSearchSources();
+      renderSearch();
+    }
+  }
 }
 
 const wantedSources = () => (searchState.sources.size ? [...searchState.sources] : SOURCE_IDS);
@@ -603,11 +910,188 @@ function searchNotes() {
   return [...lines, ...covered].map((line) => `<div class="notice">${esc(line)}.</div>`).join('');
 }
 
-function renderSearch() {
+function renderProviderChips() {
+  if (!searchState.archiveProviders.length) return '';
+  return `<div class="provider-chips" aria-label="Status furnizori arhivă">${searchState.archiveProviders.map((p) => {
+    let cls = 'provider-chip';
+    let meta = '';
+    if (!p.configured) {
+      cls += ' unconfigured';
+      meta = p.optional ? 'opțional' : 'neconfigurat';
+    } else if (p.status === 'skipped') {
+      cls += ' unconfigured';
+      meta = 'omis';
+    } else if (p.error) {
+      cls += ' error';
+      meta = p.status === 'timeout' ? 'timeout' : (p.status === 'refused' ? 'refuzat' : 'indisponibil');
+    } else if (p.count > 0) {
+      cls += ' has-hits';
+      meta = String(p.count);
+    } else {
+      meta = '0';
+    }
+    const tip = p.note || (typeof p.error === 'string' ? p.error : '');
+    return `<span class="${cls}"${tip ? ` title="${esc(tip)}"` : ''}><span class="p-dot" aria-hidden="true"></span><span>${esc(p.label)}</span><span class="p-meta">${esc(meta)}</span></span>`;
+  }).join('')}</div>`;
+}
+
+function archiveRow(a, query) {
+  const cleanQuery = archiveQueryText(query);
+  const title = cleanQuery ? highlightTerms(a.title, cleanQuery) : esc(a.title);
+  const snippet = a.summary ? `<p class="snippet">${cleanQuery ? highlightTerms(a.summary, cleanQuery) : esc(a.summary)}</p>` : '';
+  const dateLabel = a.publishedAt ? fullFmt.format(new Date(a.publishedAt)) : (a.publishedDate || 'fără dată');
+  const originLabel = a.origin ? (PROVIDER_LABELS[String(a.origin).toLowerCase()] || a.origin) : '';
+  return `<button class="row no-thumb" data-id="${esc(a.id)}">
+    <div>
+      ${sourceBadge(a.source, a.sourceName, 0.75)}
+      <h3 class="title">${title}</h3>
+      ${snippet}
+      <div class="meta">
+        <span>${esc(dateLabel)}</span>
+        ${a.author ? `<span class="dot"></span><span>${esc(a.author)}</span>` : ''}
+        ${originLabel ? `<span class="origin-tag">${esc(originLabel)}</span>` : ''}
+      </div>
+    </div>
+  </button>`;
+}
+
+function filteredArchiveResults() {
+  const mode = $('#search-mode').value;
+  const sort = $('#search-sort').value;
+  const q = searchState.query;
+  const cleanQ = archiveQueryText(q);
+  const list = searchState.archiveItems.filter((a) => {
+    if (searchState.archiveSourceFilter && a.source !== searchState.archiveSourceFilter) return false;
+    if (mode === 'title') return hasAllWords(a.title, cleanQ);
+    if (mode === 'author') return hasAllWords(a.author, cleanQ);
+    return true;
+  });
+  return sortFound(list, cleanQ, sort);
+}
+
+function csvCell(val) {
+  const s = String(val ?? '').replace(/\r?\n/g, ' ');
+  return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function downloadBlob(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportArchiveResults(format) {
+  const items = filteredArchiveResults();
+  if (!items.length) { toast('Nu există rezultate de exportat'); return; }
+  const y1 = (searchState.from || ARCHIVE_DEFAULT_FROM).slice(0, 4);
+  const y2 = (searchState.to || ARCHIVE_DEFAULT_TO).slice(0, 4);
+  const slug = fold(searchState.query).replace(/\s+/g, '-').slice(0, 32) || 'arhiva';
+  const baseName = `stiri-arhiva-${y1}-${y2}-${slug}`;
+
+  if (format === 'json') {
+    const payload = {
+      query: searchState.query,
+      from: searchState.from,
+      to: searchState.to,
+      exportedAt: new Date().toISOString(),
+      count: items.length,
+      items: items.map((a) => ({
+        date: a.publishedDate || isoDateOf(a.publishedAt),
+        source: a.source,
+        sourceName: sourceName(a.source, a.sourceName),
+        title: a.title,
+        author: a.author || '',
+        snippet: a.summary || '',
+        url: a.url,
+        origin: a.origin || '',
+        waybackUrl: a.waybackUrl || '',
+      })),
+    };
+    downloadBlob(`${baseName}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+    toast(`Exportat ${items.length} rezultate (JSON)`);
+  } else if (format === 'csv') {
+    const header = ['data', 'sursa', 'titlu', 'autor', 'fragment', 'url', 'origine'];
+    const rows = items.map((a) => [
+      a.publishedDate || isoDateOf(a.publishedAt),
+      sourceName(a.source, a.sourceName),
+      a.title,
+      a.author || '',
+      a.summary || '',
+      a.url,
+      a.origin || '',
+    ].map(csvCell).join(','));
+    downloadBlob(`${baseName}.csv`, '\uFEFF' + [header.join(','), ...rows].join('\r\n'), 'text/csv;charset=utf-8');
+    toast(`Exportat ${items.length} rezultate (CSV)`);
+  } else if (format === 'copy') {
+    const text = items.map((a) => `${a.publishedDate || isoDateOf(a.publishedAt) || '-'} | ${sourceName(a.source, a.sourceName)} | ${a.title} | ${a.url}`).join('\n');
+    try {
+      await navigator.clipboard?.writeText(text);
+      toast(`Copiat ${items.length} rezultate`);
+    } catch {
+      toast('Nu s-a putut copia în clipboard');
+    }
+  }
+}
+
+function renderArchiveSearch() {
   const el = $('#search-content');
   const q = searchState.query;
   if (!fold(q)) {
-    el.innerHTML = `<div class="empty"><strong>Caută în arhive</strong>Digi24, Știrile ProTV, Observator, Agerpres, Kanal D și HotNews. Poți scrie și un an („buget în 2023”) sau poți căuta după autor.</div>`;
+    el.innerHTML = `<div class="empty"><strong>Arhivă presa românească 2008–2017</strong>Caută cuvinte cheie sau fraze exacte (ex: „Legea 1/2011”, „OUG 34/2009”, „impozit forfetar”) în Mediafax, HotNews, Gândul, Economica, Ziua Veche și indexul cloud. Articolele dispărute se recuperează automat din Wayback Machine.</div>`;
+    searchState.results = [];
+    return;
+  }
+
+  const loading = searchState.archiveLoading;
+  const items = filteredArchiveResults();
+  searchState.results = items;
+
+  const y1 = (searchState.from || ARCHIVE_DEFAULT_FROM).slice(0, 4);
+  const y2 = (searchState.to || ARCHIVE_DEFAULT_TO).slice(0, 4);
+  const rangeLabel = y1 === y2 ? y1 : `${y1}–${y2}`;
+
+  let html = renderProviderChips();
+  html += `<div class="search-section">
+    <span>Arhivă ${esc(rangeLabel)} · ${loading ? 'se caută…' : `${items.length} rezultate`}</span>
+    ${items.length ? `<span class="export-actions">
+      <button type="button" class="export-btn" data-export="json">JSON</button>
+      <button type="button" class="export-btn" data-export="csv">CSV</button>
+      <button type="button" class="export-btn" data-export="copy">Copiază</button>
+    </span>` : ''}
+  </div>`;
+
+  if (searchState.archiveError) {
+    html += `<div class="notice">${esc(searchState.archiveError)}</div>`;
+  }
+  if (items.length) {
+    html += group(items.map((a) => archiveRow(a, q)).join(''));
+  } else if (!loading && !searchState.archiveError) {
+    html += `<div class="notice">Niciun rezultat în arhiva ${esc(rangeLabel)} pentru această căutare. Încearcă un interval mai larg sau termeni fără ghilimele.</div>`;
+  }
+  if (loading) {
+    html += '<div class="skeleton sk-line"></div><div class="skeleton sk-line"></div><div class="skeleton sk-line" style="width:75%"></div>';
+  }
+  if (!loading && searchState.archiveHasMore) {
+    html += `<button type="button" class="more-btn" id="archive-more">Mai multe rezultate din arhivă</button>`;
+  }
+  el.innerHTML = html;
+}
+
+function renderSearch() {
+  if (isArchiveActive()) {
+    renderArchiveSearch();
+    return;
+  }
+  const el = $('#search-content');
+  const q = searchState.query;
+  if (!fold(q)) {
+    el.innerHTML = `<div class="empty"><strong>Caută în arhive</strong>Digi24, Știrile ProTV, Observator, Agerpres, Kanal D și HotNews. Poți scrie un an sau un interval („buget 2009-2012”), ori activează <strong>Arhivă 2008–2017</strong>.</div>`;
     searchState.results = [];
     return;
   }
@@ -651,7 +1135,7 @@ function showTab(tab) {
   $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $$('.view').forEach((v) => { v.hidden = v.dataset.view !== tab; });
   if (tab === 'latest') { if (!state.latest || Date.now() - state.latest.generatedAt > 30000) loadLatest(); }
-  if (tab === 'search') { renderSearchSources(); renderSearch(); }
+  if (tab === 'search') { syncArchiveUI(); renderSearchSources(); renderSearch(); }
   if (tab === 'saved') renderLibrary();
 }
 
@@ -703,9 +1187,31 @@ function bind() {
       runSearch();
       return;
     }
+    const asrc = e.target.closest('[data-asrc]');
+    if (asrc) {
+      searchState.archiveSourceFilter = asrc.dataset.asrc;
+      renderSearchSources();
+      renderSearch();
+      return;
+    }
+    const preset = e.target.closest('[data-preset]');
+    if (preset) {
+      const [y1, y2] = String(preset.dataset.preset).split(':');
+      searchState.archiveMode = true;
+      searchState.archiveAuto = false;
+      searchState.from = `${y1}-01-01`;
+      searchState.to = `${y2}-12-31`;
+      syncArchiveUI();
+      if (fold($('#search-input').value)) runSearch({ immediate: true });
+      else renderSearch();
+      return;
+    }
+    const exp = e.target.closest('[data-export]');
+    if (exp) { exportArchiveResults(exp.dataset.export); return; }
     const seg = e.target.closest('[data-lib]');
     if (seg) { state.library = seg.dataset.lib; renderLibrary(); return; }
     if (e.target.closest('#search-more')) { fetchRemote(searchState.page + 1); return; }
+    if (e.target.closest('#archive-more')) { fetchArchive(searchState.page + 1); return; }
     if (e.target.closest('#clear-history')) { store.set('history', []); renderLibrary(); return; }
     if (!e.target.closest('.text-menu') && !e.target.closest('#reader-text')) $('.text-menu')?.remove();
   });
@@ -715,9 +1221,38 @@ function bind() {
   $('#reader-save').addEventListener('click', toggleSave);
   $('#reader-share').addEventListener('click', share);
   $('#reader-text').addEventListener('click', toggleTextMenu);
-  $('#search-input').addEventListener('input', runSearch);
-  $('#search-form').addEventListener('submit', (e) => { e.preventDefault(); $('#search-input').blur(); });
-  $('#search-mode').addEventListener('change', () => (askedMode() === searchState.asked ? renderSearch() : runSearch()));
+  $('#archive-toggle').addEventListener('click', () => {
+    const next = !isArchiveActive();
+    searchState.archiveMode = next;
+    searchState.archiveAuto = false;
+    if (next) {
+      if (!searchState.from) searchState.from = ARCHIVE_DEFAULT_FROM;
+      if (!searchState.to) searchState.to = ARCHIVE_DEFAULT_TO;
+    }
+    syncArchiveUI();
+    renderSearchSources();
+    if (fold($('#search-input').value)) runSearch({ immediate: true });
+    else renderSearch();
+  });
+  const onArchiveDateChange = () => {
+    const f = normalizeDateBound($('#archive-from').value, 'start') || ARCHIVE_DEFAULT_FROM;
+    const t = normalizeDateBound($('#archive-to').value, 'end') || ARCHIVE_DEFAULT_TO;
+    searchState.archiveMode = true;
+    searchState.archiveAuto = false;
+    searchState.from = f <= t ? f : t;
+    searchState.to = f <= t ? t : f;
+    syncArchiveUI();
+    if (fold($('#search-input').value)) runSearch({ immediate: true });
+  };
+  $('#archive-from').addEventListener('change', onArchiveDateChange);
+  $('#archive-to').addEventListener('change', onArchiveDateChange);
+  $('#search-input').addEventListener('input', () => runSearch());
+  $('#search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    $('#search-input').blur();
+    if (fold($('#search-input').value)) runSearch({ immediate: true });
+  });
+  $('#search-mode').addEventListener('change', () => (isArchiveActive() || askedMode() === searchState.asked ? renderSearch() : runSearch()));
   $('#search-sort').addEventListener('change', renderSearch);
   window.addEventListener('popstate', () => closeReader({ fromPop: true }));
   document.addEventListener('visibilitychange', () => {

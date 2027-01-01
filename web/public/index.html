@@ -67,6 +67,28 @@
               <option value="newest">Cele mai noi</option>
               <option value="oldest">Cele mai vechi</option>
             </select>
+            <button type="button" id="archive-toggle" class="archive-toggle" aria-pressed="false" aria-controls="archive-panel">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M4 4h16a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 5v10h10V9H7Zm2 3h6v2H9v-2ZM5 6v1h14V6H5Z"/></svg>
+              <span>Arhivă 2008–2017</span>
+            </button>
+          </div>
+          <div id="archive-panel" class="archive-panel" hidden>
+            <div class="archive-presets" role="group" aria-label="Interval rapid">
+              <button type="button" class="preset-chip active" data-preset="2008:2017">2008–2017</button>
+              <button type="button" class="preset-chip" data-preset="2008:2010">2008–2010</button>
+              <button type="button" class="preset-chip" data-preset="2011:2013">2011–2013</button>
+              <button type="button" class="preset-chip" data-preset="2014:2017">2014–2017</button>
+            </div>
+            <div class="archive-dates">
+              <label class="date-field">
+                <span>De la</span>
+                <input id="archive-from" type="date" min="2008-01-01" max="2017-12-31" value="2008-01-01">
+              </label>
+              <label class="date-field">
+                <span>Până la</span>
+                <input id="archive-to" type="date" min="2008-01-01" max="2017-12-31" value="2017-12-31">
+              </label>
+            </div>
           </div>
           <nav class="chips" id="search-sources" aria-label="Surse"></nav>
         </header>

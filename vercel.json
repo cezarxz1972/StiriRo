@@ -3,7 +3,10 @@
   "version": 2,
   "regions": ["fra1"],
   "builds": [
-    { "src": "web/api/*.js", "use": "@vercel/node", "config": { "maxDuration": 20 } },
+    { "src": "web/api/search.js", "use": "@vercel/node", "config": { "maxDuration": 60 } },
+    { "src": "web/api/article.js", "use": "@vercel/node", "config": { "maxDuration": 60 } },
+    { "src": "web/api/feed.js", "use": "@vercel/node", "config": { "maxDuration": 20 } },
+    { "src": "web/api/latest.js", "use": "@vercel/node", "config": { "maxDuration": 20 } },
     { "src": "web/public/**", "use": "@vercel/static" }
   ],
   "routes": [

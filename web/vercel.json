@@ -2,7 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["fra1"],
   "functions": {
-    "api/*.js": { "maxDuration": 20 }
+    "api/*.js": { "maxDuration": 20 },
+    "api/search.js": { "maxDuration": 60 },
+    "api/article.js": { "maxDuration": 60 }
   },
   "headers": [
     {

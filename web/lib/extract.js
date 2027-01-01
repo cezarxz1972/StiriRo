@@ -1,6 +1,6 @@
 // Ad-free article extraction, ported from StiriCore/Extraction (rules, JSON-LD, readability fallback, video, authors).
 import * as cheerio from 'cheerio';
-import { sourceOf } from './sources.js';
+import { archiveSourceOf, sourceOf } from './sources.js';
 import { normalize, collapseWhitespace, plainText, bestAuthor, decodeEntities } from './text.js';
 
 const RULES = {
@@ -41,7 +41,67 @@ const RULES = {
     author: ['.author-name', 'a[href*="/author/"]', '[rel=author]'],
     remove: ['.hn-related', '.wp-block-embed', '[class*=hn2-as]'],
   },
-  none: { lead: [], body: ['article', 'main'], author: ['[rel=author]', '.author'], remove: [] },
+  mediafax: {
+    lead: ['.article-lead', '.just-article-lead'],
+    body: ['.entry-content', '.article-content', '.just-article-content', 'article .content', 'article'],
+    author: ['.author-name', '.article-author a', '[rel=author]'],
+    remove: ['.related-articles', '.wp-block-embed'],
+  },
+  gandul: {
+    lead: ['.article-lead'],
+    body: ['.entry-content', '.article-content', 'article'],
+    author: ['.author-name', '.article-author', '[rel=author]'],
+    remove: ['.related-articles', '.wp-block-embed'],
+  },
+  economica: {
+    lead: ['.article-lead'],
+    body: ['.entry-content', '.article-content', 'article'],
+    author: ['.author-name', '[rel=author]'],
+    remove: ['.related-articles'],
+  },
+  ziuaveche: {
+    lead: [],
+    body: ['.entry-content', '.post-content', 'article'],
+    author: ['.author-name', '[rel=author]'],
+    remove: [],
+  },
+  prosport: {
+    lead: ['.article-lead'],
+    body: ['.entry-content', '.article-content', 'article'],
+    author: ['.author-name', '[rel=author]'],
+    remove: [],
+  },
+  adevarul: {
+    lead: ['.article-lead', '.lead'],
+    body: ['[itemprop="articleBody"]', '.article-body', '.article-content', 'main article', 'article'],
+    author: ['[itemprop="author"]', '.author-name', 'a[href*="/autor/"]'],
+    remove: ['.article-related', '.inline-related'],
+  },
+  zf: {
+    lead: ['.article-lead'],
+    body: ['.article-content', '.article-body', '.body-article', 'article'],
+    author: ['.article-author', '.author'],
+    remove: ['.related-articles'],
+  },
+  ziare: {
+    lead: ['.news__lead'],
+    body: ['.news__content', '.article-content', '#article_content', 'article'],
+    author: ['.news__author', '.author'],
+    remove: [],
+  },
+  antena3: {
+    lead: ['.article-lead'],
+    body: ['.article-body', '.text-articol', '.article-content', 'article'],
+    author: ['.author-name', '.article-author'],
+    remove: [],
+  },
+  jurnalul: {
+    lead: ['.lead'],
+    body: ['.article-content', '.articol-continut', '.article-body', 'article'],
+    author: ['.author-name', '.autor'],
+    remove: [],
+  },
+  none: { lead: [], body: ['[itemprop="articleBody"]', '.entry-content', '.article-content', '.article-body', 'article', 'main'], author: ['[rel=author]', '.author'], remove: [] },
 };
 
 /** Ads, trackers, cookie banners, newsletter boxes, social widgets and clickbait blocks. */
@@ -68,8 +128,16 @@ const BOILERPLATE = [
   'te ar putea interesa', 'vezi si', 'click aici', 'loading', 'publicitate', 'foto ', 'video ',
 ];
 
-const TITLE_SUFFIXES = [' - Știrile ProTV', ' | Digi24', ' - Digi24', ' | Observator', ' - Observator', ' - HotNews.ro',
-  ' | HotNews.ro', ' - AGERPRES', ' | Kanal D', ' - Kanal D'];
+const TITLE_SUFFIXES = [
+  ' - Știrile ProTV', ' | Digi24', ' - Digi24', ' | Observator', ' - Observator',
+  ' - HotNews.ro', ' | HotNews.ro', ' - AGERPRES', ' | Kanal D', ' - Kanal D',
+  ' | Mediafax', ' - Mediafax', ' | Gândul', ' - Gândul', ' - Economica.net', ' | Economica.net',
+  ' | adevarul.ro', ' - adevarul.ro', ' | Adevărul', ' - Ziare.com', ' | Ziare.com',
+  ' | Ziarul Financiar', ' - Ziarul Financiar', ' | Antena 3', ' - Antena 3',
+  ' | Jurnalul', ' - Jurnalul', ' | Realitatea.NET', ' - Realitatea.NET',
+  ' - EVZ', ' | EVZ', ' | Libertatea', ' - Libertatea', ' | România Liberă', ' - România Liberă',
+  ' - Wall-Street', ' | Wall-Street', ' - Capital', ' | Capital',
+];
 
 // ---------- Video URL safety (VideoURLNormalizer) ----------
 
@@ -330,7 +398,7 @@ const sameImage = (a, b) => {
 /** Clean article from raw HTML. */
 export function extractArticle(html, url) {
   const $ = cheerio.load(html);
-  const source = sourceOf(url);
+  const source = sourceOf(url) ?? archiveSourceOf(url);
   const rules = RULES[source] ?? RULES.none;
   const ld = jsonLDObjects($);
   const sd = structured(ld);
