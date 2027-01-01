@@ -69,25 +69,6 @@ sql "SELECT json_extract(json,'\$.source'), count(*) FROM articles GROUP BY 1" >
 memory "după un minut" start
 ui dump > "$REPORT/ui-start.txt" 2>&1
 
-ui press "Căutare online"; sleep 3
-ui press "Arhivă 2008–2017"; sleep 3
-shot p1-arhiva
-ui press "Conectează indexul mare…"; sleep 2
-shot p2-fereastra
-ui dump > "$REPORT/ui-p2.txt" 2>&1
-ui type "Adresa (libsql://…)" "libsql://nu-exista-newsro.turso.io"; sleep 1
-ui type "Cheia" "cheie-de-proba"; sleep 1
-ui key 36; sleep 12
-shot p3-cheie-gresita
-ui dump > "$REPORT/ui-p3.txt" 2>&1
-ui key 53; sleep 1
-ui type "Caută în presa 2008–2017" "cutremur vrancea 2009-2012"; ui key 36; sleep 14
-shot p4-rezultate
-ui dump > "$REPORT/ui-p4.txt" 2>&1
-check "arhiva găsește știri" grep -qE "Mediafax.*[1-9]" "$REPORT/ui-p4.txt"
-check "aplicația rămâne deschisă" running
-exit $FAILED
-
 echo "Smart folder…"
 ui press-end "Dosar inteligent nou" && eventually 10 ui exists "Salvează dosarul"
 sleep 1
