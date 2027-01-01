@@ -11,3 +11,4 @@ screencapture -x -v -V 8 "$OUT/anim.mov" & sleep 2; "$U" $PID press "Bibliotecă
 "$U" $PID dump > "$OUT/dump.txt" 2>&1
 kill -9 $PID
 exit 0
+# run 2

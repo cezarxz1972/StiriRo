@@ -80,8 +80,8 @@ enum AppMark {
         }
         guard drawn, let mark = AppIconMark(rgba: pixels, width: side, height: side) else { return nil }
         // Black with the mask as its alpha: premultiplied, so the colour bytes stay zero.
-        let bytes = mark.alpha.flatMap { [0, 0, 0, $0] }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+        let bytes = mark.alpha.flatMap { [UInt8](arrayLiteral: 0, 0, 0, $0) }
+        guard let provider = CGDataProvider(data: Data(bytes) as NSData),
               let cut = CGImage(width: mark.width, height: mark.height, bitsPerComponent: 8, bitsPerPixel: 32,
                                 bytesPerRow: mark.width * 4, space: sRGB,
                                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
