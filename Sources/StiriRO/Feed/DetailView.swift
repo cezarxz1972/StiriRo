@@ -6,11 +6,11 @@ struct DetailView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.search.isActive {
+        if model.search.isActive || model.selection == .search {
             SearchResultsView()
         } else {
             switch model.selection ?? .today {
-            case .today:
+            case .today, .search:
                 TodayView()
             case .briefing:
                 BriefingView()

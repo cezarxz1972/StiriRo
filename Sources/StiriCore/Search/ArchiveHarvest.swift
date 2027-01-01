@@ -140,7 +140,7 @@ extension ArchiveSearchService {
     ///     only mention a journalist); see `ArchivePlanner`.
     public func harvest(
         _ query: SearchQuery, sources: [NewsSource], ledger: ArchiveHarvestLedger? = nil, maxPages: Int, deep: Bool = false,
-        hints: ArchiveHints = ArchiveHints(), onUpdate: @escaping @Sendable (ArchiveHarvestUpdate) async -> Void
+        hints: ArchiveHints = ArchiveHints(), now: Date = .now, onUpdate: @escaping @Sendable (ArchiveHarvestUpdate) async -> Void
     ) async -> ArchiveHarvestLedger {
         var ledger = ledger ?? ArchiveHarvestLedger(sources: sources)
         guard !query.isEmpty, maxPages > 0 else { return ledger }
@@ -153,7 +153,7 @@ extension ArchiveSearchService {
                     var local = start, pages = 0
                     let isExtended = start.status(source).cursor.extensions > 0
                     // Several years of a reporter side by side need a few pages each.
-                    let years = query.mode == .author ? ArchivePlanner.stretches(of: query.period, now: .now).count : 1
+                    let years = query.mode == .author ? ArchivePlanner.stretches(of: query.period, now: now).count : 1
                     let maxPages = !deep || isExtended ? maxPages : query.mode == .author ? max(maxPages, min(Self.mostSteps, years * 4)) : source == .protv ? max(maxPages, Self.mostSteps) : maxPages
                     while pages < maxPages, !Task.isCancelled {
                         // What a search reads by itself is what the person waits for. Older stories asked
@@ -161,7 +161,7 @@ extension ArchiveSearchService {
                         let urgency: ProTVRequestPacer.Urgency = pages == 0 ? .first : isExtended ? .further : .search
                         @Sendable func read(from cursor: ArchiveCursor) async -> ArchiveStep {
                             await ProTVRequestPacer.$urgency.withValue(urgency) {
-                                await self.step(source: source, query: query, cursor: cursor, deep: deep, hints: hints)
+                                await self.step(source: source, query: query, cursor: cursor, deep: deep, hints: hints, now: now)
                             }
                         }
                         var step = await read(from: local.status(source).cursor)

@@ -31,10 +31,15 @@ struct SearchResultsView: View {
         let search = model.search
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
-                header(search)
-                controls(search)
+                if search.isActive {
+                    header(search)
+                    controls(search)
+                }
 
-                if showsTimeline(search) {
+                if !search.isActive {
+                    EmptyState(title: "Caută în toate știrile", symbol: "magnifyingglass",
+                               message: "Un subiect, un jurnalist sau o zi: „cutremur Vrancea”, „15 februarie 2023”. Rezultatele vin de pe acest Mac și din arhivele surselor.")
+                } else if showsTimeline(search) {
                     StoryTimelineView(source: .search(search.query), embedded: true)
                 } else if search.results.isEmpty {
                     if search.isSearchingRemote {
@@ -78,6 +83,7 @@ struct SearchResultsView: View {
             .frame(maxWidth: 900)
             .frame(maxWidth: .infinity)
         }
+        .safeAreaInset(edge: .top, spacing: 0) { SearchField() }
         .softTopEdge()
         .background(Theme.canvas)
         .pressReviewSelection(model.articleSelection, articles: search.results)
@@ -89,7 +95,7 @@ struct SearchResultsView: View {
         .onAppear { search.pageShown(true) }
         .onDisappear { search.pageShown(false) }
         .onExitCommand {
-            if model.articleSelection.isActive { model.articleSelection.end() } else { model.searchText = "" }
+            if model.articleSelection.isActive { model.articleSelection.end() } else { model.leaveSearch() }
         }
     }
 
@@ -470,5 +476,45 @@ struct AuthorChip: View {
         .padding(.trailing, 6)
         .padding(.vertical, 5)
         .background(Theme.accent, in: .capsule)
+    }
+}
+
+/// The field of the page "Caută", always in sight above the results.
+private struct SearchField: View {
+    @Environment(AppModel.self) private var model
+    private let focus = FocusState<Bool>()
+
+    var body: some View {
+        @Bindable var model = model
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Caută", text: $model.searchText, prompt: Text("Caută (⌘K)"))
+                .textFieldStyle(.plain)
+                .font(.title3)
+                .focused(focus.projectedValue)
+                .onExitCommand { model.leaveSearch() }
+            if !model.searchText.isEmpty {
+                Button("Golește", systemImage: "xmark.circle.fill") {
+                    model.searchText = ""
+                    focus.wrappedValue = true
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Golește căutarea")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassSurface(in: .capsule)
+        .padding(.horizontal, FeedMetrics.horizontalPadding)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 900)
+        .frame(maxWidth: .infinity)
+        // Results that came from a click on a name keep the keyboard for the list (Space, J, K).
+        .onAppear { if model.searchText.isEmpty { focus.wrappedValue = true } }
+        .onChange(of: model.searchRequest) { focus.wrappedValue = true }
     }
 }
