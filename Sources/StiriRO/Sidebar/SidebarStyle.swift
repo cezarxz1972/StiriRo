@@ -7,6 +7,8 @@ import SwiftUI
 struct SidebarMetrics {
     let rowHeight: CGFloat
     let textSize: CGFloat
+    /// Apple News sets the selected title in semibold that stays at 13 points beside large icons.
+    var selectedTextSize: CGFloat { min(textSize, 13) }
     /// Height of a section's title with the space around it.
     let headerHeight: CGFloat
     /// Left edge of logos, tiles and section titles.

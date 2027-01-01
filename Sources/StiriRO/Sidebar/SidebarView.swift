@@ -231,7 +231,7 @@ struct SidebarRow<Icon: View>: View {
                 .frame(width: hasTile ? metrics.tileTitle : metrics.symbolTitle, alignment: .leading)
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: metrics.textSize, weight: isSelected ? .semibold : .regular))
+                .font(isSelected ? .system(size: metrics.selectedTextSize, weight: .semibold) : .system(size: metrics.textSize))
                 .lineLimit(1)
             Spacer(minLength: 4)
             extras(isFilled: isFilled)

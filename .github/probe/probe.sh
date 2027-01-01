@@ -2,6 +2,8 @@ OUT=$1; mkdir -p "$OUT"
 swift .github/probe/c.swift | tee "$OUT/colors.txt"
 scripts/package.sh || exit 1
 (sleep 1; defaults write -g NSTableViewDefaultSizeMode -int 2)
+defaults write com.apple.universalaccess reduceMotion -bool false; defaults write com.apple.Accessibility ReduceMotionEnabled -int 0
+swift -e "import AppKit; print(\"reduce motion\", NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)" | tee "$OUT/motion.txt"
 scripts/mac-check/sidebar.sh *.app "$OUT"
 defaults write -g NSTableViewDefaultSizeMode -int 3
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'
