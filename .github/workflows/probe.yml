@@ -1,0 +1,21 @@
+name: Probe
+on:
+  push:
+    branches: ["claude/project-thread-u4ufjf"]
+    paths: [".github/workflows/probe.yml", ".github/probe/**"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+      - run: zsh .github/probe/probe.sh "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: probe
+          path: ${{ runner.temp }}/out
