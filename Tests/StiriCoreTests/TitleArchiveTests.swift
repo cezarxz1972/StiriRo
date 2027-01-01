@@ -311,4 +311,27 @@ struct TitleArchiveTests {
         #expect(site.asked.withLock { $0.count } == 2)
         #expect(waybackAsked.withLock { $0.count } == 9)
     }
+
+    @Test("Any keyword in 2008–2016 finds Știrile ProTV stories via Wayback Machine CDX without crawling Ultimele știri")
+    func protvWaybackKeywordSearch2008_2016() async throws {
+        let site = Site { _ in throw HTTPClient.HTTPError.status(404) }
+        let cdxAsked = Mutex<[String]>([])
+        let recovery = ProTVRecovery(pages: site) { url in
+            cdxAsked.withLock { $0.append(url.absoluteString) }
+            return Data("""
+            http://stirileprotv.ro/stiri/social/reteta-cozonac-traditional-din-vrancea.html 20120415103000
+            http://stirileprotv.ro/stiri/social/reteta-cozonac-simplu-de-casa.html 20120416120000
+            """.utf8)
+        }
+        let service = ArchiveSearchService(client: site, recovery: recovery)
+        let query = SearchQuery(text: "cozonac vrancea", period: .year(2012))
+        let step = await service.step(source: .protv, query: query, cursor: ArchiveCursor(), now: CalendarDay.literal(2026, 12, 25).start)
+
+        let articles = try #require(step.articles)
+        #expect(articles.map(\.url.absoluteString) == ["https://stirileprotv.ro/stiri/social/reteta-cozonac-traditional-din-vrancea.html"])
+        #expect(step.note == "Wayback Machine 2012")
+        #expect(cdxAsked.withLock { $0.count } == 1)
+        #expect(cdxAsked.withLock { $0.first?.contains("from=20120101&to=20121231") } == true)
+        #expect(!site.asked.withLock { $0.contains { $0.contains("ultimele-stiri") } })
+    }
 }
