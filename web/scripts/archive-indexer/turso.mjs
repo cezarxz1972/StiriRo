@@ -152,6 +152,14 @@ const SIZE_SQL = 'SELECT c.page_count * s.page_size AS bytes FROM pragma_page_co
 /** Removes the rows of the January 1 2027 trial, whose titles and dates were read wrongly. */
 const TRIAL_SQL = "DELETE FROM articles_archive WHERE origin = 'commoncrawl' AND indexed_at < '2027-01-02T00:00:00Z'";
 
+/**
+ * Counts read from the small indexes alone. Counting by `source_name` as well read every story's text,
+ * which at 160,000 stories took Turso longer than the 30 s a request may last.
+ */
+const BY_SOURCE_SQL = `SELECT s.source_id, s.cnt,
+  (SELECT a.source_name FROM articles_archive a WHERE a.source_id = s.source_id LIMIT 1) AS source_name
+  FROM (SELECT source_id, COUNT(*) AS cnt FROM articles_archive GROUP BY source_id) s ORDER BY s.cnt DESC`;
+
 /** Splits a list, because one statement takes a limited number of values. */
 function chunked(list, size) {
   const out = [];
@@ -302,7 +310,7 @@ class TursoHttpStore {
   async getStats() {
     const [totalRes, bySourceRes, byYearRes] = await this.pipeline([
       { sql: 'SELECT COUNT(*) AS total FROM articles_archive', args: [] },
-      { sql: 'SELECT source_id, source_name, COUNT(*) AS cnt FROM articles_archive GROUP BY source_id, source_name ORDER BY cnt DESC', args: [] },
+      { sql: BY_SOURCE_SQL, args: [] },
       { sql: 'SELECT year, COUNT(*) AS cnt FROM articles_archive GROUP BY year ORDER BY year ASC', args: [] },
     ]);
     return {
@@ -419,7 +427,7 @@ class NodeSqliteStore {
   async getStats() {
     const total = this.db.prepare('SELECT COUNT(*) AS total FROM articles_archive').get()?.total ?? 0;
     const bySource = this.db
-      .prepare('SELECT source_id, source_name, COUNT(*) AS cnt FROM articles_archive GROUP BY source_id, source_name ORDER BY cnt DESC')
+      .prepare(BY_SOURCE_SQL)
       .all();
     const byYear = this.db
       .prepare('SELECT year, COUNT(*) AS cnt FROM articles_archive GROUP BY year ORDER BY year ASC')
@@ -539,7 +547,7 @@ class CliSqliteStore {
   async getStats() {
     const total = this.exec('SELECT COUNT(*) AS total FROM articles_archive;', true)[0]?.total ?? 0;
     const bySource = this.exec(
-      'SELECT source_id, source_name, COUNT(*) AS cnt FROM articles_archive GROUP BY source_id, source_name ORDER BY cnt DESC;',
+      `${BY_SOURCE_SQL};`,
       true
     );
     const byYear = this.exec(

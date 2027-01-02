@@ -188,6 +188,7 @@ struct PressArchiveTests {
         let statement = try #require((body["requests"] as? [[String: Any]])?.first?["stmt"] as? [String: Any])
         #expect((statement["sql"] as? String)?.contains("LIMIT 51 OFFSET 50") == true)
         #expect((statement["args"] as? [[String: String]])?.map { $0["value"] } == ["\"34 2009\" \"oug\" \"alegeri\"* \"or\"", "2009-12-31T22:00:00Z", "2010-12-31T22:00:00Z"])
+        #expect((statement["sql"] as? String)?.contains("year BETWEEN 2010 AND 2010") == true)
         let story = try #require(page.stories.first)
         #expect(!page.hasMore && story.outlet.name == "Ziarul Financiar" && story.article.author == nil)
         #expect(story.article.url.absoluteString == "https://www.zf.ro/criza-1" && story.article.datePrecision == .day)

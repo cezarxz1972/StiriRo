@@ -1,9 +1,11 @@
 // The 2008-2017 indexer: what it reads from old pages, and how it goes on, stops and waits.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { readOldPage } from '../scripts/archive-indexer/old-pages.mjs';
 import { harvestCc, isLikelyArticleUrl, setPace, storyUrl } from '../scripts/archive-indexer/cc-harvest.mjs';
+import { createStore } from '../scripts/archive-indexer/turso.mjs';
 
 const TEXT = '<p>Guvernul a anuntat marti ca salariile din sectorul public cresc de la 1 ianuarie 2016, dupa discutii cu sindicatele.</p><p>Ministrul a spus ca banii sunt prevazuti in buget si ca legea ajunge la Parlament saptamana viitoare.</p>';
 const page = (title, body, head = '') => `<html><head><title>${title}</title>${head}</head><body><h1><a href="/">Site</a></h1>${body}</body></html>`;
@@ -148,4 +150,18 @@ test('a refusal is waited out; refusals without end stop the run and lose nothin
   refuse = Infinity;
   assert.match((await run(other)).stopped, /refuses/);
   assert.notEqual(mark(other), 'DONE');
+});
+
+test('the counts are read from the indexes, not from the stories', async () => {
+  const store = await createStore({ localSqlitePath: ':memory:' });
+  await store.initSchema(readFileSync(new URL('../scripts/archive-indexer/schema.sql', import.meta.url), 'utf8'));
+  const story = (id, source, year) => ({
+    url: `http://${source}.ro/${id}`, source_id: source, source_name: source.toUpperCase(), title: 't', title_folded: 't',
+    published_at: `${year}-05-04T12:00:00Z`, year, origin: 'commoncrawl',
+  });
+  await store.upsertArticles([story(1, 'zf', 2009), story(2, 'evz', 2010), story(3, 'evz', 2010)]);
+  const stats = await store.getStats();
+  assert.equal(stats.total, 3);
+  assert.deepEqual(stats.bySource.map((r) => [r.source_id, r.source_name, r.cnt]), [['evz', 'EVZ', 2], ['zf', 'ZF', 1]]);
+  assert.deepEqual(stats.byYear.map((r) => [r.year, r.cnt]), [[2009, 1], [2010, 2]]);
 });
