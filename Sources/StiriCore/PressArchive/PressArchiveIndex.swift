@@ -87,13 +87,23 @@ struct PressArchiveIndex: Sendable {
 
     func page(_ page: Int, for query: PressArchiveQuery) async throws -> PressArchiveService.Page {
         let size = PressArchiveService.pageSize
+        // Ranks first and reads the 50 stories after: joined in one step, a common word made Turso read the
+        // whole text of every story that holds it. The "+" keeps SQLite from searching once for each day's story.
+        var days = "", args = [Self.match(query)]
+        if query.from > PressArchiveQuery.firstDay || query.to < PressArchiveQuery.lastDay {
+            days = """
+                AND +rowid IN (SELECT id FROM articles_archive WHERE year BETWEEN \(query.from.year) AND \(query.to.year)
+                               AND published_at >= ? AND published_at < ?)
+                """
+            args += [query.from.start.ISO8601Format(), query.to.adding(days: 1).start.ISO8601Format()]
+        }
         let found = try await rows("""
             SELECT a.url, a.source_id, a.source_name, a.title, a.snippet, a.author, a.published_at
-            FROM articles_archive_fts f JOIN articles_archive a ON a.id = f.rowid
-            WHERE articles_archive_fts MATCH ? AND a.published_at >= ? AND a.published_at < ?
-            ORDER BY bm25(articles_archive_fts, 4.0, 1.0), a.published_at DESC, a.id
-            LIMIT \(size + 1) OFFSET \((page - 1) * size)
-            """, [Self.match(query), query.from.start.ISO8601Format(), query.to.adding(days: 1).start.ISO8601Format()])
+            FROM (SELECT rowid AS id, bm25(articles_archive_fts, 4.0, 1.0) AS score FROM articles_archive_fts
+                  WHERE articles_archive_fts MATCH ? \(days)
+                  ORDER BY score, rowid LIMIT \(size + 1) OFFSET \((page - 1) * size)) f
+            JOIN articles_archive a ON a.id = f.id ORDER BY f.score, f.id
+            """, args)
         return PressArchiveService.Page(stories: found.prefix(size).compactMap(Self.story), hasMore: found.count > size && page < PressArchiveService.lastPage)
     }
 
