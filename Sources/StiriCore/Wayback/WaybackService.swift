@@ -96,9 +96,10 @@ public struct WaybackService: Sendable {
 
     // MARK: URLs
 
-    /// `https://archive.org/wayback/available?url=<percent-encoded URL>`.
-    public static func availabilityURL(for url: URL) -> URL {
-        URL(string: "\(availabilityEndpoint)?url=\(percentEncoded(url.absoluteString))")!
+    /// `https://archive.org/wayback/available?url=<percent-encoded URL>`, for the capture closest to `day` if one is given.
+    public static func availabilityURL(for url: URL, near day: CalendarDay? = nil) -> URL {
+        URL(string: "\(availabilityEndpoint)?url=\(percentEncoded(url.absoluteString))"
+            + (day.map { "&timestamp=" + $0.iso.replacing("-", with: "") } ?? ""))!
     }
 
     /// `https://web.archive.org/web/<timestamp>id_/<original URL>`.
@@ -180,8 +181,8 @@ public struct WaybackService: Sendable {
     // MARK: Requests
 
     /// Looks up the closest capture of `url` (at most 6 s). nil = never archived.
-    public func closestSnapshot(for url: URL) async throws -> WaybackSnapshot? {
-        let (data, status) = try await perform(Self.request(Self.availabilityURL(for: url)))
+    public func closestSnapshot(for url: URL, near day: CalendarDay? = nil) async throws -> WaybackSnapshot? {
+        let (data, status) = try await perform(Self.request(Self.availabilityURL(for: url, near: day)))
         guard (200..<300).contains(status) else { throw Failure.status(status) }
         return try Self.parseAvailability(data, original: url)
     }

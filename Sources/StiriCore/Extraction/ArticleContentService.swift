@@ -3,11 +3,11 @@ import Foundation
 /// Fetches and extracts article pages off the main thread, with a local cache.
 public actor ArticleContentService {
     private let client: HTTPClient
-    private let store: ArticleStore?
+    let store: ArticleStore?
     /// „Deschide link în Reader": arbitrary sites, strict 10 s limit, Safari User-Agent.
-    private let externalClient: any HTTPFetching
+    let externalClient: any HTTPFetching
     /// Reads the saved copy of a story the site no longer has.
-    private let wayback: WaybackService
+    let wayback: WaybackService
 
     public init(client: HTTPClient = HTTPClient(timeout: 20, isHurried: true), externalClient: (any HTTPFetching)? = nil, wayback: WaybackService = WaybackService(),
                 store: ArticleStore?) {
